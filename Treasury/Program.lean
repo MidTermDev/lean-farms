@@ -331,9 +331,9 @@ authority signing with its seeds. The AMM checks its pool, vaults, mints and aut
   let amount ← loadU64 ixPtr 1
   let minOut ← loadU64 ixPtr 9
   buybackChecks a progId amount minOut now
+  let before ← AccountView.readDataU64 a.leanAcct 64
   let d := a.tconfig.dataPtr
   storeU64 d tLast now
-  let before ← AccountView.readDataU64 a.leanAcct 64
   let bump ← loadU8 d tBump
   -- the fees to the authority, and on to wSOL by a System transfer it signs; wrapped; swapped
   moveLamports a.tconfig a.auth amount

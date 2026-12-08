@@ -19,16 +19,19 @@ setsid nice lake build "Proof.$n" > "$log" 2>&1 &
 pid=$!
 why=""
 while kill -0 $pid 2> /dev/null; do
-  sleep 10
-  used=$(ps -o rss= -g $pid 2> /dev/null | awk '{s += $1} END {print s + 0}')
+  sleep 2
+  used=$(ps -o rss= -s $pid 2> /dev/null | awk '{s += $1} END {print s + 0}')
   peak=$(( used > ${peak:-0} ? used : ${peak:-0} ))
   if [ $(( $(date +%s) - start )) -ge "$limit" ]; then why="it ran over ${limit} s"; fi
   if [ "$used" -ge "$mem" ]; then why="it used over ${PROVE_MEM_GB:-24} GB"; fi
-  if [ -n "$why" ]; then kill -TERM -- -$pid 2> /dev/null; sleep 5; kill -KILL -- -$pid 2> /dev/null; break; fi
+  if [ -n "$why" ]; then
+    at=$(ps -o args= -s $pid 2> /dev/null | grep -o 'Proof/[^ ]*\.lean' | head -n 1)
+    kill -KILL -- -$pid 2> /dev/null; break
+  fi
 done
 wait $pid; rc=$?
 took=$(( $(date +%s) - start ))
-echo "$n: lake build Proof.$n: exit $rc after $took s, peak $(( ${peak:-0} / 1024 )) MB${why:+ (stopped: $why)}"
+echo "$n: lake build Proof.$n: exit $rc after $took s, peak $(( ${peak:-0} / 1024 )) MB${why:+ (stopped: $why, checking ${at:-?})}"
 if [ -n "$why" ] || [ $rc -ne 0 ]; then
   tail -n 20 "$log"
   echo "bytecode ($n): NOT PROVEN. refine_auto did not prove build/$n.so${why:+ ($why)}; what it handles is listed in"
