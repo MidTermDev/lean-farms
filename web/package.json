@@ -1,0 +1,16 @@
+{
+  "name": "lean-proof-market-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/app.js --bundle --minify --format=esm --target=es2020 --outfile=dist/app.js --define:process.env.NODE_ENV='\"production\"' --define:global=globalThis && cp index.html config.js theme.js logo.svg dist/"
+  },
+  "dependencies": {
+    "@solana/web3.js": "1.98.4",
+    "@wallet-standard/app": "1.1.0",
+    "buffer": "6.0.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.10"
+  }
+}
