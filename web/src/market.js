@@ -1,0 +1,266 @@
+// The Lean Proof Market's on-chain interface in JavaScript, with no dependencies (browser and Node): the market and
+// treasury instructions as { programId, keys: [{ pubkey, isSigner, isWritable }], data: Uint8Array } (keys base58;
+// `new TransactionInstruction({ programId: new PublicKey(i.programId), keys: i.keys.map(k => ({ ...k, pubkey: new
+// PublicKey(k.pubkey) })), data: Buffer.from(i.data) })` for @solana/web3.js), decoders of the three accounts, the
+// commitment, program addresses, and the few System / token instructions a page sends with them.
+// DESIGN.md §2 and DEVIATIONS.md are the reference; tests/market-js.mjs checks this file against the instructions
+// and accounts of the LiteSVM tests (web/src/market-fixtures.json, `make fixtures`).
+// u64 values are BigInt in what the decoders return; the builders take numbers, BigInts or decimal strings.
+
+export const SYSTEM = '11111111111111111111111111111111';
+export const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+export const TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+export const ATA = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+export const NATIVE_MINT = 'So11111111111111111111111111111111111111112';
+export const CONFIG_SIZE = 200, BOUNTY_SIZE = 448, TREASURY_SIZE = 336;
+export const OPEN = 1, AWARDED = 2, SOL = 0, LEAN = 1;
+export const rent = (len) => BigInt((128 + len) * 6960);
+
+export const MARKET_ERRORS = { 1: 'NotOpen', 2: 'NotAwarded', 3: 'TooLate', 4: 'TooEarly', 5: 'WrongChecker',
+  6: 'WrongAdmin', 7: 'WrongAccount', 8: 'BadVault', 9: 'BadKind', 10: 'BadExpiry', 11: 'BadPayee', 12: 'BadIndex',
+  13: 'HasSubmissions', 14: 'BadConfig' };
+export const TREASURY_ERRORS = { 1: 'NotOpen', 4: 'TooEarly', 6: 'WrongAdmin', 7: 'WrongAccount', 8: 'BadVault',
+  9: 'BadKind', 14: 'BadConfig', 15: 'BadAmount', 16: 'MinOutNotMet', 17: 'BelowBase' };
+
+// ---------------------------------------------------------------- bytes, base58, sha256
+
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+export function b58encode(bytes) {
+  let n = 0n;
+  for (const b of bytes) n = n * 256n + BigInt(b);
+  let s = '';
+  while (n > 0n) { s = B58[Number(n % 58n)] + s; n /= 58n; }
+  for (const b of bytes) { if (b) break; s = '1' + s; }
+  return s;
+}
+export function b58decode(s) {
+  let n = 0n;
+  for (const c of s) { const i = B58.indexOf(c); if (i < 0) throw new Error(`not base58: ${s}`); n = n * 58n + BigInt(i); }
+  const out = [];
+  while (n > 0n) { out.unshift(Number(n & 255n)); n >>= 8n; }
+  for (const c of s) { if (c !== '1') break; out.unshift(0); }
+  return Uint8Array.from(out);
+}
+/** A 32-byte key or hash: base58 or 64 hex digits (a string), or bytes. */
+export function key(k) {
+  const b = typeof k !== 'string' ? Uint8Array.from(k) : /^[0-9a-f]{64}$/i.test(k)
+    ? Uint8Array.from(k.match(/../g), (h) => parseInt(h, 16)) : b58decode(k);
+  if (b.length !== 32) throw new Error(`not 32 bytes: ${k}`);
+  return b;
+}
+export const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+const concat = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; } return out; };
+const ascii = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+
+const K = Uint32Array.from([0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+  0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1,
+  0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+  0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354,
+  0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585,
+  0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee,
+  0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
+/** SHA-256 of bytes, synchronous. */
+export function sha256(msg) {
+  const len = msg.length, n = ((len + 9 + 63) >> 6) << 6, m = new Uint8Array(n);
+  m.set(msg); m[len] = 0x80;
+  const dv = new DataView(m.buffer);
+  dv.setUint32(n - 4, len * 8); dv.setUint32(n - 8, Math.floor(len / 0x20000000));
+  const h = Uint32Array.from([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const w = new Uint32Array(64), r = (x, k) => (x >>> k) | (x << (32 - k));
+  for (let o = 0; o < n; o += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(o + 4 * i);
+    for (let i = 16; i < 64; i++) {
+      const a = w[i - 15], b = w[i - 2];
+      w[i] = w[i - 16] + (r(a, 7) ^ r(a, 18) ^ (a >>> 3)) + w[i - 7] + (r(b, 17) ^ r(b, 19) ^ (b >>> 10));
+    }
+    let [a, b, c, d, e, f, g, k] = h;
+    for (let i = 0; i < 64; i++) {
+      const t1 = k + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i];
+      const t2 = (r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+      k = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+  }
+  const out = new Uint8Array(32), ov = new DataView(out.buffer);
+  h.forEach((x, i) => ov.setUint32(4 * i, x));
+  return out;
+}
+
+// ---------------------------------------------------------------- program addresses
+
+const P = 2n ** 255n - 19n;
+const pow = (b, e) => { let r = 1n; b %= P; for (; e > 0n; e >>= 1n, b = b * b % P) if (e & 1n) r = r * b % P; return r; };
+const D = (P - 121665n) * pow(121666n, P - 2n) % P;
+/** Is a 32-byte string an ed25519 point (as curve25519-dalek decompresses it)? */
+export function onCurve(b) {
+  let y = 0n;
+  for (let i = 31; i >= 0; i--) y = (y << 8n) | BigInt(i === 31 ? b[i] & 0x7f : b[i]);
+  y %= P;
+  const y2 = y * y % P, u = (y2 - 1n + P) % P, v = (D * y2 + 1n) % P;
+  const x = u * pow(v, 3n) % P * pow(u * pow(v, 7n), (P - 5n) / 8n) % P;
+  const vx2 = v * x % P * x % P;
+  return vx2 === u || vx2 === (P - u) % P;
+}
+export function createProgramAddress(seeds, programId) {
+  const h = sha256(concat(...seeds.map((s) => Uint8Array.from(s)), key(programId), ascii('ProgramDerivedAddress')));
+  return onCurve(h) ? null : b58encode(h);
+}
+export function findProgramAddress(seeds, programId) {
+  for (let bump = 255; bump >= 0; bump--) {
+    const a = createProgramAddress([...seeds, [bump]], programId);
+    if (a) return [a, bump];
+  }
+  throw new Error('no program address');
+}
+/** A bounty's vault authority ["vlt1", bounty] and its bump. */
+export const vaultAuth = (bounty, market) => findProgramAddress([ascii('vlt1'), key(bounty)], market);
+/** The treasury's authority ["trs1", treasury config] and its bump. */
+export const treasuryAuth = (tconfig, treasury) => findProgramAddress([ascii('trs1'), key(tconfig)], treasury);
+/** The associated token account of `owner` for `mint`. */
+export const ataAddress = (owner, mint, tokenProgram = TOKEN_2022) =>
+  findProgramAddress([key(owner), key(tokenProgram), key(mint)], ATA)[0];
+/** sha256("lpm-commit-v1" ‖ bounty ‖ payee ‖ sha256(archive)), the bytes Submit carries. */
+export const commitment = (bounty, payee, archiveSha256) =>
+  sha256(concat(ascii('lpm-commit-v1'), key(bounty), key(payee), key(archiveSha256)));
+
+// ---------------------------------------------------------------- encoding
+
+const u8 = (v) => Uint8Array.of(Number(v));
+const u32 = (v) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, Number(v), true); return b; };
+const u64 = (v) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(v), true); return b; };
+const ix = (programId, keys, ...data) => ({
+  programId, keys: keys.map(([pubkey, isSigner, isWritable]) => ({ pubkey, isSigner, isWritable })), data: concat(...data) });
+
+// ---------------------------------------------------------------- market instructions
+
+export const initConfig = ({ market, admin, config, checker, feeVault, leanMint, delay, grace }) =>
+  ix(market, [[admin, true, false], [config, true, true], [checker, false, false], [feeVault, false, false],
+    [leanMint, false, false]], u8(0), u64(delay), u64(grace));
+/** `newAdmin` may be `admin`. A new checker takes effect `delay` seconds later (DEVIATIONS.md). */
+export const setConfig = ({ market, admin, config, newAdmin, checker, feeVault, delay, grace }) =>
+  ix(market, [[admin, true, false], [config, false, true], [newAdmin, false, false], [checker, false, false],
+    [feeVault, false, false]], u8(1), u64(delay), u64(grace));
+/** kind 0 SOL; kind 1 $LEAN, with refundTo, vault, vaultAuth and bump. programId may be null (none). */
+export function post({ market, sponsor, bounty, config, kind, expiry, programId, buildHash, statementHash, envHash,
+  refundTo, vault, vaultAuth: auth, bump = 0 }) {
+  const keys = [[sponsor, true, false], [bounty, true, true], [config, false, false]];
+  if (Number(kind) === LEAN) keys.push([refundTo, false, false], [vault, false, false], [auth, false, true], [SYSTEM, false, false]);
+  const k32 = (h) => (h == null ? new Uint8Array(32) : key(h));
+  return ix(market, keys, u8(2), u8(kind), u8(Number(kind) === LEAN ? bump : 0), u64(expiry), k32(programId),
+    k32(buildHash), k32(statementHash), k32(envHash));
+}
+/** `payee` may be `prover`. */
+export const submit = ({ market, prover, bounty, payee, commitment: c }) =>
+  ix(market, [[prover, true, false], [bounty, false, true], [payee, false, false]], u8(3), key(c));
+export const award = ({ market, checker, config, bounty, payee, index, commitment: c, verdictHash }) =>
+  ix(market, [[checker, true, false], [config, false, false], [bounty, false, true], [payee, false, false]],
+    u8(4), u32(index), key(c), key(verdictHash));
+export const veto = ({ market, admin, config, bounty }) =>
+  ix(market, [[admin, true, false], [config, false, false], [bounty, false, true]], u8(5));
+export const releaseSol = ({ market, bounty, winner, feeVault, sponsor }) =>
+  ix(market, [[bounty, false, true], [winner, false, true], [feeVault, false, true], [sponsor, false, true]], u8(6));
+export const releaseLean = ({ market, bounty, winner, sponsor, vault, vaultAuth: auth, mint }) =>
+  ix(market, [[bounty, false, true], [winner, false, true], [sponsor, false, true], [vault, false, true],
+    [auth, false, false], [mint, false, false], [TOKEN_2022, false, false]], u8(6));
+/** A cancel when the sponsor signs (no submission yet), else the refund after expiry + grace (anyone). */
+export const refundSol = ({ market, bounty, sponsor, sponsorSigns = false }) =>
+  ix(market, [[bounty, false, true], [sponsor, sponsorSigns, true]], u8(7));
+export const refundLean = ({ market, bounty, sponsor, refundTo, vault, vaultAuth: auth, mint, sponsorSigns = false }) =>
+  ix(market, [[bounty, false, true], [sponsor, sponsorSigns, true], [refundTo, false, true], [vault, false, true],
+    [auth, false, false], [mint, false, false], [TOKEN_2022, false, false]], u8(7));
+
+/** Release of a bounty from its decoded record (`decodeBounty`); `mint` is the config's $LEAN mint. */
+export function release(market, bounty, b, mint) {
+  if (b.kind === SOL) return releaseSol({ market, bounty, winner: b.winner, feeVault: b.feeVault, sponsor: b.sponsor });
+  const auth = createProgramAddress([ascii('vlt1'), key(bounty), [b.vaultBump]], market);
+  return releaseLean({ market, bounty, winner: b.winner, sponsor: b.sponsor, vault: b.vault, vaultAuth: auth, mint });
+}
+/** Refund (or, with sponsorSigns, cancel) of a bounty from its decoded record. */
+export function refund(market, bounty, b, mint, sponsorSigns = false) {
+  if (b.kind === SOL) return refundSol({ market, bounty, sponsor: b.sponsor, sponsorSigns });
+  const auth = createProgramAddress([ascii('vlt1'), key(bounty), [b.vaultBump]], market);
+  return refundLean({ market, bounty, sponsor: b.sponsor, refundTo: b.refundTo, vault: b.vault, vaultAuth: auth, mint, sponsorSigns });
+}
+
+// ---------------------------------------------------------------- treasury instructions
+
+export const treasuryInit = ({ treasury, admin, tconfig, auth, wsol, leanAcct, leanMint, marketProgram, marketConfig,
+  ammProgram, pool, buybackAuthority, bump, maxIn, interval }) =>
+  ix(treasury, [[admin, true, false], [tconfig, true, true], [auth, false, true], [wsol, false, false], [leanAcct, false, false],
+    [leanMint, false, false], [marketProgram, false, false], [marketConfig, false, false], [ammProgram, false, false],
+    [pool, false, false], [buybackAuthority, false, false], [SYSTEM, false, false]], u8(0), u8(bump), u64(maxIn), u64(interval));
+/** `newAdmin` may be `admin`. */
+export const treasurySet = ({ treasury, admin, tconfig, newAdmin, buybackAuthority, maxIn, interval }) =>
+  ix(treasury, [[admin, true, false], [tconfig, false, true], [newAdmin, false, false], [buybackAuthority, false, false]],
+    u8(1), u64(maxIn), u64(interval));
+/** vaultIn / vaultOut: the pool's vault A (wSOL) and vault B ($LEAN); ammAuth: the pool's authority. */
+export const buyback = ({ treasury, buybackAuthority, tconfig, auth, wsol, leanAcct, ammProgram, pool, ammAuth, leanMint,
+  vaultIn, vaultOut, amount, minOut }) =>
+  ix(treasury, [[buybackAuthority, true, false], [tconfig, false, true], [auth, false, true], [wsol, false, true],
+    [leanAcct, false, true], [ammProgram, false, false], [pool, false, true], [ammAuth, false, false], [NATIVE_MINT, false, false],
+    [leanMint, false, false], [vaultIn, false, true], [vaultOut, false, true], [TOKEN, false, false], [TOKEN_2022, false, false],
+    [SYSTEM, false, false]], u8(2), u64(amount), u64(minOut));
+export const fund = ({ treasury, admin, tconfig, auth, leanAcct, bounty, vault, leanMint, amount }) =>
+  ix(treasury, [[admin, true, false], [tconfig, false, false], [auth, false, false], [leanAcct, false, true], [bounty, false, false],
+    [vault, false, true], [leanMint, false, false], [TOKEN_2022, false, false]], u8(3), u64(amount));
+
+// ---------------------------------------------------------------- System and token instructions a page sends with them
+
+/** A new account owned by `owner`, rent-exempt for `space` bytes (Post: the bounty, 448 bytes, owner the market). */
+export const createAccount = ({ from, to, space, owner, lamports = rent(space) }) =>
+  ix(SYSTEM, [[from, true, true], [to, true, true]], u32(0), u64(lamports), u64(space), key(owner));
+export const transfer = ({ from, to, lamports }) => ix(SYSTEM, [[from, true, true], [to, false, true]], u32(2), u64(lamports));
+export const transferChecked = ({ tokenProgram = TOKEN_2022, source, mint, dest, owner, amount, decimals }) =>
+  ix(tokenProgram, [[source, false, true], [mint, false, false], [dest, false, true], [owner, true, false]],
+    u8(12), u64(amount), u8(decimals));
+export const createAta = ({ payer, owner, mint, tokenProgram = TOKEN_2022 }) =>
+  ix(ATA, [[payer, true, true], [ataAddress(owner, mint, tokenProgram), false, true], [owner, false, false], [mint, false, false],
+    [SYSTEM, false, false], [tokenProgram, false, false]], u8(1));
+
+// ---------------------------------------------------------------- accounts
+
+const view = (data) => new DataView(Uint8Array.from(data).buffer);
+const k58 = (d, o) => b58encode(d.slice(o, o + 32));
+const isZero = (d, o) => d.slice(o, o + 32).every((x) => x === 0);
+
+export function decodeConfig(data) {
+  const d = Uint8Array.from(data), v = view(d);
+  if (d.length !== CONFIG_SIZE || v.getBigUint64(0, true) !== 0x31464e4f434d504cn) return null;
+  return { admin: k58(d, 8), checker: k58(d, 40), feeVault: k58(d, 72), leanMint: k58(d, 104), leanDecimals: d[136],
+    delay: v.getBigUint64(144, true), grace: v.getBigUint64(152, true),
+    nextChecker: isZero(d, 160) ? null : k58(d, 160), nextFrom: v.getBigUint64(192, true) };
+}
+/** The key Award accepts at unix time `now`: a pending checker counts from `nextFrom`. */
+export const checkerAt = (c, now) => (c.nextFrom !== 0n && BigInt(now) >= c.nextFrom ? c.nextChecker : c.checker);
+
+export function decodeBounty(data) {
+  const d = Uint8Array.from(data), v = view(d);
+  if (d.length !== BOUNTY_SIZE || v.getBigUint64(0, true) !== 0x3159544e424d504cn) return null;
+  const opt = (o) => (isZero(d, o) ? null : k58(d, o));
+  return { state: d[8], kind: d[9], vaultBump: d[10], submissions: v.getUint32(12, true), config: k58(d, 16),
+    sponsor: k58(d, 48), refundTo: k58(d, 80), vault: opt(112), feeVault: opt(144), base: v.getBigUint64(176, true),
+    expiry: v.getBigUint64(184, true), grace: v.getBigUint64(192, true), delay: v.getBigUint64(200, true),
+    programId: opt(208), buildHash: hex(d.slice(240, 272)), statementHash: hex(d.slice(272, 304)), envHash: hex(d.slice(304, 336)),
+    winner: opt(336), commitment: hex(d.slice(368, 400)), verdictHash: hex(d.slice(400, 432)),
+    awardTime: v.getBigUint64(432, true), awardIndex: v.getUint32(440, true) };
+}
+/** A SOL bounty's reward and fee split at payout: a = lamports − base, fee ⌊a/20⌋, winner a − fee. */
+export function solPayout(lamports, b) {
+  const a = BigInt(lamports) - b.base;
+  return { reward: a, fee: a / 20n, winner: a - a / 20n };
+}
+
+export function decodeTreasury(data) {
+  const d = Uint8Array.from(data), v = view(d);
+  if (d.length !== TREASURY_SIZE || v.getBigUint64(0, true) !== 0x31595352544d504cn) return null;
+  return { admin: k58(d, 8), buybackAuthority: k58(d, 40), marketProgram: k58(d, 72), ammProgram: k58(d, 104),
+    pool: k58(d, 136), wsol: k58(d, 168), leanAcct: k58(d, 200), leanMint: k58(d, 232), authBump: d[264],
+    leanDecimals: d[265], base: v.getBigUint64(272, true), maxIn: v.getBigUint64(280, true),
+    interval: v.getBigUint64(288, true), lastBuyback: v.getBigUint64(296, true), marketConfig: k58(d, 304) };
+}
+
+/** The index a Submit's log line gives ("Program log: 0x4c504d53, 0x<index>, 0x0, 0x0, 0x0"), or null. */
+export function submitIndex(logLine) {
+  const m = /^Program log: 0x4c504d53, 0x([0-9a-f]+), 0x0, 0x0, 0x0$/.exec(logLine);
+  return m ? parseInt(m[1], 16) : null;
+}
