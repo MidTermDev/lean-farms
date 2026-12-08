@@ -964,6 +964,20 @@ on-chain TWAP, the whole-program bytecode proof of the market (attempted, not re
 
 ---
 
+### 6.7 The owner's answers (2026-12-08)
+
+* **Checker host:** this box for devnet, at low priority (nice, LEAN_NUM_THREADS ≤ 4, one job at a time), sandboxed
+  with no network, test proofs only. Before mainnet it moves to a dedicated build server plus a small signer VPS.
+* **Buyback:** the on-chain treasury program as designed (§2.5, §4), through the Lean AMM SOL/$LEAN pool.
+* **Statements:** both kinds at launch: about the deployed bytecode (kit sBPF model) or about a Lean model of the
+  program's source, and the app labels clearly which kind a bounty is.
+* **Defaults taken for the other questions, until the owner says otherwise:** veto window 48 h on mainnet (short on
+  devnet); a change of checker key takes effect after the veto window; no submission fee in v1; listing minimum
+  0.1 SOL (or its $LEAN equivalent); on devnet one key file per role, on mainnet multisigs and the checker key off
+  this box; programs upgradeable during devnet; the $LEAN vault is closed at payout; legal advice before mainnet.
+* **Devnet wallet:** `APZHcFXNkypZEsgUDoR2G7BGNtjjFy98HBeaBpRRnv5B` (`/home/ubuntu/.config/lean-proof-market/
+  devnet-deployer.json`, outside the repo), funded with devnet SOL. Scripts may use it on devnet only.
+
 ## 7. Build plan
 
 ### 7.1 Repository layout
