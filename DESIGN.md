@@ -155,9 +155,9 @@ Why this shape:
 | Parameter | Where | Mainnet default | Devnet |
 |---|---|---|---|
 | `expiry` | bounty, chosen by the sponsor | now < expiry ≤ now + 2 years | minutes |
-| `grace` (time after expiry for checking and awarding) | config, copied into the bounty at Post | 7 days | 1 h |
+| `grace` (time after expiry for checking and awarding) | config, copied into the bounty at Post | 7 days | 15 min |
 | `delay` (veto window before payout) | config, copied into the bounty at Post | 48 h | 60 s |
-| `R` (reveal window) | checker and backend, published at `/api/config` | 2 h | 10 min |
+| `R` (reveal window) | checker and backend, published at `/api/config` | 2 h | 5 min |
 | check budget per submission | checker environment | 60 min, 8 cores, 32 GB | same |
 
 `grace` must exceed `R` plus the check budget with a wide margin. Copying `grace` and `delay` into the bounty means
@@ -943,7 +943,7 @@ never crash-test production.
 | GET | `/internal/jobs?role=build\|sign&limit=` | `{jobs: [{id, type: "preflight"\|"check", bounty, index, statement_hash, env_hash, env, archive_sha256, upload_receipt, statement_file, export_sha256, log_sha256, exit_code, lapsed}]}`; taking a job leases it (70 min for a build, 20 for a signature), then it is offered again |
 | GET | `/internal/files/:sha256` | a package (`statement_file`: the sha256 of its `.tar.gz`; `statement_hash` is a manifest hash), archive, export or log |
 | POST | `/internal/jobs/:id/export` | build host: `application/octet-stream`, headers `X-Exit-Code` and `X-Log-Length`, the body the build log (≤ 8 MiB) followed by the export (≤ 2 GB; empty: none) → `{ok, log_sha256, export_sha256}` (`null`: no export); the job moves to the signer |
-| POST | `/internal/jobs/:id/result` | signer: JSON `{record, verdict_hash, signature, checker, award_signature}` (§3.8; `award_signature` the Award's transaction signature or `null`) → `{ok, hash}`. Accepted only if signed by the checker in force, chained onto the last stored record, and about this job's bounty, index and archive (or statement) |
+| POST | `/internal/jobs/:id/result` | signer: JSON `{record, verdict_hash, signature, checker}` (§3.8) → `{ok, hash}`. Accepted only if signed by the checker in force, chained onto the last stored record (the signer reads it from `/api/verdicts?limit=1` before each job), and about this job's bounty, index and archive (or statement). The signer sends an Award only after its record is stored, and takes a record the backend refused back out of its log; the backend learns of Awards from the chain |
 
 One client implements this for both sides, `api()` in `checker/common.mjs`: the build host and the signer use it,
 and the backend's tests drive the real backend with it. A submission not revealed within `R` gets a sign job with
@@ -1181,17 +1181,18 @@ exactly from the transactions' own records; then the backend's views, the record
 There is no $LEAN and no Lean AMM pool on devnet; the flow is exercised with stand-ins:
 
 * **Test $LEAN**: a Token-2022 mint with 6 decimals, the metadata pointer and token metadata extensions as on mainnet
-  (name "Lean Client (devnet)"), freeze authority none. Unlike mainnet, a devnet key keeps the mint authority, for a
-  faucet; the app links a "get test $LEAN" button to the backend's devnet faucet.
-* **Lean AMM on devnet**: the same bytes mainnet runs (c4f6e7e8…, built from lean-amm), deployed from a fresh devnet
-  deployer, and a pool native SOL / test $LEAN opened with OpenPool at 1% fee and depth similar to mainnet's (about
-  2 SOL and 230,000 test $LEAN, from devnet faucet SOL). The treasury config points at this AMM and pool. A real AMM
-  rather than a stub, so that the Buyback call is tested as it will run.
-* Market and treasury from their own fresh devnet deployer; official devnet configs; devnet checker key (fresh);
-  timing `delay` 60 s, `grace` 1 h, `R` 10 min.
-* Devnet SOL comes from the faucet, which is rate-limited: program rent (a few tenths of a SOL each), the pool, test
-  bounties.
-* `scripts/devnet-setup.mjs` prints every command in order (keygen, deploy, mint, pool, inits); the owner runs them.
+  (name "Lean Client (devnet)"), freeze authority none. Unlike mainnet, the devnet admin key keeps the mint
+  authority, for a faucet (the backend's "get test $LEAN" faucet is not built yet).
+* **Lean AMM on devnet**: the same bytes mainnet runs (c4f6e7e8…, `tests/programs/lean_amm.so`), and a pool native
+  SOL / test $LEAN opened with OpenPool at 1% fee, 0.5 SOL and 57,500 test $LEAN (mainnet's price, a quarter of its
+  depth, to spare devnet SOL). The treasury config points at this AMM and pool. A real AMM rather than a stub, so
+  that the Buyback call is tested as it will run.
+* All three programs deployed by the owner's devnet deployer (also their upgrade authority); one key file per role
+  in `~/.config/lean-proof-market/devnet/` (mode 600, outside the repository); official devnet configs; timing
+  `delay` 60 s, `grace` 15 min, `R` 5 min; buyback `max_in` 0.01 SOL, `interval` 60 s. The addresses are in
+  `devnet.json`.
+* `scripts/devnet-setup.mjs` prints every command in order (keygen, deploy, mint, pool, inits) and runs the steps
+  that have no CLI; `scripts/e2e.sh devnet` then runs the backend and the checker on this box and the scenario.
 
 ### 7.7 Mainnet steps (later)
 

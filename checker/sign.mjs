@@ -134,12 +134,19 @@ export function findSubmit(tx, bounty, index) {
 // ---- records: the log, its chain, signatures ----
 const logFile = () => join(cfg.state, 'records.jsonl');
 const records = () => existsSync(logFile()) ? readFileSync(logFile(), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
-const prevHash = () => records().at(-1)?.verdict_hash ?? ZERO;
+// serve takes the chain's head from the backend before each job (the published chain is the backend's), and takes
+// a record back out of the log if the backend did not store it
+let head = null;
+const prevHash = () => head ?? records().at(-1)?.verdict_hash ?? ZERO;
 function publish(rec) {
   const key = C.loadKey(E.LPM_KEY ?? C.fail('LPM_KEY is not set'));
   const s = C.signRecord(rec, key);
   appendFileSync(logFile(), JSON.stringify(s) + '\n');
   return { signed: s, key };
+}
+function unpublish(s) {
+  const lines = readFileSync(logFile(), 'utf8').split('\n').filter(Boolean);
+  if (lines.length && JSON.parse(lines.at(-1)).verdict_hash === s.verdict_hash) writeFileSync(logFile(), lines.slice(0, -1).map((l) => l + '\n').join(''));
 }
 
 // ---- preflight (§3.4) ----
@@ -205,7 +212,7 @@ async function chainMatch(program, so) {
 }
 
 // ---- the check (§3.5 S1-S5) ----
-export async function check(job, dir) {
+export async function check(job, dir, { award = true } = {}) {
   const started = now();
   const f = (n) => join(dir, n), has = (n) => existsSync(f(n));
   const rec = { v: 1, kind: 'check', cluster: cfg.cluster, market: cfg.market, config: cfg.config, bounty: job.bounty, index: job.index,
@@ -216,7 +223,7 @@ export async function check(job, dir) {
     Object.assign(rec, { result, reason: String(reason).slice(0, 500), finished: now(), prev: prevHash() });
     if (result === 'error') return { record: rec, signed: null }; // infrastructure fault: retried, not published
     const { signed } = publish(rec);
-    return { record: rec, signed, award: await awardIfDue(rec.bounty) };
+    return { record: rec, signed, award: award ? await awardIfDue(rec.bounty) : null };
   };
   // S1: the chain, read by the signer itself
   let ch;
@@ -275,7 +282,7 @@ export function checkerAt(data, t) {
   const from = Number(data.readBigUInt64LE(192));
   return C.b58enc(data.subarray(...(from && t >= from ? [160, 192] : [40, 72])));
 }
-async function awardIfDue(bounty) {
+export async function awardIfDue(bounty) {
   const before = existsSync(awardsFile()) ? readFileSync(awardsFile(), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((a) => a.bounty === bounty) : [];
   const vetoed = new Set(before.map((a) => a.index));
   const mine = records().filter((x) => x.record.kind === 'check' && x.record.bounty === bounty);
@@ -312,22 +319,29 @@ async function serve() {
     try { jobs = await A.jobs('sign', 1); } catch (e) { console.error(e.message); }
     for (const job of jobs) {
       const dir = mkdtempSync(join(tmpdir(), 'lpm-s-'));
+      let signed = null;
+      // a record reaches the backend before any Award that names it
+      const post = async (s) => { signed = s; await A.postResult(job.id, s); signed = null; };
       try {
+        head = (await A.last()) ?? ZERO;
         let out;
         if (job.type === 'preflight') {
           writeFileSync(join(dir, 'package.tar.gz'), await A.file(job.statement_file));
-          out = await preflight(join(dir, 'package.tar.gz'));
-          await A.postResult(job.id, out);
+          await post(await preflight(join(dir, 'package.tar.gz')));
         } else {
           if (job.archive_sha256) writeFileSync(join(dir, 'archive.tar.gz'), await A.file(job.archive_sha256));
           if (job.statement_file) writeFileSync(join(dir, 'package.tar.gz'), await A.file(job.statement_file));
           for (const [n, h] of [['solution.ndjson', job.export_sha256], ['build.log', job.log_sha256]]) if (h) writeFileSync(join(dir, n), await A.file(h));
           writeFileSync(join(dir, 'rc'), String(job.exit_code ?? 1));
-          out = await check(job, dir);
-          if (out.signed) await A.postResult(job.id, out.signed, out.award?.status === 'sent' ? out.award.signature : null);
+          out = await check(job, dir, { award: false });
+          if (out.signed) {
+            await post(out.signed);
+            const a = await awardIfDue(out.record.bounty);
+            if (a) console.log(`award ${out.record.bounty}: ${a.status}${a.index != null ? ` index ${a.index}` : ''}${a.reason ? ` (${a.reason})` : ''}${a.signature && a.status === 'sent' ? ` ${a.signature}` : ''}`);
+          }
         }
-      } catch (e) { console.error(`job ${job.id}: ${e.message}`); }
-      finally { rmSync(dir, { recursive: true, force: true }); }
+      } catch (e) { if (signed) unpublish(signed); console.error(`job ${job.id}: ${e.message}`); }
+      finally { rmSync(dir, { recursive: true, force: true }); head = null; }
     }
     if (E.LPM_ONCE && jobs.length) return; // tests: one batch of jobs, then exit
     await new Promise((r) => setTimeout(r, jobs.length ? 1000 : 10000));

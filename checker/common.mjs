@@ -273,12 +273,18 @@ export async function rpc(url, method, params) {
 //   POST /internal/jobs/:id/export   application/octet-stream, headers X-Exit-Code and X-Log-Length; the body is the
 //        build log (≤ 8 MiB) followed by the export (may be empty) → {ok, log_sha256, export_sha256 (null: none)}
 //   POST /internal/jobs/:id/result   JSON: a signed record as signRecord makes it, {record, verdict_hash, signature,
-//        checker}, plus award_signature (the Award transaction's signature, or null) → {ok, hash}
+//        checker} → {ok, hash}
+//   GET  /api/verdicts?limit=1                   → {last}: the hash the next record must chain onto
+// A request that fails in transport (a dropped keep-alive connection) is tried again, three times at most.
 export function api(base, token) {
   const call = async (method, path, body, headers = {}) => {
-    const r = await fetch(base + path, { method, headers: { authorization: `Bearer ${token}`, ...headers }, body, signal: AbortSignal.timeout(600000) });
-    if (!r.ok) fail(`${method} ${path}: HTTP ${r.status} ${(await r.text()).slice(0, 300)}`);
-    return r;
+    for (let i = 0; ; i++) {
+      let r;
+      try { r = await fetch(base + path, { method, headers: { authorization: `Bearer ${token}`, ...headers }, body, signal: AbortSignal.timeout(600000) }); }
+      catch (e) { if (i < 3 && e.name !== 'TimeoutError') { await new Promise((ok) => setTimeout(ok, 1000 * (i + 1))); continue; } throw e; }
+      if (!r.ok) fail(`${method} ${path}: HTTP ${r.status} ${(await r.text()).slice(0, 300)}`);
+      return r;
+    }
   };
   return {
     jobs: async (role, limit = 1) => (await (await call('GET', `/internal/jobs?role=${role}&limit=${limit}`)).json()).jobs,
@@ -289,8 +295,8 @@ export function api(base, token) {
       if (r.log_sha256 !== hex(sha256(log)) || r.export_sha256 !== (exp.length ? hex(sha256(exp)) : null)) fail(`export of job ${id}: the backend stored other bytes`);
       return r;
     },
-    postResult: async (id, signed, awardSignature = null) =>
-      (await call('POST', `/internal/jobs/${id}/result`, JSON.stringify({ ...signed, award_signature: awardSignature }), { 'content-type': 'application/json' })).json(),
+    postResult: async (id, signed) => (await call('POST', `/internal/jobs/${id}/result`, JSON.stringify(signed), { 'content-type': 'application/json' })).json(),
+    last: async () => (await (await call('GET', '/api/verdicts?limit=1')).json()).last,
   };
 }
 

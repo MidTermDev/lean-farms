@@ -163,7 +163,7 @@ for k in ${ROLES.join(' ')}; do solana-keygen new --no-bip39-passphrase -s -o ${
 solana transfer ${p('admin')} ${Number(POOL_SOL) / 1e9 + 0.1} --allow-unfunded-recipient ${d} ${u}
 
 # 3. the three programs (the AMM: mainnet's bytes, sha256 c4f6e7e8…, tests/programs/lean_amm.so)
-# (build/*.so are committed; `make` rebuilds them byte for byte)
+# (build/*.so are committed; make rebuilds them byte for byte)
 solana program deploy build/market.so --program-id ${K('market')} ${d} --upgrade-authority ${DEPLOYER} ${u}
 solana program deploy build/treasury.so --program-id ${K('treasury')} ${d} --upgrade-authority ${DEPLOYER} ${u}
 solana program deploy tests/programs/lean_amm.so --program-id ${K('amm')} ${d} --upgrade-authority ${DEPLOYER} ${u}

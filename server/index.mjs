@@ -441,8 +441,8 @@ async function postExport(req, job) {
   return { ok: true, export_sha256: exportSha, log_sha256: logSha };
 }
 
-/** The signer's result (checker/common.mjs api() is the client): { record, verdict_hash, signature, checker,
- * award_signature }, the record an object whose JSON is its signed bytes (or that text), the signature base58 (or
+/** The signer's result (checker/common.mjs api() is the client): { record, verdict_hash, signature, checker },
+ * the record an object whose JSON is its signed bytes (or that text), the signature base58 (or
  * hex). The record must be signed by the checker key the config makes effective now (checkerAt), chain onto the last
  * record, and be about this job. A result "error" puts the job back in the queue (in 5 minutes; at most 5 times). */
 function postResult(job, body) {
@@ -465,7 +465,7 @@ function postResult(job, body) {
   if (r.kind === "preflight" && r.statement_hash !== job.statement_hash) throw refuse(400, "the record is about another statement");
   record({ t: "rec", r: { hash, text, signature: body.signature, signed: true, kind: r.kind, result: r.result ?? null, reason: r.reason ?? null,
     bounty: r.bounty ?? null, index: r.index ?? null, statement_hash: r.statement_hash ?? null, log_sha256: r.log_sha256 ?? null, kernel_print: r.kernel_print ?? null,
-    subject: r.subject ?? null, flags: r.flags ?? null, build_hash: r.build_hash ?? null, checker_commit: r.checker_commit ?? null, award_signature: body.award_signature ?? null, at: now() } });
+    subject: r.subject ?? null, flags: r.flags ?? null, build_hash: r.build_hash ?? null, checker_commit: r.checker_commit ?? null, at: now() } });
   if (r.result === "error" && job.attempts < 5) updateJob(job, { state: "queued", attempts: job.attempts + 1, not_before: now() + 300 });
   else updateJob(job, { state: "done", finished: now() });
   return { ok: true, hash };

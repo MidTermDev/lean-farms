@@ -36,18 +36,23 @@ writeFileSync(join(scratch, 'chain.json'), JSON.stringify({ now, accounts: { [bo
 const job = { id: 'job-1', type: 'check', bounty, index: 0, statement_hash: statementHash, env_hash: envHash, archive_sha256: archiveSha,
   statement_file: statementFile, upload_receipt: C.signReceipt({ bounty, index: 0, archive_sha256: archiveSha, uploaded: now - 50 }, backend) };
 const queue = { build: [job], sign: [] }, results = {};
+let last = null; const refuse = new Set(); // job ids whose result the mock refuses (HTTP 500)
 const server = createServer(async (req, res) => {
   const body = await new Promise((r) => { const c = []; req.on('data', (x) => c.push(x)); req.on('end', () => r(Buffer.concat(c))); });
   if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401).end(); return; }
   const u = new URL(req.url, 'http://x'); let m;
-  if (req.method === 'GET' && u.pathname === '/internal/jobs') { const q = queue[u.searchParams.get('role')]; res.end(JSON.stringify({ jobs: q.splice(0, q.length) })); }
+  if (req.method === 'GET' && u.pathname === '/api/verdicts') res.end(JSON.stringify({ last }));
+  else if (req.method === 'GET' && u.pathname === '/internal/jobs') { const q = queue[u.searchParams.get('role')]; res.end(JSON.stringify({ jobs: q.splice(0, q.length) })); }
   else if (req.method === 'GET' && (m = /^\/internal\/files\/([0-9a-f]{64})$/.exec(u.pathname)) && files.has(m[1])) res.end(files.get(m[1]));
   else if (req.method === 'POST' && (m = /^\/internal\/jobs\/([\w-]+)\/export$/.exec(u.pathname))) {
     const L = Number(req.headers['x-log-length']), log = body.subarray(0, L), exp = body.subarray(L);
     const e = { exit_code: Number(req.headers['x-exit-code']), log_sha256: put(log), export_sha256: exp.length ? put(exp) : null };
     if (req.headers['content-type'] !== 'application/octet-stream') e.exit_code = NaN;
     queue.sign.push({ ...job, ...e }); results.export = e; res.end(JSON.stringify({ ok: true, ...e }));
-  } else if (req.method === 'POST' && (m = /^\/internal\/jobs\/([\w-]+)\/result$/.exec(u.pathname))) { results[m[1]] = JSON.parse(body); res.end(JSON.stringify({ ok: true, hash: results[m[1]].verdict_hash })); }
+  } else if (req.method === 'POST' && (m = /^\/internal\/jobs\/([\w-]+)\/result$/.exec(u.pathname))) {
+    if (refuse.has(m[1])) { res.writeHead(500).end(); return; }
+    results[m[1]] = JSON.parse(body); last = results[m[1]].verdict_hash; res.end(JSON.stringify({ ok: true, hash: last }));
+  }
   else res.writeHead(404).end();
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -62,9 +67,14 @@ await run('sign.mjs', 'serve');
 const r = results['job-1'];
 expect('signer posted an accepted record', r?.record?.result === 'accepted' && r.record.payee === payee);
 expect('record signature verifies', !!r && C.verifySigned(r));
-expect('result body: {record, verdict_hash, signature, checker, award_signature}', !!r && Object.keys(r).join() === 'record,verdict_hash,signature,checker,award_signature');
+expect('result body: {record, verdict_hash, signature, checker}', !!r && Object.keys(r).join() === 'record,verdict_hash,signature,checker');
 queue.sign.push({ id: 'pf-1', type: 'preflight', statement_file: statementFile });
 await run('sign.mjs', 'serve');
-expect('preflight job signed (result ok)', results['pf-1']?.record?.result === 'ok' && C.verifySigned(results['pf-1']));
+expect('preflight job signed (result ok), chained onto the backend\'s last record', results['pf-1']?.record?.result === 'ok' && C.verifySigned(results['pf-1']) && results['pf-1'].record.prev === r.verdict_hash);
+const logged = () => readFileSync(join(scratch, 'state', 'records.jsonl'), 'utf8').split('\n').filter(Boolean).length;
+const before = logged();
+refuse.add('pf-2'); queue.sign.push({ id: 'pf-2', type: 'preflight', statement_file: statementFile });
+await run('sign.mjs', 'serve');
+expect('a record the backend refuses is taken back out of the signer\'s log', logged() === before && !results['pf-2']);
 server.close(); rmSync(scratch, { recursive: true, force: true });
 process.exit(ok ? 0 : 1);
