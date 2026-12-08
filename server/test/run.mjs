@@ -4,7 +4,7 @@
 // the backend as a child process on a port above 18000.   node server/test/run.mjs
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -12,10 +12,10 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import * as M from "../../web/src/market.js";
 import { readTar, checkPackage, checkArchive } from "../../web/src/pkg.js";
-import { buildTransaction, checkRecord, signedBytes, verify58, sha256, eventsOf } from "../chain.mjs";
+import { buildTransaction, checkRecord, signedBytes, verify58, sha256 } from "../chain.mjs";
 import { dueReleases, buybackPlan } from "../crank.mjs";
-import { boot, seed, api, gz, auth, runChecker } from "./harness.mjs";
-import { addr, keyOf, addTx, submitLogs, archiveOf, buildWorld } from "./world.mjs";
+import { boot, seed, api, gz, auth } from "./harness.mjs";
+import { addr, keyOf, addTx, submitLogs, archiveOf, buildWorld, checker } from "./world.mjs";
 import { tar, pkgTar, toyStatement } from "./tar.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -42,7 +42,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const lp = M.ix.post({ program: k("p"), kind: 1, sponsor: k("s"), bounty: k("b"), config: k("c"), refundTo: k("r"), vault: k("v"), vaultAuth: k("va"), bump: 250, expiry: 99, programId: k("prog"), buildHash: h, statementHash: h, envHash: H("e") });
   const d = M.decodeIx(lp.data, lp.keys.map((x) => x.pubkey));
   check("Post ($LEAN) encodes and decodes: 7 accounts, vault_auth writable, the four hashes", lp.keys.length === 7 && lp.keys[5].isWritable && d.kind === 1 && d.bump === 250 && d.expiry === 99 && d.programId === k("prog") && d.buildHash === h && d.envHash === H("e") && d.accounts.vault === k("v"));
-  const aw = M.decodeIx(lens && M.ix.award({ program: k("p"), checker: k("k"), config: k("c"), bounty: k("b"), payee: k("y"), index: 7, commitment: h, verdictHash: H("v") }).data, [k("k"), k("c"), k("b"), k("y")]);
+  const aw = M.decodeIx(M.ix.award({ program: k("p"), checker: k("k"), config: k("c"), bounty: k("b"), payee: k("y"), index: 7, commitment: h, verdictHash: H("v") }).data, [k("k"), k("c"), k("b"), k("y")]);
   check("Award data: index u32 at 1, commitment at 5, verdict hash at 37", aw.index === 7 && aw.commitment === h && aw.verdictHash === H("v"));
   const bytes = M.encodeBounty({ state: 2, kind: 1, vaultBump: 3, submissions: 9, config: k("c"), sponsor: k("s"), refundTo: k("r"), vault: k("v"), base: 4_008_960, expiry: 1000, grace: 20, delay: 30,
     programId: k("prog"), buildHash: h, statementHash: H("s"), envHash: H("e"), winner: k("w"), commitment: H("c"), verdictHash: H("v"), awardTime: 77, awardIndex: 4 });
@@ -130,6 +130,8 @@ try {
   check("preflight job queued for the signer, with the package file", pj?.type === "preflight" && pj.statement_file && (await fetch(`${h.base}/internal/files/${pj.statement_file}`, { headers: auth }).then((r) => r.arrayBuffer())).byteLength === h.pk.commutes.gz.length);
   const sv = (await api(h, `/api/statements/${h.pk.commutes.statementHash}`)).json;
   check("statement view: files with sources, job state", sv.files.find((f) => f.path === "Bounty.lean").text.includes("Bounty") && sv.job_state === "taken" && sv.preflight === null);
+  const pkgDl = await fetch(`${h.base}/api/statements/${h.pk.counter.statementHash}/package`).then((r) => r.arrayBuffer());
+  check("the package of a statement is downloadable (for checker/local-check.sh)", Buffer.from(pkgDl).equals(h.pk.counter.gz));
   const bads = [await api(h, "/api/statements", gz(pkgTar({ ...toyStatement(), "Solution.lean": "x" }))), await api(h, "/api/statements", gz(Buffer.from("not gzip at all, really"))),
     await api(h, "/api/statements", { method: "POST", headers: { "Content-Type": "text/plain" }, body: "x" }),
     await api(h, "/api/statements", gz(pkgTar({ ...toyStatement(), "bounty.json": '{"version":1,"env":"nope","cluster":"devnet","program":null,"verify":null,"campaign":null}' })))];
@@ -198,16 +200,12 @@ try {
   const fields = { market: h.market, config: h.config, bounty: s2.bounty, index: 2, commitment: s2.commitment, payee: s2.payee, archive: H(s2.archive), statementHash: h.pk.counter.statementHash,
     envHash: "e".repeat(64), result: "rejected", reason: "compare: wrong type", export: H("EXPORT-NDJSON"), log: H("build ok\n"), t: 1 };
   const post = (body) => api(h, `/internal/jobs/${job2.id}/result`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const ckCopy = (await import("./world.mjs")).checker(); // the same key, its own chain head
-  const forged = (await import("./world.mjs")).checker("not-the-checker");
-  for (const r of h.records) { ckCopy.signRec(JSON.parse(r.rec.text)); } // (advance to the same head: sign the same records again)
+  const forged = checker("not-the-checker");
   const realLast = rec.records.at(-1).hash;
   const f1 = forged.check(fields);
   check("a result signed by another key: 400", (await post({ record: f1.text, signature: f1.signature })).status === 400);
-  const ck2 = (await import("./world.mjs")).checker();
-  const outOfChain = ck2.check(fields); // prev = 000…0, not the last record
+  const outOfChain = checker().check(fields); // prev = 000…0, not the last record
   check("a result that does not chain onto the last record: 409", (await post({ record: outOfChain.text, signature: outOfChain.signature })).status === 409);
-  const head = { signRec: null };
   const signAt = (obj) => { const text = JSON.stringify({ ...obj, prev: realLast }); const hh = sha256(Buffer.from(text)); return { text, hash: hh.toString("hex"), signature: h.ck.key.sign(signedBytes(hh)).toString("hex") }; };
   const base = JSON.parse(outOfChain.text); delete base.prev;
   const other = signAt({ ...base, bounty: h.B.amm });
@@ -217,7 +215,6 @@ try {
   check("the right result (record as an object, base58 signature, as checker/sign.mjs sends it): stored", gr.status === 200 && gr.json.hash === good.hash);
   check("the submission shows the verdict", (await api(h, `/api/bounties/${s2.bounty}`)).json.submission_list[2].status === "rejected");
   check("the job is done: a second result is refused", (await post({ record: good.text, signature: good.signature })).status === 409);
-  void head; void ckCopy;
 
   // the relay
   const rpc = (body) => api(h, "/api/rpc", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });

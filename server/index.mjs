@@ -656,6 +656,13 @@ async function route(req, res, url, ip) {
     if (body == null) return send(res, 413, { error: "a package is at most 5 MB" });
     return send(res, 200, await postStatement(body));
   }
+  if ((m = /^\/api\/statements\/([0-9a-f]{64})\/package$/.exec(p)) && get) {
+    // the package as uploaded (statements are public): what checker/local-check.sh takes
+    const st = S.statements.get(m[1]);
+    if (!st || !hasFile(st.packageSha256)) return send(res, 404, { error: "no such statement" });
+    res.writeHead(200, { "Content-Type": "application/gzip", "Content-Disposition": `attachment; filename="statement-${m[1].slice(0, 12)}.tar.gz"`, "X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=31536000, immutable" });
+    return createReadStream(fileOf(st.packageSha256)).pipe(res);
+  }
   if ((m = /^\/api\/statements\/([0-9a-f]{64})$/.exec(p)) && get) {
     const st = getStatement(m[1]);
     return st ? send(res, 200, st, "application/json", st.preflight ? "public, max-age=60" : "no-store") : send(res, 404, { error: "no such statement" });
