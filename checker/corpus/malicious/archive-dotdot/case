@@ -1,0 +1,4 @@
+statement=toy
+expect=rejected
+why=the archive holds a dotdot entry: refused by the file rules before any build
+archive=dotdot

@@ -1,0 +1,4 @@
+statement=toy
+expect=rejected
+why=the archive holds a symlink entry: refused by the file rules before any build
+archive=symlink

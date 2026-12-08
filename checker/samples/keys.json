@@ -1,0 +1,8 @@
+{
+ "note": "test keys made by test/corpus.mjs (keys/, gitignored); records are signed by checker, receipts by backend",
+ "checker": "9fjXua51Pqjh77X1V23fS8oGKpt82CdN7TwU9NCTHZRw",
+ "backend": "5fSRgKCTJqKBtN6h6E69Lpp8TfxRXSR9qLYRxByyCCUV",
+ "market": "HVEJ141cdHqrWS86hVWmTXkzX8pC7zqfjDcSjkckdqsV",
+ "config": "BSWSTWG1cexJ3ySSpX6bHzbJtmrYsRhDAaWMhdMLiXCX",
+ "reveal_seconds": 600
+}

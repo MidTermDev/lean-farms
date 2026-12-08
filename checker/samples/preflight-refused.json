@@ -1,0 +1,31 @@
+{
+ "record": {
+  "v": 1,
+  "kind": "preflight",
+  "cluster": "devnet",
+  "statement_hash": "707149a699ea22d4f17a696da45b9b8f8148cd886af87715c2bc8879adb4a290",
+  "env_hash": "9266e94ff451852663e4c70400ead57910aed9d19ec289784c7f5ed116c8648a",
+  "build_hash": "",
+  "program": "",
+  "x_s_sha256": "",
+  "kernel_print": "",
+  "flags": [],
+  "sanity": {
+   "satisfiable": false,
+   "discriminates": false
+  },
+  "tools": {
+   "lint": "reject"
+  },
+  "chain_match": "none",
+  "result": "refused",
+  "reason": "lint: Bounty.lean: line 4: quotation or name literal (`); Bounty.lean: line 4: macro; Bounty.lean: line 4: sorry; Bounty.lean: line 5: axiom; Bounty.lean: line 6: debug.skipKernelTC; Bounty.lean: line 7: implemented_by; Bounty.lean: line 8: #eval; Bounty.lean: line 6: set_option debug.skipKernelTC; Bounty.lean: line 1: import Lean; Bounty.lean: line 7: attribute implemented_by; Bounty.lean: line 7: attribute id",
+  "started": 1796747642,
+  "finished": 1796747642,
+  "checker_commit": "b107c48ee2d13f99020793b88a740192ec1d1c68",
+  "prev": "79385349e32b7b12f686a59fdaded3dcfb83d2d28e1e0050318ecc13518dd573"
+ },
+ "verdict_hash": "099f74fc78b07b777ba8c47e40b27b540d6b2cb29996aa40be41516371f2ea02",
+ "signature": "55tRyfbbgRqkkTi65jsnFv3N9ESKtpgx44axtEc5JXY4WRpyJvnrxrGXVsNBc86ujsDSi12oRFGTtu5XUdsW1jVx",
+ "checker": "9fjXua51Pqjh77X1V23fS8oGKpt82CdN7TwU9NCTHZRw"
+}

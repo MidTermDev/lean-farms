@@ -1,0 +1,3 @@
+statement=toy
+expect=rejected
+why=native_decide rests on Lean.ofReduceBool

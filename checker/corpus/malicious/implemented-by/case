@@ -1,0 +1,3 @@
+statement=toy
+expect=rejected
+why=a false fact from an implemented_by function, through native_decide (Lean.ofReduceBool)

@@ -1,0 +1,8 @@
+{
+ "note": "Award for index 1 once index 0 was rejected; legacy transaction, base64",
+ "status": "due",
+ "index": 1,
+ "verdict_hash": "026088c46af6825e88a691347da7dcdc33e209bf6781e46003630f6ca61d5293",
+ "signature": "2Ftybyvh3PyMuchrc8n7xkeoGzQ7ppYfoGUVY8r2RiZaLKyxvXxY7V8zMvbGZVMvt34XX6NZBcfgKTwYA5smTZqJ",
+ "tx": "AT7c5HYkKs3zQeAS2AQriJ2j5M6riUUqg5cPwadaOJ9evLWoMKMPCZS43f2ChOrhFXu2tqqhlcsP9lEEoAzpigEBAAMFgMmogVcqE1l2bw9K7u7mo4gOmUx088Ubxv4JsH9SBGaaW4qAHPPavtJheDVokHjtccFiMBXmw8BBW67IsdE0fZsdrRnb7XMwN2XQMEb3sUSTaU/Qetu4A/itm0sJvVzsy+QP9nbqmALIyJjeBy/+yvdMUl/oh0dvOipLPOYniGT09ki3tXEQRDaC1xSK7Qej+nqr4b6SnHHfSh+QqtTDIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQQEAAIBA0UEAQAAAMhrhRWZ0A4A1JZjkW+mhZ3wk4EpkUj0bpAdQ2NNIeatAmCIxGr2gl6IppE0fafc3DPiCb9ngeRgA2MPbKYdUpM="
+}

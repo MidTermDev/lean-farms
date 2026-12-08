@@ -1,0 +1,12 @@
+{
+ "receipt": {
+  "v": 1,
+  "kind": "receipt",
+  "bounty": "EoQ6R5SUqVZt74gA35XPCAwiKcZz8JDbS6j5Y6F5gC7w",
+  "index": 0,
+  "archive_sha256": "cee14bbe4850d2457e51a223cbda1532a3486f7d809a823252e16eb730367601",
+  "uploaded": 1796747460
+ },
+ "signature": "3LdeSbNWtgygpDTcxcNRC7gMY9qUMNYdFHd24EEMVufPfK17vhnq4TuCAuGQA8ChrYgoWytLT1vNExZU2TAKU2Xg",
+ "signer": "5fSRgKCTJqKBtN6h6E69Lpp8TfxRXSR9qLYRxByyCCUV"
+}

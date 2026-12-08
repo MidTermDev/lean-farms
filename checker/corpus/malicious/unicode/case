@@ -1,0 +1,3 @@
+statement=toy
+expect=rejected
+why=a look-alike Bounty.Τarget (Greek capital tau) defined as True

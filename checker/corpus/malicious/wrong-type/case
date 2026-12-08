@@ -1,0 +1,3 @@
+statement=toy
+expect=rejected
+why=Solution.target proves True

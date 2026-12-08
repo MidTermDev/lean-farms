@@ -1,0 +1,3 @@
+statement=toy
+expect=accepted
+why=the toy statement, proven by Nat.add_comm

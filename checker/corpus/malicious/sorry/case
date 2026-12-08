@@ -1,0 +1,3 @@
+statement=toy
+expect=rejected
+why=sorryAx is not an allowed axiom

@@ -1,0 +1,4 @@
+statement=toy
+chain=commitment-mismatch
+expect=rejected
+why=the Submit on chain names another payee than the one the archive was committed for

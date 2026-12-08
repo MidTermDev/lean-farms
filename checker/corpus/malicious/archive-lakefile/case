@@ -1,0 +1,4 @@
+statement=toy
+expect=rejected
+why=the archive holds a lakefile entry: refused by the file rules before any build
+archive=lakefile

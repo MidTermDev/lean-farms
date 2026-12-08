@@ -1,0 +1,38 @@
+{
+ "record": {
+  "v": 1,
+  "kind": "preflight",
+  "cluster": "devnet",
+  "statement_hash": "d960375745e7d9bd82120e5ec2e12668d26b068f9dc8d9af2b049f186347421e",
+  "env_hash": "9266e94ff451852663e4c70400ead57910aed9d19ec289784c7f5ed116c8648a",
+  "build_hash": "",
+  "program": "",
+  "x_s_sha256": "0d84be1b522256b75e9b0b21eff0e84ddaad1e79ed9e4bf170175ba294ef5015",
+  "kernel_print": "def Bounty.Target : Prop := forall (n : Nat), Eq (Bounty.Defs.oddSum n) (HMul.hMul n n)",
+  "flags": [
+   "MODEL_LEVEL"
+  ],
+  "sanity": {
+   "satisfiable": true,
+   "discriminates": true
+  },
+  "tools": {
+   "lint": "accept",
+   "build": "ok",
+   "leanchecker": "accept",
+   "nanoda": "accept",
+   "compare": "accept",
+   "con_ron": "accepted"
+  },
+  "chain_match": "none",
+  "result": "ok",
+  "reason": "",
+  "started": 1796747553,
+  "finished": 1796747563,
+  "checker_commit": "b107c48ee2d13f99020793b88a740192ec1d1c68",
+  "prev": "4ef2bbf2292a84698fecb49c96b9fc6af2c9697a0c5ad57a830036a38ac0dedf"
+ },
+ "verdict_hash": "3964c78bb0baae6cefa49a612ff181bc34f4ba8addf6d125f7914e51ef632fb1",
+ "signature": "3dKSqHsoy4gYYwNiGYnT6tMcQdr2xsu74KnBLnZQ8mWkw3vzUdk1TPJ1omAAVsQf4EmffyodQK45v9KsrQ6FZUcC",
+ "checker": "9fjXua51Pqjh77X1V23fS8oGKpt82CdN7TwU9NCTHZRw"
+}

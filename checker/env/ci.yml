@@ -1,0 +1,31 @@
+# The checker environment images (DESIGN.md §3.2): builds checker/env/<name>/Dockerfile and pushes it to
+# ghcr.io/midtermdev/lean-proof-env:<name>; the digest it prints is env_hash, to be written into checker/envs.json.
+# (Written under checker/ by the checker builder; to run, it belongs at .github/workflows/checker-env.yml.)
+name: checker-env
+
+on:
+  push:
+    branches: [main]
+    paths: [checker/env/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        env: [lean-4.36.0-kit-0.2.0]
+    steps:
+      - uses: actions/checkout@v5
+      - run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - run: |
+          image=ghcr.io/midtermdev/lean-proof-env:${{ matrix.env }}
+          docker build -t "$image" checker/env/${{ matrix.env }}
+          docker run --rm --network none "$image" sh -c 'lean --version && test -f /opt/env/kit/.lake/build/lib/lean/Kit.olean'
+          LPM_IMAGE="$image" bash checker/test/isolation.sh
+          docker push "$image"
+          docker inspect --format '{{index .RepoDigests 0}}' "$image" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,1 @@
+# Syscall: the cpi template's build with its call of sol_invoke_signed_c changed to the hash 0x7317b434 (sol_log_data), a system call the kit's semantics do not model: preflight must flag UNMODELLED_SYSCALL.

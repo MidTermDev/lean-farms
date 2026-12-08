@@ -1,0 +1,3 @@
+statement=helpers
+expect=rejected
+why=Bounty.Target restated word for word, over a redefined Bounty.Defs.oddSum

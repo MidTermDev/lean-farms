@@ -1,0 +1,34 @@
+{
+ "record": {
+  "v": 1,
+  "kind": "check",
+  "cluster": "devnet",
+  "market": "HVEJ141cdHqrWS86hVWmTXkzX8pC7zqfjDcSjkckdqsV",
+  "config": "BSWSTWG1cexJ3ySSpX6bHzbJtmrYsRhDAaWMhdMLiXCX",
+  "bounty": "EoQ6R5SUqVZt74gA35XPCAwiKcZz8JDbS6j5Y6F5gC7w",
+  "index": 0,
+  "commitment": "73d96422433f2be7f3d0654a65ef8c5037a4e5c3bd2c20052af5e835750eeb99",
+  "payee": "FemgwXvZtPwzo6QJVNrykThgWRUQfGJXHAGxTyt9f9Hr",
+  "archive_sha256": "cee14bbe4850d2457e51a223cbda1532a3486f7d809a823252e16eb730367601",
+  "statement_hash": "d04c90c63a62a6bc1ce1b2199113d2b3dc277cc6f0d5a4a9e241692cbea9d0fb",
+  "env_hash": "9266e94ff451852663e4c70400ead57910aed9d19ec289784c7f5ed116c8648a",
+  "build_hash": "",
+  "result": "accepted",
+  "reason": "",
+  "tools": {
+   "leanchecker": "accept",
+   "nanoda": "accept",
+   "compare": "accept",
+   "con_ron": "accepted"
+  },
+  "export_sha256": "274739cb0fbe58354f8ae2dd7d8aa05374a725e72c745e5224174558d6d87439",
+  "log_sha256": "54583147f1eecfcea32cc264ed305e15adfc550eb4983ab26e7b1ecdf7493fd9",
+  "started": 1796747784,
+  "finished": 1796747785,
+  "checker_commit": "b107c48ee2d13f99020793b88a740192ec1d1c68",
+  "prev": "b5b7c688c4c55a5b577ae34e62a82901556d9a2f531f8ab0c475d31dbf4f9568"
+ },
+ "verdict_hash": "8dc6597bf64531d1ee437df710439105bdd9b00abbb55696af13a7765b77c2c5",
+ "signature": "H62qJd4sHgQBLSVstCHo2aujnfi71vP3G5bWKSo1tTgybN6JmmCmUkU5NJ8VvKiHxj5dwnyivR5x6yChv3ZuQF2",
+ "checker": "9fjXua51Pqjh77X1V23fS8oGKpt82CdN7TwU9NCTHZRw"
+}

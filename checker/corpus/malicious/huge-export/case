@@ -1,0 +1,4 @@
+statement=toy
+expect=rejected
+why=a proof that drags 3000 definitions into its closure: its export is larger than the cap (LPM_EXPORT_CAP=300000 here; 256 MB by default)
+env=LPM_EXPORT_CAP=300000
