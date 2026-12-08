@@ -20,6 +20,8 @@ standard axioms only (`make proofs`).
   `TransferChecked` from `lean_acct` to that vault, signed for the treasury's authority.
 * `set_ok`: only the recorded admin changes the admin, the buyback authority and the limits; nothing else written.
 * `init_pda`: under Agave's signer rule, the authority Init records is the address of `["trs1", tconfig, bump]`.
+
+The compiled program is tested, not proven to match this source: `make prove` did NOT prove it (DEVIATIONS.md).
 -/
 
 open LeanSVM Kit LeanSVM.CPI Treasury Market.Proofs

@@ -26,7 +26,7 @@ while kill -0 $pid 2> /dev/null; do
   if [ "$used" -ge "$mem" ]; then why="it used over ${PROVE_MEM_GB:-24} GB"; fi
   if [ -n "$why" ]; then
     at=$(ps -o args= -s $pid 2> /dev/null | grep -o 'Proof/[^ ]*\.lean' | head -n 1)
-    kill -KILL -- -$pid 2> /dev/null; break
+    pkill -KILL -s $pid 2> /dev/null; break
   fi
 done
 wait $pid; rc=$?
