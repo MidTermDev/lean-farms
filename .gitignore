@@ -1,0 +1,9 @@
+.lake/
+build/*
+!build/market.so
+!build/treasury.so
+target/
+node_modules/
+keys/
+.vercel/
+Proof/
