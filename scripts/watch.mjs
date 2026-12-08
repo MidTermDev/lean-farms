@@ -1,0 +1,136 @@
+#!/usr/bin/env node
+// The watchdog (DESIGN.md §6.1): anyone can run it, with an RPC node of their own. For every Award of the market it
+// reads the Submit of that index from the chain and checks the commitment and payee, fetches the verdict record by
+// its hash from the backend and checks the hash, the checker's signature, the fields and the record chain. It
+// alerts on any mismatch and, while the veto window is open, prints the Veto instruction for the admin to sign.
+// It also reports every SetConfig (admin or checker changes). It trusts the backend for nothing it can check.
+//
+//   node scripts/watch.mjs --rpc URL --api URL --market PROGRAM --config CONFIG [--once] [--interval 60] [--webhook URL]
+//   (or RPC_URL, API_URL, MARKET_PROGRAM, MARKET_CONFIG, WEBHOOK_URL in the environment)
+//
+// Exit code with --once: 0 when everything matches, 1 when there is an alert, 2 when it could not check.
+
+import { rpcClient, eventsOf, checkRecord } from "../server/chain.mjs";
+import * as M from "../web/src/market.js";
+
+const arg = (name, envName) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : process.env[envName]; };
+const RPC_URL = arg("rpc", "RPC_URL"), API = (arg("api", "API_URL") || "").replace(/\/$/, ""), MARKET = arg("market", "MARKET_PROGRAM"), CONFIG = arg("config", "MARKET_CONFIG");
+const ONCE = process.argv.includes("--once"), INTERVAL = Number(arg("interval", "WATCH_INTERVAL") || 60), WEBHOOK = arg("webhook", "WEBHOOK_URL");
+if (!RPC_URL || !API || !MARKET || !CONFIG) { console.error("usage: node scripts/watch.mjs --rpc URL --api URL --market PROGRAM --config CONFIG [--once]"); process.exit(2); }
+const rpc = rpcClient(RPC_URL);
+const getJson = async (p) => { const r = await fetch(API + p, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw Object.assign(new Error(`${p}: ${r.status}`), { status: r.status }); return r.json(); };
+
+// what has been read from the chain so far (the program's transactions, oldest first)
+const seen = { cursor: null, submits: new Map(), awards: [], vetoes: [], setConfigs: [] };
+
+async function readChain() {
+  const sigs = [];
+  let before;
+  for (;;) {
+    const page = await rpc.call("getSignaturesForAddress", [MARKET, { limit: 1000, commitment: "confirmed", ...(seen.cursor && { until: seen.cursor }), ...(before && { before }) }]);
+    sigs.push(...page);
+    if (page.length < 1000) break;
+    before = page.at(-1).signature;
+  }
+  for (const s of sigs.reverse()) {
+    if (!s.err) {
+      const tx = await rpc.call("getTransaction", [s.signature, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "confirmed" }]);
+      for (const e of eventsOf(tx, s.signature, { market: MARKET })) {
+        if (e.name === "Submit" && e.index != null) seen.submits.set(`${e.accounts.bounty}:${e.index}`, e);
+        if (e.name === "Award" && e.accounts.config === CONFIG) seen.awards.push(e);
+        if (e.name === "Veto" && e.accounts.config === CONFIG) seen.vetoes.push(e);
+        if (e.name === "SetConfig" && e.accounts.config === CONFIG) seen.setConfigs.push(e);
+      }
+    }
+    seen.cursor = s.signature;
+  }
+}
+
+/** The whole record chain from the backend, checked: every hash, every signature by `checker`, every prev. */
+async function readRecords(checker) {
+  const out = [], problems = [];
+  let after = "0".repeat(64);
+  for (;;) {
+    const page = (await getJson(`/api/verdicts?after=${after}&limit=500`)).records;
+    for (const r of page) {
+      const c = checkRecord(r.record, r.signature, checker);
+      if (c.hash !== r.hash) problems.push(`record ${r.hash}: its text hashes to ${c.hash}`);
+      if (!c.signed) problems.push(`record ${r.hash}: not signed by the checker key ${checker}`);
+      const prev = out.at(-1)?.hash;
+      let parsed = null; try { parsed = JSON.parse(r.record); } catch { problems.push(`record ${r.hash}: not JSON`); }
+      if (prev && parsed && parsed.prev !== prev) problems.push(`record ${r.hash}: prev ${parsed.prev} is not the previous record ${prev} (a record was removed or reordered)`);
+      out.push({ ...r, parsed });
+    }
+    if (page.length < 500) break;
+    after = page.at(-1).hash;
+  }
+  return { records: out, problems };
+}
+
+async function vetoIx(bounty, config) {
+  return { programId: MARKET, keys: [{ pubkey: config.admin, isSigner: true, isWritable: true }, { pubkey: CONFIG, isSigner: false, isWritable: false }, { pubkey: bounty, isSigner: false, isWritable: true }], data: "BQ==" /* [5] */ };
+}
+
+async function checkOnce() {
+  const c = await rpc.call("getAccountInfo", [CONFIG, { encoding: "base64", commitment: "confirmed" }]);
+  const config = c?.value?.owner === MARKET ? M.decodeConfig(Buffer.from(c.value.data[0], "base64")) : null;
+  if (!config) throw new Error("the market config is not on chain (wrong --config or --market?)");
+  await readChain();
+  const { records, problems } = await readRecords(config.checker);
+  const byHash = new Map(records.map((r) => [r.hash, r]));
+  const alerts = [...problems.map((p) => ({ what: p }))];
+  for (const e of seen.setConfigs) alerts.push({ what: `SetConfig at ${e.sig}: admin ${e.accounts.newAdmin}, checker ${e.accounts.checker}, fee vault ${e.accounts.feeVault}, delay ${e.delay}, grace ${e.grace}`, notice: true });
+  seen.setConfigs = [];
+  const now = Math.floor(Date.now() / 1000);
+  for (const a of seen.awards) {
+    const where = `Award of bounty ${a.accounts.bounty} index ${a.index} (${a.sig})`;
+    const wrong = [];
+    const s = seen.submits.get(`${a.accounts.bounty}:${a.index}`);
+    if (!s) wrong.push("no Submit with that index on chain");
+    else {
+      if (s.commitment !== a.commitment) wrong.push(`commitment ${a.commitment} is not the Submit's ${s.commitment}`);
+      if (s.accounts.payee !== a.accounts.payee) wrong.push(`payee ${a.accounts.payee} is not the Submit's ${s.accounts.payee}`);
+    }
+    let v = byHash.get(a.verdictHash);
+    if (!v) {
+      try { const r = await getJson(`/api/verdicts/${a.verdictHash}`); const ch = checkRecord(r.record, r.signature, config.checker); v = ch.hash === a.verdictHash && ch.signed ? { ...r, parsed: JSON.parse(r.record) } : null; if (v) wrong.push("its verdict record is not in the published chain"); } catch {}
+    }
+    if (!v) wrong.push(`no published verdict record ${a.verdictHash} signed by the checker`);
+    else {
+      const r = v.parsed || {};
+      const want = { kind: "check", result: "accepted", market: MARKET, config: CONFIG, bounty: a.accounts.bounty, index: a.index, commitment: a.commitment, payee: a.accounts.payee };
+      for (const [k, x] of Object.entries(want)) if (r[k] !== x) wrong.push(`verdict ${k} is ${JSON.stringify(r[k])}, not ${JSON.stringify(x)}`);
+      // the lowest accepted index wins: every lower index must be resolved (rejected or lapsed) by a published record
+      for (let i = 0; i < a.index; i++) {
+        const last = records.filter((x) => x.parsed?.kind === "check" && x.parsed.bounty === a.accounts.bounty && x.parsed.index === i).at(-1)?.parsed;
+        if (!last || !["rejected", "lapsed"].includes(last.result)) wrong.push(`lower index ${i} is ${last ? last.result : "unresolved"}`);
+      }
+    }
+    if (!wrong.length) continue;
+    if (seen.vetoes.some((x) => x.accounts.bounty === a.accounts.bounty && x.slot > a.slot)) { alerts.push({ what: `${where} (vetoed since): ${wrong.join("; ")}`, notice: true }); continue; }
+    const b = await rpc.call("getAccountInfo", [a.accounts.bounty, { encoding: "base64", commitment: "confirmed" }]);
+    const d = b?.value ? M.decodeBounty(Buffer.from(b.value.data[0], "base64"), a.accounts.bounty) : null;
+    const open = d && d.state === M.AWARDED && d.awardIndex === a.index && now < d.awardTime + d.delay;
+    alerts.push({ what: `${where}: ${wrong.join("; ")}`, veto: open ? { until: d.awardTime + d.delay, instruction: await vetoIx(a.accounts.bounty, config) } : null });
+  }
+  return { alerts, awards: seen.awards.length, records: records.length, checker: config.checker };
+}
+
+async function report(r) {
+  const t = new Date().toISOString();
+  console.log(`${t}  ${r.awards} awards, ${r.records} records checked against checker ${r.checker}: ${r.alerts.length ? `${r.alerts.length} ALERTS` : "all match"}`);
+  for (const a of r.alerts) {
+    console.log(`${a.notice ? "NOTICE" : "ALERT "}  ${a.what}`);
+    if (a.veto) console.log(`        veto window open until ${new Date(a.veto.until * 1000).toISOString()}; the admin can sign:\n        ${JSON.stringify(a.veto.instruction)}`);
+  }
+  if (WEBHOOK && r.alerts.length) await fetch(WEBHOOK, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ at: t, alerts: r.alerts }), signal: AbortSignal.timeout(10000) }).catch((e) => console.log("webhook:", e.message));
+}
+
+if (ONCE) {
+  try { const r = await checkOnce(); await report(r); process.exit(r.alerts.some((a) => !a.notice) ? 1 : 0); }
+  catch (e) { console.error("could not check:", e.message); process.exit(2); }
+}
+for (;;) {
+  try { await report(await checkOnce()); } catch (e) { console.log("could not check:", e.message); }
+  await new Promise((r) => setTimeout(r, INTERVAL * 1000));
+}
