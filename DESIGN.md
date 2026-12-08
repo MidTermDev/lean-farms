@@ -1,0 +1,1108 @@
+# Lean Proof Market: design (v1)
+
+Protocols pay for proofs. A sponsor freezes an invariant of its Solana program as a Lean statement, escrows SOL or
+$LEAN on chain, and anyone who proves the statement gets paid. An automatic checker builds each submitted proof in a
+sandbox, re-checks it with Lean's kernel and an independent kernel, and signs the payout only if the proven theorem is
+exactly the frozen statement and rests on Lean's three standard axioms alone.
+
+Status: design, 2026-12-08. Nothing is built, deployed or keyed. This document fixes the interfaces (account layouts,
+instruction encodings, hashes, the checker's formats and API) so that three builders can work in parallel (§7).
+
+Repository: `MidTermDev/lean-proof-market` (local only for now). App: `proofs.leanclient.app`. First pass on devnet;
+mainnet later, deployed from a fresh wallet the owner funds.
+
+---
+
+## 0. Decisions at a glance
+
+| Question | Decision |
+|---|---|
+| Programs | Two small Lean programs (Kit + lean-svm): **market** (bounties, escrow, award, payout) and **treasury** (fee vault, buyback, $LEAN treasury). The market never calls the AMM. |
+| Escrow | SOL: lamports held in the bounty account itself, paid out with no call (Kit `moveLamports`). $LEAN: a Token-2022 account owned by the bounty's PDA `["vlt1", bounty]`. |
+| Funding and top-ups | Plain transfers to the bounty (SOL) or its vault ($LEAN). No funding instruction: the reward is whatever the escrow holds at payout. |
+| Submissions | No submission accounts. `Submit` records a commitment `sha256("lpm-commit-v1" ‖ bounty ‖ payee ‖ sha256(archive))` in the transaction and increments the bounty's counter (its index). The archive is uploaded after the commit, within a reveal window. |
+| Winner | First only: the lowest-index submission that passes, once every lower index is resolved. No partial payouts; one invariant per bounty. |
+| Checker's power on chain | `Award` requires the checker key as a transaction signer; the signature covers the exact (bounty, index, commitment, payee, verdict hash). Funds move only in `Release`, after a veto window (`delay`, default 48 h on mainnet). |
+| Cancel | Only while the bounty has had no submission. After the first `Submit`, only the refund after `expiry + grace`. |
+| Fee | SOL bounties: `⌊amount / 20⌋` lamports (5%, rounded down) at payout, to the fee vault. $LEAN bounties: 0. No fee on refunds or vetoed awards. |
+| Buyback | Treasury instruction signed by a **buyback authority** (hot key), with a mandatory `min_out`, a per-call cap and a minimum interval. It wraps fee SOL, swaps through the Lean AMM SOL/$LEAN pool, and the program itself checks that the treasury's $LEAN rose by at least `min_out`. |
+| Treasury | Its $LEAN can leave only into the vault of an open $LEAN bounty whose refund goes back to the treasury; its SOL only into the buyback. Controlled by a treasury authority (multisig on mainnet). |
+| Checker | Untrusted code (provers' and sponsors') is built only in a sandbox. Only an export (text) leaves it. A separate **signer** re-checks that export with `leanchecker --from-export` (Lean's kernel) and `nanoda_bin`, compares it with the statement's own export, checks axioms, checks the chain, then signs. Both tools ship in the official Lean 4.36.0 release. |
+| Where | Build host: a dedicated server (not this box, not Railway). Signer: a small separate VPS. Indexer/API: Railway (as Lean AMM's backend). App: Vercel, `proofs.leanclient.app`. |
+| Proofs of the programs | Every handler gets source theorems with Kit. `lsk prove` is attempted; the whole-program bytecode proof is probably beyond `refine_auto` today, and nothing is said to be proven at bytecode level unless `lsk prove` prints `PROVEN`. |
+
+---
+
+## 1. Actors and flows
+
+### 1.1 Actors
+
+* **Sponsor**: a protocol (or anyone) that posts a bounty, pays rent for the bounty account, and funds it. It may
+  cancel only before any submission; it receives refunds and the bounty account's rent.
+* **Top-upper**: anyone who adds to a bounty's escrow by a plain transfer. A top-up is a donation to the bounty: if
+  the bounty is refunded it goes to the sponsor's refund address.
+* **Prover**: anyone. Commits a submission on chain, uploads the archive, is paid to the `payee` named in the
+  commitment.
+* **Checker**: the service that verifies submissions (build host + signer, §3). Its key is the market config's
+  `checker`. Trusted for payouts; its code is public and every check is logged.
+* **Admin**: the market config's `admin` (multisig on mainnet). Rotates the checker key and the timing defaults,
+  and may veto an award during its veto window. Cannot move escrow.
+* **Treasury authority**: the treasury config's `admin` (multisig on mainnet). Posts and funds the project's own
+  bounties from the treasury; sets the buyback authority and its limits. Cannot withdraw.
+* **Buyback authority**: a hot key run by the backend's crank. May only run capped buybacks with a `min_out`.
+* **Anyone**: may call `Release` once it is due (payouts go to fixed recipients) and `Refund` once it is due.
+
+### 1.2 Lifecycle
+
+```
+              Post (+ funding transfer in the same transaction)
+                 |
+                 v
+   +-------->  OPEN  ----- Refund (anyone, now >= expiry + grace) ----------> closed
+   |             |   \---- Refund (sponsor signs, submissions == 0) --------> closed  ("cancel")
+   |             |
+   |             |  Submit (anyone, now < expiry): submissions += 1
+   |             |  Award (checker signs, now < expiry + grace)
+   |             v
+   +-- Veto -- AWARDED  -- Release (anyone, now >= award_time + delay) ---> closed (paid)
+     (admin, now < award_time + delay)
+```
+
+"Closed" means the bounty account is emptied (lamports 0, data zeroed) and the runtime deletes it at the end of the
+transaction. History lives in transactions; the indexer keeps it (§5).
+
+### 1.3 Posting
+
+The sponsor prepares a **statement package** (§3.2): `Bounty.lean` defining `def Bounty.Target : Prop`, supporting
+files, optionally the pinned program build (`program.so`) and sanity theorems, `README.md`, `bounty.json`. In the app
+it uploads the package; the checker runs a **preflight** (§3.4): builds it in the chosen checker environment,
+re-checks its export with both kernels, prints the statement as the kernel sees it, runs the vacuity probes, and
+returns a signed preflight record. The app shows all of it before the sponsor signs.
+
+One transaction then:
+
+1. `System.createAccount(sponsor → bounty, 4,008,960 lamports, 448 bytes, owner = market)`; `bounty` is a fresh
+   keypair made in the browser (and discarded afterwards).
+2. $LEAN only: create the vault, the Token-2022 associated token account of `vault_auth = PDA(["vlt1", bounty])`
+   for the $LEAN mint (owner off curve allowed).
+3. `market.Post` with kind, expiry and the four hashes (program id, build hash, statement hash, environment hash).
+4. Funding: SOL, `System.transfer(sponsor → bounty, reward)`; $LEAN, `Token-2022.transferChecked(sponsor's account →
+   vault, reward)`.
+
+The reward is not stated on chain. It is the escrow at payout: SOL, the bounty's lamports above `base` (its lamports
+when posted, i.e. its rent); $LEAN, the vault's balance. The app shows the live value.
+
+**Top-ups** are the same transfer as step 4, by anyone, at any time while the bounty is open. A transfer after the
+bounty closes is lost (SOL lands in an account whose key was discarded; $LEAN in a vault no instruction will move
+again); the app refuses to send one.
+
+### 1.4 Submitting (commit, then reveal)
+
+A submission is an archive (§3.2): `Solution.lean` and optionally `Solution/**/*.lean`, which must define
+`theorem Solution.target : Bounty.Target`. Git URLs are out of scope for v1 (the checker would need network access).
+
+1. **Commit.** The prover computes `h = sha256(archive)` locally (the app does it in the browser) and
+   `commitment = sha256("lpm-commit-v1" ‖ bounty(32) ‖ payee(32) ‖ h(32))` (13 + 96 bytes in, ASCII prefix, no
+   separators). It sends `market.Submit(commitment)` naming `payee` (SOL bounties: any account other than the
+   sponsor, the fee vault or the bounty; $LEAN bounties: a Token-2022 $LEAN token account, normally the payee's
+   associated token account). The bounty's `submissions` counter before the increment is the submission's
+   **index**; the program logs it.
+2. **Reveal.** Within the reveal window `R` after the Submit transaction's block time (mainnet 2 h, devnet 10 min),
+   anyone uploads the archive for (bounty, index). The backend accepts it only if it hashes to that index's
+   on-chain commitment with that index's payee. An archive not uploaded in time makes the submission **lapsed**.
+
+Why this shape:
+
+* Copying is useless: an archive is uploaded only after its commitment is on chain, and the commitment binds the
+  payee, so a copier's commitment (with its own payee) always comes later. Front-running the Submit transaction
+  gains nothing either: copying the commitment bytes would pay the original payee.
+* Archives stay private until the bounty closes, then are published (fairness to provers whose near-miss could be
+  completed by others; not needed for safety).
+* No submission accounts: no rent, no close instruction, and the program stays small. The cost: the program does not
+  know which payee belongs to which index; the checker does (it is trusted for that), and the watchdog (§6.1) checks
+  every award against the public commit records.
+
+### 1.5 Checking, awarding, paying
+
+* The checker processes revealed submissions of a bounty, in parallel, and resolves each one as `accepted`,
+  `rejected`, `lapsed` or `error` (infrastructure failure: retried, never final). It awards the **lowest accepted
+  index once every lower index is resolved** (rejected or lapsed). The reveal window bounds the wait for unrevealed
+  lower indices.
+* **Award**: the signer sends `market.Award(index, commitment, verdict_hash)` with the payee account, signed by the
+  checker key (also the fee payer). The verdict record (§3.8) is published under `verdict_hash`.
+* **Veto window**: for `delay` seconds the admin may `Veto` (back to OPEN, award fields cleared), e.g. when the
+  watchdog finds that an award does not match a commit record or a published verdict, or the checker key is
+  suspected. The checker never awards a vetoed submission again.
+* **Release**: anyone (the backend's crank, the winner through the app) once `delay` has passed. SOL: 95% (rounded
+  up, since the fee rounds down) to the payee, 5% to the fee vault, the rent back to the sponsor. $LEAN: the whole
+  vault to the payee's token account, the rent back to the sponsor.
+
+### 1.6 Refunds and cancellation
+
+* **Expiry refund**: once `now ≥ expiry + grace` and the bounty is OPEN, anyone may call `Refund`; the escrow goes to
+  the refund address (SOL: the sponsor; $LEAN: the sponsor's $LEAN account), the rent to the sponsor. No fee.
+* **Cancel**: the same instruction signed by the sponsor, allowed only while `submissions == 0`. A sponsor cannot
+  cancel while a submission is committed, revealed or being checked: otherwise it could watch a valid proof arrive
+  and withdraw.
+* An AWARDED bounty cannot be refunded; it is released, or vetoed back to OPEN.
+* Expiry cannot be extended in v1 (post a new bounty). `expiry` must lie within two years of posting, so that
+  `expiry + grace` cannot overflow and lock the escrow.
+
+### 1.7 Timing parameters
+
+| Parameter | Where | Mainnet default | Devnet |
+|---|---|---|---|
+| `expiry` | bounty, chosen by the sponsor | now < expiry ≤ now + 2 years | minutes |
+| `grace` (time after expiry for checking and awarding) | config, copied into the bounty at Post | 7 days | 1 h |
+| `delay` (veto window before payout) | config, copied into the bounty at Post | 48 h | 60 s |
+| `R` (reveal window) | checker and backend, published at `/api/config` | 2 h | 10 min |
+| check budget per submission | checker environment | 60 min, 8 cores, 32 GB | same |
+
+`grace` must exceed `R` plus the check budget with a wide margin. Copying `grace` and `delay` into the bounty means
+the admin cannot change the terms of an existing bounty.
+
+### 1.8 Partial invariants, several invariants
+
+One bounty is one statement and one winner. A sponsor wanting several invariants posts several bounties; the app
+groups them by the optional `campaign` field of `bounty.json`. A statement may be a conjunction; it is won as a whole.
+Multiple winners and partial payouts are out of scope for v1.
+
+---
+
+## 2. On-chain programs
+
+### 2.1 Why two programs
+
+* **market** holds escrow and decides payouts. It makes no call at all on the SOL path, and on the $LEAN path only
+  the calls Kit already specifies (System `Allocate` with seeds at Post, Token `TransferChecked` with seeds at
+  payout). It does not depend on the AMM.
+* **treasury** owns the fee vault, runs the buyback through the AMM and funds the project's bounties. Its failures
+  (or its absence: devnet M1 runs without it) cannot touch escrow.
+
+The market credits fees to the treasury's config account: any program may credit lamports to a writable account it
+does not own; only debits need ownership.
+
+Both are written in Lean with lean-svm and Kit, as Lean AMM is (§2.8 for what is proven and how), in the style of
+`LeanAmm/Program.lean`: `Input.parseIxOnly`, then a walk over distinct accounts (`requireNonDup` on each; a duplicate
+account entry is refused everywhere), `@[noinline]` handlers, one per instruction.
+
+### 2.2 Conventions
+
+* Integers little-endian; keys 32 bytes; times are the Clock sysvar's `unix_timestamp` (read with
+  `sol_get_clock_sysvar`, which lean-svm and the kit's sBPF semantics model), treated as unsigned seconds.
+* Account data offsets below are from the start of the account's data.
+* "Check X" failing aborts the instruction with the listed error; nothing is written.
+* Program ids: market `MKT…`, treasury `TRS…` (fresh keypairs at deploy time, different on devnet and mainnet).
+  Token-2022 `TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`, SPL Token `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`,
+  native mint `So11111111111111111111111111111111111111112`, System `11111111111111111111111111111111`.
+* Rent-exempt minimum = `(128 + data_len) × 6960` lamports.
+
+### 2.3 Market accounts
+
+**Config** (fresh keypair, owned by market, 160 bytes, rent 2,004,480 lamports). Anyone may create a config; the
+app, indexer and checker use only the official one (its address is published). A different config is the same as a
+fork of the program and harms no one else.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 8 | magic `"LPMCONF1"` (u64 `0x31464e4f434d504c`) |
+| 8 | 32 | `admin` |
+| 40 | 32 | `checker` |
+| 72 | 32 | `fee_vault` (official config: the treasury config account) |
+| 104 | 32 | `lean_mint` |
+| 136 | 1 | `lean_decimals` (read from the mint at init) |
+| 137 | 7 | zero |
+| 144 | 8 | `delay` (seconds) |
+| 152 | 8 | `grace` (seconds) |
+
+**Bounty** (fresh keypair, owned by market, 448 bytes, rent 4,008,960 lamports).
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 8 | magic `"LPMBNTY1"` (u64 `0x3159544e424d504c`); 0 = not initialized |
+| 8 | 1 | `state`: 1 OPEN, 2 AWARDED |
+| 9 | 1 | `kind`: 0 SOL, 1 $LEAN |
+| 10 | 1 | `vault_bump` ($LEAN) |
+| 11 | 1 | zero |
+| 12 | 4 | `submissions` (u32) |
+| 16 | 32 | `config` |
+| 48 | 32 | `sponsor` (may cancel; pays and gets back the rent) |
+| 80 | 32 | `refund_to` (SOL: = sponsor; $LEAN: a $LEAN token account) |
+| 112 | 32 | `vault` ($LEAN; zero for SOL) |
+| 144 | 32 | `fee_vault` (SOL: copied from config; zero for $LEAN) |
+| 176 | 8 | `base`: lamports when posted |
+| 184 | 8 | `expiry` |
+| 192 | 8 | `grace` (copied from config) |
+| 200 | 8 | `delay` (copied from config) |
+| 208 | 32 | `program_id`: the program the statement is about (zero: none) |
+| 240 | 32 | `build_hash`: sha256 of the pinned `.so` file (zero: none) |
+| 272 | 32 | `statement_hash` (§3.2) |
+| 304 | 32 | `env_hash`: the checker environment image digest (§3.2) |
+| 336 | 32 | `winner` (the awarded payee) |
+| 368 | 32 | `commitment` (of the awarded submission) |
+| 400 | 32 | `verdict_hash` |
+| 432 | 8 | `award_time` |
+| 440 | 4 | `award_index` (u32) |
+| 444 | 4 | zero |
+
+**Vault** ($LEAN bounties): a Token-2022 token account for `lean_mint` whose owner is
+`vault_auth = create_program_address(["vlt1", bounty, [vault_bump]], market)`, with no delegate and no close
+authority. The app makes it the associated token account of `vault_auth` (170 bytes with the ImmutableOwner
+extension; rent 2,074,080 lamports). lean-svm signs with seeds `[tag u32, key 32, bump 1]`, so the client derives
+it with `findProgramAddressSync([Buffer.from("vlt1"), bounty], market)` (tag `"vlt1"` = u32 `0x31746c76`), as Lean
+AMM's page derives its pool authority from `["auth", pool]`. In v1 the vault is not closed after payout (its rent
+stays locked; closing it is one more call, listed in §6.6).
+
+### 2.4 Market instructions
+
+Tag = first byte of instruction data. `S` signer, `W` writable. Every handler first checks: the account count for its
+tag (and kind), no duplicate entries, and the data length.
+
+**0 InitConfig**: accounts `admin (S)`, `config (S, W)`, `checker`, `fee_vault`, `lean_mint`;
+data `[0] ‖ delay u64 ‖ grace u64` (17 bytes).
+Checks: admin signed; config signed, writable, owned by market, 160 bytes, magic 0; `lean_mint` owned by
+Token-2022, data ≥ 82 bytes, initialized (byte 45 = 1); `delay ≤ 30 days`, `grace ≤ 90 days`.
+Writes: magic, admin, checker, fee_vault, lean_mint, lean_decimals = mint byte 44, delay, grace.
+
+**1 SetConfig**: accounts `admin (S)`, `config (W)`, `new_admin`, `checker`, `fee_vault`; data as InitConfig with tag 1.
+Checks: config owned by market, magic; admin signed and `admin == config.admin`; same bounds.
+Writes: admin, checker, fee_vault, delay, grace (`lean_mint` is fixed). Existing bounties keep their copied
+`fee_vault`, `delay`, `grace`; `Award` reads the live `checker`, `Veto` the live `admin`.
+
+**2 Post**: accounts SOL `sponsor (S)`, `bounty (S, W)`, `config`; $LEAN adds `refund_to`, `vault`,
+`vault_auth (W)`, `system_program`. Data
+`[2, kind u8, bump u8] ‖ expiry u64 ‖ program_id 32 ‖ build_hash 32 ‖ statement_hash 32 ‖ env_hash 32`
+(139 bytes).
+Checks: sponsor signed; bounty signed (so no one initializes another's account), writable, owned by market,
+448 bytes, magic 0; config owned by market, 160 bytes, magic; `kind ≤ 1`; `now < expiry ≤ now + 63,158,400`
+(two years). $LEAN: `vault` owned by Token-2022, data ≥ 165, mint (0..32) = `config.lean_mint`, owner (32..64) =
+`vault_auth`'s key, delegate tag (72..76) = 0, state (108) = 1, close-authority tag (129..133) = 0;
+`refund_to` owned by Token-2022, data ≥ 165, mint = `lean_mint`, state = 1; `vault_auth` did not sign;
+`checkSystemProg`; then `systemAllocateSigned(system, vault_auth, 0, "vlt1", bounty, bump)`, which succeeds only if
+the program can sign for `vault_auth` with these seeds (the pattern Lean AMM's OpenPool uses; Kit:
+`systemAllocateSigned_ok`, `authority_signed_by_seeds` under `AgaveSigners`). So the vault belongs to this bounty
+alone and the program can always pay out of it.
+Writes: magic, state 1, kind, vault_bump, config, sponsor, refund_to (SOL: sponsor), vault, fee_vault (SOL:
+`config.fee_vault`), base = bounty's lamports now, expiry, grace and delay from config, the four hashes.
+
+**3 Submit**: accounts `prover (S)`, `bounty (W)`, `payee`; data `[3] ‖ commitment 32` (33 bytes).
+Checks: prover signed; bounty owned by market, 448 bytes, magic; state OPEN; `now < expiry`;
+`submissions < 2^32 − 1`.
+Writes: `submissions += 1`. Logs `sol_log_64(0x4c504d53, index, 0, 0, 0)` (the first value a fixed tag the indexer looks for).
+The payee is not checked here; it is bound by the commitment and checked at Award.
+
+**4 Award**: accounts `checker (S)`, `config`, `bounty (W)`, `payee`;
+data `[4] ‖ index u32 ‖ commitment 32 ‖ verdict_hash 32` (69 bytes).
+Checks: config owned by market, magic; `bounty.config == config`; checker signed and `== config.checker`; state
+OPEN; `index < submissions`; `now < expiry + grace` (checked add); payee is not the bounty, `sponsor`,
+`refund_to`, `fee_vault` or `vault` (so `Release` never sees a duplicate account); $LEAN: payee owned by
+Token-2022, data ≥ 165, mint = `config.lean_mint`, state = 1.
+Writes: state AWARDED, winner = payee's key, commitment, verdict_hash, award_index = index, award_time = now.
+
+**5 Veto**: accounts `admin (S)`, `config`, `bounty (W)`; data `[5]`.
+Checks: admin signed and `== config.admin`; `bounty.config == config`; state AWARDED; `now < award_time + delay`.
+Writes: state OPEN; winner, commitment, verdict_hash, award_time, award_index zeroed.
+
+**6 Release** (anyone): accounts SOL `bounty (W)`, `winner (W)`, `fee_vault (W)`, `sponsor (W)`; $LEAN
+`bounty (W)`, `winner (W)`, `sponsor (W)`, `vault (W)`, `vault_auth`, `mint`, `token_program`; data `[6]`.
+Checks: bounty owned by market, magic; state AWARDED; `now ≥ award_time + delay`; keys equal the recorded
+`winner`, `sponsor`, and (SOL) `fee_vault`, ($LEAN) `vault`; ($LEAN) `token_program` is Token-2022, `mint` is the
+vault's mint.
+Effects, SOL: `a = lamports(bounty) − base`; `f = a / 20`; `moveLamports(bounty → winner, a − f)`;
+`moveLamports(bounty → fee_vault, f)`; `moveLamports(bounty → sponsor, base)`; data zeroed (`zeroWords`, 56 words).
+$LEAN: `t = vault.amount` (u64 at 64); if `t > 0`, `tokenTransferCheckedSigned(token_program, vault, mint, winner,
+vault_auth, t, mint.decimals, "vlt1", bounty, vault_bump)`; `moveLamports(bounty → sponsor, lamports(bounty))`; data
+zeroed.
+
+**7 Refund** (cancel or expiry): accounts SOL `bounty (W)`, `sponsor (W)`; $LEAN `bounty (W)`, `sponsor (W)`,
+`refund_to (W)`, `vault (W)`, `vault_auth`, `mint`, `token_program`; data `[7]`.
+Checks: bounty owned by market, magic; state OPEN; `sponsor == bounty.sponsor`; either `now ≥ expiry + grace`, or
+the sponsor signed and `submissions == 0`; ($LEAN) `refund_to`, `vault` as recorded, Token-2022.
+Effects, SOL: `moveLamports(bounty → sponsor, lamports(bounty))` (escrow and rent); data zeroed. $LEAN: the whole
+vault to `refund_to` by the signed transfer, then all lamports to the sponsor; data zeroed.
+
+Errors (custom codes, `Err.custom n`; lean-svm's standard errors for signer, owner, data length, instruction length):
+
+| Code | Name | Meaning |
+|---|---|---|
+| 1 | NotOpen | bounty not OPEN |
+| 2 | NotAwarded | bounty not AWARDED |
+| 3 | TooLate | Submit at or after expiry; Award at or after expiry + grace; Veto after the window |
+| 4 | TooEarly | Release before award_time + delay; Refund before expiry + grace without the cancel right |
+| 5 | WrongChecker | signer is not config.checker |
+| 6 | WrongAdmin | signer is not config.admin |
+| 7 | WrongAccount | an account is not the one recorded |
+| 8 | BadVault | vault or refund account fails its checks |
+| 9 | BadKind | kind > 1 |
+| 10 | BadExpiry | expiry not in (now, now + 2 years] |
+| 11 | BadPayee | payee forbidden or (for $LEAN) not a $LEAN token account |
+| 12 | BadIndex | index ≥ submissions |
+| 13 | HasSubmissions | cancel after a submission |
+| 14 | BadConfig | delay or grace out of bounds; config not initialized |
+
+### 2.5 Treasury program
+
+**Treasury config** (fresh keypair, owned by treasury, 336 bytes, rent 3,229,440 lamports). It is also the **fee
+vault**: the fees are its lamports above `base`.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 8 | magic `"LPMTRSY1"` (u64 `0x31595352544d504c`) |
+| 8 | 32 | `admin` (treasury authority) |
+| 40 | 32 | `buyback_authority` |
+| 72 | 32 | `market_program` |
+| 104 | 32 | `amm_program` (mainnet `AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E`) |
+| 136 | 32 | `pool` (mainnet `A9NyGSn7wUFMhH1SJpw2AwFepErrTGv1DkwWjBEKYoEn`) |
+| 168 | 32 | `wsol`: SPL Token account for the native mint, owner `auth` |
+| 200 | 32 | `lean_acct`: Token-2022 $LEAN account, owner `auth` (the treasury's $LEAN) |
+| 232 | 32 | `lean_mint` |
+| 264 | 1 | `auth_bump` (`auth = PDA(["trs1", treasury_config])`, tag u32 `0x31737274`) |
+| 265 | 1 | `lean_decimals` |
+| 266 | 6 | zero |
+| 272 | 8 | `base` (lamports at init) |
+| 280 | 8 | `max_in` (lamports per buyback) |
+| 288 | 8 | `interval` (seconds between buybacks) |
+| 296 | 8 | `last_buyback` |
+| 304 | 32 | `market_config`: the official market config (Fund refuses bounties of any other) |
+
+**0 Init**: accounts `admin (S)`, `tconfig (S, W)`, `auth (W)`, `wsol`, `lean_acct`, `lean_mint`, `market_program`,
+`market_config`, `amm_program`, `pool`, `buyback_authority`, `system_program`; data `[0, bump] ‖ max_in u64 ‖ interval u64` (18 bytes).
+Checks: tconfig signed, owned by treasury, 336 bytes, magic 0; `market_config` owned by `market_program`, magic
+`LPMCONF1`; `auth` did not sign;
+`systemAllocateSigned(auth, 0, "trs1", tconfig, bump)`; `wsol` owned by SPL Token, 165 bytes, mint = native mint,
+owner = auth, no delegate, state 1, native (is_native tag at 109 = 1), no close authority; `lean_acct` owned by
+Token-2022, mint = lean_mint, owner = auth, no delegate, no close authority, state 1; `lean_mint` owned by Token-2022;
+`pool` owned by `amm_program`, 256 bytes, magic `"LEANAMM1"`, mint A (16..48) = native mint, mint B (48..80) =
+lean_mint.
+Writes all fields; `base = lamports(tconfig)`; `last_buyback = 0`.
+
+**1 Set**: accounts `admin (S)`, `tconfig (W)`, `new_admin`, `buyback_authority`; data `[1] ‖ max_in ‖ interval`.
+
+**2 Buyback**: accounts `buyback_authority (S)`, `tconfig (W)`, `auth`, `wsol (W)`, `lean_acct (W)`, `amm_program`,
+`pool (W)`, `amm_auth`, `native_mint`, `lean_mint`, `amm_vault_in (W)`, `amm_vault_out (W)`, `token_program`,
+`token_2022`; data `[2] ‖ amount u64 ‖ min_out u64` (17 bytes).
+Checks: signer = `buyback_authority`; recorded keys match; `0 < amount ≤ max_in`; `min_out > 0`;
+`now ≥ last_buyback + interval`; `lamports(tconfig) − amount ≥ base`.
+Effects: `last_buyback = now`; `b0 = lean_acct.amount`; `moveLamports(tconfig → wsol, amount)`; call SPL Token
+`SyncNative` (data `[17]`, account `wsol (W)`); call the AMM's `Swap` (data `[2, 0, amount u64, min_out u64]`, 18
+bytes; accounts in the AMM's order `user = auth (S by seeds)`, `pool (W)`, `amm_auth`, `mint in = native mint`,
+`mint out = lean_mint`, `vault in (W)`, `vault out (W)`, `user's in = wsol (W)`, `user's out = lean_acct (W)`,
+`token program of in = SPL Token`, `of out = Token-2022`) signed with `["trs1", tconfig, auth_bump]`; then require
+`lean_acct.amount − b0 ≥ min_out` (the program's own check: it does not rely on the AMM's). The AMM checks its own
+accounts against the pinned pool (vaults, mints, authority: `checkPool`, `requireRecorded` in
+`LeanAmm/Program.lean`).
+Both calls are written with lean-svm's `writeMeta`, `writeAccountInfo`, `writeInstruction` and `sysInvokeSignedC`
+(lean-svm has no SyncNative or generic-swap helper). Call depth: treasury → AMM → token programs (2 of 4).
+
+**3 Fund**: accounts `admin (S)`, `tconfig`, `auth`, `lean_acct (W)`, `bounty`, `vault (W)`, `lean_mint`, `token_2022`;
+data `[3] ‖ amount u64`.
+Checks: admin signed; `bounty` owned by `market_program`, magic `LPMBNTY1`, `bounty.config == market_config`, state
+OPEN, kind $LEAN,
+`bounty.refund_to == lean_acct`, `bounty.vault == vault`.
+Effects: `tokenTransferCheckedSigned(token_2022, lean_acct, lean_mint, vault, auth, amount, lean_decimals, "trs1",
+tconfig, auth_bump)`.
+
+The treasury reads the market's bounty layout at fixed offsets: that layout is frozen by §2.3 (a new layout needs
+a new magic).
+
+### 2.6 SOL vs $LEAN, Token-2022, rent
+
+* **SOL** escrow is lamports in the bounty account: no token account, no call to pay out, and `moveLamports` is a
+  Kit block with an exact theorem (takes exactly `amt`, gives it to `dst`, total unchanged).
+* **$LEAN** (`B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111`), checked on mainnet at slot 478,888,543
+  (`getAccountInfo`, jsonParsed): owned by **Token-2022**, 6 decimals, mint authority none, freeze authority none,
+  extensions `metadataPointer` and `tokenMetadata` only (update authority none), supply 999,979,299.931749.
+  Consequences: no transfer fee, hook, permanent delegate, pausing or default-frozen state, and none can be added
+  (extensions are fixed at mint creation; there is no authority). Transfers move exactly the amount. Vault accounts
+  carry ImmutableOwner (associated accounts); account-level extensions that could interfere (CPI guard, required
+  memos) can be enabled only by the account's owner, the PDA, which never does.
+* Only SOL and $LEAN are accepted (`kind`, and the vault and payee mint checks). No other token, so no extension
+  whitelist is needed beyond pinning the mint.
+* `TransferChecked` is used everywhere: the token program checks mint and decimals. Kit's `TransferCheckedSpec`
+  does not describe delegate-signed or self transfers; the market never makes either (the vault has no delegate,
+  the payee and refund account differ from the vault).
+* Rent: bounty 4,008,960 (returned to the sponsor at close); $LEAN vault 2,074,080 (not returned in v1); market config
+  2,004,480; treasury config 3,229,440; the treasury's wSOL and $LEAN accounts their usual minimums.
+
+### 2.7 Upgrade authority
+
+* Devnet: a fresh devnet deployer key (in `keys/`, gitignored) is the upgrade authority of both programs.
+* Mainnet: deployed from a fresh wallet the owner funds (`lsk deploy` prints the commands; the owner runs them). Then
+  the upgrade authority moves to a multisig (Squads) held by the owner. Every upgrade is announced at least 7 days
+  ahead (an upgrade can change the rules for escrow already posted), built reproducibly and verified with Lean
+  Verify (`ghcr.io/midtermdev/lean-verify:4.36.0`), and `make onchain`-style compared (program data = the `.so`
+  followed by zeros). Once stable, the owner may make both programs immutable (`--final`); that decision is §6.6.
+
+### 2.8 What is proven, and how (design for provability)
+
+What the kit can do today (README, `Spec/AUTO.md`, CHANGELOG v0.2.0): `refine_auto` proves a whole program's build
+refines its Lean source (`Refines`, or `RefinesOn (InputLaidOut ∧ CpiSeesContents)` when it makes calls) for
+small programs: the templates, Vault, and tests/cpi/Tok (25 lines, 5.5 min, 19 GB). It does not yet handle large
+programs (DutchAuction: 937 instructions, 258 exits, did not finish), most loops, or `Kit.moveLamports` (not in
+`libDefs`). With calls, the theorem rests on two assumptions, and `CpiSeesContents` is assumed of Agave without its
+pointer checks, argued and not proven; the theorem says nothing of what the called program does.
+
+So:
+
+1. **Source theorems (required, M1).** Each handler is a small `@[noinline]` function with a Kit-style `_ok`
+   theorem. The properties, stated over one successful run of the instruction:
+   * *Escrow conservation.* `Release` and `Refund` (SOL) leave the sum of lamports over the accounts they touch
+     unchanged and the bounty at 0; every other instruction leaves every account's lamports unchanged.
+     ($LEAN) the only token call is a transfer of exactly the vault's balance from the vault, under
+     `TransferCheckedSpecFor` and `AgaveSigners` (Kit's `tokenTransferCheckedSigned_ok`); stated as such.
+   * *Only the checker releases.* `Award` succeeds only if account 0 signed and its key equals `config.checker`
+     and the bounty was OPEN, and it sets `winner` to the payee account's key. `Release` succeeds only if the
+     bounty is AWARDED, `now ≥ award_time + delay`, and it pays only the account whose key is `winner` (plus fee
+     vault and sponsor). No instruction but `Award` sets state AWARDED, and no instruction but `Award` and `Veto`
+     writes `winner`. (That the checker's signature covers the payee and index is Solana's transaction
+     signature, outside the theorem.)
+   * *Refunds.* `Refund` succeeds only on an OPEN bounty, and only if `now ≥ expiry + grace` or (the sponsor signed
+     and `submissions = 0`); it pays only `refund_to` and the sponsor.
+   * *Fee.* `Release` of a SOL bounty pays `⌊a/20⌋` to the recorded `fee_vault` and `a − ⌊a/20⌋` to the winner,
+     `a = lamports − base`; of a $LEAN bounty pays nothing to any fee account.
+   * *Initialization.* `Post` refuses an initialized or unsigned bounty account; on the $LEAN path, under
+     `AgaveSigners`, `vault_auth` is the PDA of `["vlt1", bounty, bump]`.
+   * Treasury: `Buyback` moves exactly `amount ≤ max_in` lamports out of the fee vault, only when signed by the
+     buyback authority and `interval` has passed, and succeeds only if `lean_acct` gained at least `min_out`;
+     `Fund` moves $LEAN from `lean_acct` only to the recorded vault of an OPEN $LEAN bounty whose `refund_to` is
+     `lean_acct`.
+   These are per-instruction statements; that funds can only ever reach a payee through an `Award` is the
+   conjunction of them, argued in prose in the proofs file, not a theorem about sequences of transactions.
+2. **Bytecode.** `lsk prove` is run on both builds. Expected today: NOT PROVEN for the market as a whole (8
+   instructions, two call sites, likely over a thousand instructions). Paths, in order of cost: (a) the kit's
+   per-handler proofs (AUTO.md "Needed: per-handler proofs") plus `moveLamports` in `libDefs`: kit work, benefits
+   everyone; (b) splitting SOL and $LEAN bounties into two programs, each nearer the prover's reach (two deploys,
+   two verifications); (c) a hand proof as Lean AMM's. v1 does not wait for this. The README says "source
+   proven, bytecode tested" until `lsk prove` prints PROVEN, and lists the assumptions of any theorem with calls.
+   Every hypothesis of a published theorem gets a realistic witness proven to satisfy it (lesson of the v0.2.0
+   correction).
+3. **Tests**: LiteSVM for every instruction and failure path (§7.5), against the real SPL Token, Token-2022, and
+   (treasury) the real Lean AMM build.
+
+---
+
+## 3. The checker
+
+### 3.1 Trust model in one paragraph
+
+Everything a submission or a statement package contains is untrusted code: Lean runs code at compile time (`#eval`,
+`run_cmd`, `initialize`, macros, custom elaborators, tactics, IO), can add declarations without kernel checking
+(`set_option debug.skipKernelTC true`, `addDeclWithoutChecking`), can declare axioms, use `sorry`, `native_decide`
+(`Lean.ofReduceBool`), `@[extern]`/`@[implemented_by]`, and can write any bytes into its `.olean` files. So the
+checker never believes a build: it builds in a sandbox, takes out only a text **export** of the declarations, and a
+separate **signer** re-checks that export from an empty environment with Lean's kernel and with an independent kernel,
+compares it with the statement's export, checks the axioms and the chain, and only then signs. The signer never runs
+submission code and never loads a submission's `.olean`.
+
+Tested on this machine with the official Lean 4.36.0 release (which ships `leanexport` (lean4export 3.1.0),
+`leanchecker`, `nanoda_bin` 0.4.17, `con-ron`, `con-leche`, `lean4lean`), statement `def Bounty.Target : Prop :=
+∀ a b : Nat, a + b = b + a`:
+
+| Submission | Build | Compare (§3.7) | `leanchecker --from-export` | `nanoda_bin` | `con-ron` |
+|---|---|---|---|---|---|
+| honest (`Nat.add_comm`) | ok | ok | accepts | accepts | accepts |
+| `axiom cheat : Bounty.Target` | ok | rejects (axiom `cheat`) | accepts | refuses | declines (non-standard axiom) |
+| `sorry` | ok (warning) | rejects (`sorryAx`) | accepts | refuses | |
+| uses a `native_decide` lemma | ok | rejects (`nd._native.native_decide.ax_1_1`) | | | |
+| `theorem Solution.target : True` | ok | rejects | | | |
+| `skipKernelTC` + `addDecl` of a `True.intro` proof of `Bounty.Target` | **ok (rc 0)** | **ok** | **rejects** (type mismatch) | rejects | rejects |
+| failed build, empty export | fails | rejects | accepts (nothing to check) | accepts | accepts |
+
+The last two rows are why every step is required: a build can "succeed" with a false theorem that passes the type and
+axiom comparison, and kernels accept an empty export. And a real bytecode proof is cheap to re-check: lean-amm's
+`Spec.Auto.vault_refines` (refine_auto's proof of lean-svm's Vault build) exports to 20 MB (3,626 declarations);
+`leanexport` 3.1 s / 1.7 GB, `leanchecker` 10.4 s / 1.0 GB, `nanoda_bin` 7.5 s / 0.3 GB, `con-ron` 22.5 s / 1.5 GB,
+on this box under load. Building proofs is the expensive part (up to 19 GB and minutes for refine_auto, §3.10).
+
+### 3.2 Formats (frozen)
+
+**Statement package** (a directory, uploaded as `.tar.gz` ≤ 5 MB):
+
+```
+Bounty.lean            required: def Bounty.Target : Prop := ...   (no universe parameters)
+Bounty/*.lean          optional: definitions the statement uses (models, specs)
+Bounty/Sanity.lean     optional: sponsor-proven sanity theorems (§3.4)
+program.so             optional: the pinned build; sha256 must equal build_hash
+README.md              required: the invariant in words, links
+bounty.json            required: {"version":1, "env":"<name>", "cluster":"mainnet-beta"|"devnet",
+                                  "program":"<base58>"|null, "verify":{"repo","commit"}|null, "campaign":string|null}
+```
+
+* `statement_hash` = sha256 of the manifest: one line per regular file, sorted by path bytes, `"<sha256 hex>  <path>\n"`
+  (path relative, `/`-separated, no `./`). Equivalent shell:
+  `(cd pkg && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs -d '\n' sha256sum) | sha256sum`. No symlinks,
+  no other file types, no file named `Solution*`, no `lakefile*` or `lean-toolchain` (the checker writes those).
+* Lint (sponsor files only): allowed commands are `import` (of the environment's modules and `Bounty.*`), `namespace`,
+  `section`, `end`, `open`, `variable`, `universe`, `def`, `abbrev`, `theorem`, `lemma`, `structure`, `inductive`,
+  `class`, `instance`, `example`, `noncomputable`, doc comments, and `set_option` for `maxHeartbeats`/`maxRecDepth`.
+  Refused: `axiom`, `opaque`, `unsafe`, `partial`, `sorry`, `native_decide`, `macro`, `macro_rules`, `syntax`,
+  `notation`, `infix`/`prefix`/`postfix`, `elab`, `elab_rules`, `initialize`, `builtin_initialize`, `#eval`, `#exit`,
+  `run_cmd`, `run_elab`, `run_meta`, attributes `extern`, `implemented_by`, `init`, `export`. Purpose: what the
+  sponsor reads is what the kernel gets, and preflight runs no sponsor-written compile-time code. The kernel's own
+  printing of the statement (§3.4) is shown beside the source anyway.
+
+**Checker environment** (`env`): an OCI image built by CI from `checker/env/<name>/Dockerfile` and pushed to
+`ghcr.io/midtermdev/lean-proof-env`; `env_hash` = the 32 bytes of its `sha256:` digest. It contains the official Lean
+release (tarball sha256 pinned), Node (for the kit's `spec-gen.mjs`), and a prebuilt, read-only Lake workspace with the
+pinned packages' `.olean`s, so that no build needs the network. `checker/envs.json` lists each name, digest and
+contents. v1 has one: `lean-4.36.0-kit-0.2.0` (Lean 4.36.0; lean-solana-kit v0.2.0 with Kit and Spec; lean-svm
+`0b534f9`). A Mathlib environment is later work (large image; §6.5). Old images stay available until every bounty
+pinning them is closed.
+
+**Submission archive** (`.tar.gz` ≤ 10 MB compressed, ≤ 50 MB and ≤ 500 files unpacked): only regular files whose
+paths match `^Solution(/[A-Za-z0-9_]+)*\.lean$` or are `Solution.lean`; anything else (links, `..`, lakefiles,
+`.olean`, other names) rejects the archive before any build. It must define `theorem Solution.target : Bounty.Target`
+(no universe parameters) and may import the environment's modules, `Bounty.*` and `Solution.*`.
+
+**Commitment**: `sha256("lpm-commit-v1" ‖ bounty ‖ payee ‖ sha256(archive bytes as uploaded))`.
+
+### 3.3 What a statement can be about, and how it binds to the program
+
+1. **Bytecode statements** (strongest). The checker generates `Bounty/Built.lean` from `program.so` with the
+   environment's `spec-gen.mjs program.so prog` (namespace `Spec.Built`, `def prog : Prog`, the instruction words
+   decoded and checked by the kernel); a sponsor file of that name must equal the generated one byte for byte. The
+   statement speaks of `Spec.Built.prog` under the kit's sBPF v3 semantics (`Spec.run`, `Spec.start`, `Loaded`),
+   for example "every run of the build that exits 0 leaves the counter no smaller", or `Spec.Refines
+   Spec.Built.prog Program.entrypoint` together with a property of the Lean source (exactly what `lsk prove` and
+   Kit theorems give for a program written with the kit).
+   Binding: `sha256(program.so) = build_hash` (on chain). At preflight the checker also reads the program on
+   chain (`program_id`, from its programdata account) and records whether its data is `program.so` followed by
+   zeros (the comparison Lean AMM's `make onchain` makes; solana-verify's hash differs: it drops trailing zeros).
+   The app requires a match to post. After posting, the pinned bytes are the statement's subject: an upgrade of the
+   sponsor's program does not stop a payout (otherwise a sponsor could upgrade to dodge one); the app shows
+   whether the chain still runs the pinned build.
+   Limits, flagged by preflight: the semantics are sBPF v3 (what lean-svm emits and mainnet runs for it; most Rust
+   programs are built for older versions); they model the syscalls `sol_log_`, `sol_log_64_`,
+   `sol_log_compute_units_`, `sol_log_pubkey`, `sol_memcpy_`, `sol_memset_`, `sol_memcmp_`, `sol_sha256`,
+   `sol_get_clock_sysvar`, `sol_invoke_signed_c`, and any other syscall stops the run. A statement about "runs that
+   finish" is then vacuous on paths through an unmodelled syscall. The semantics are tested against Agave, not
+   proven equal to it, and have no compute meter.
+2. **Model statements.** About a Lean model of the protocol: the Lean source of a lean-svm program (its
+   `entrypoint` under lean-svm's semantics), or a hand-written model of a Rust program. The binding to the deployed
+   bytes is the sponsor's argument (a verified build, OtterSec or Lean Verify, linked in `bounty.json`, plus the
+   model's fidelity). The app labels these "model-level".
+3. A statement with hypotheses about the runtime (`InputLaidOut`, `CpiSeesContents`, Kit's call specs) is shown
+   with its hypotheses listed, and the sponsor is asked for a witness lemma in `Sanity.lean` (as Spec/CpiSees.lean
+   gives for `CpiSeesContents`).
+
+### 3.4 Preflight (statement package, before posting)
+
+Runs on the **signer host** (§3.10), in a sandbox, because the lint leaves only trusted elaboration code (Lean core
+and the environment's packages) running on sponsor data:
+
+1. Unpack, check the file rules, compute `statement_hash`, lint.
+2. Generate `Bounty/Built.lean` if `program.so` is present; check the on-chain bytes (above); scan the build for
+   the sBPF version and for syscalls outside the modelled list.
+3. Build `Bounty` (and `Bounty.Sanity`) offline in the environment; export
+   `leanexport Bounty -- Bounty.Target` → `X_S`, the statement's export; also the sanity theorems.
+4. `leanchecker --from-export` and `nanoda_bin` (axioms permitted: `propext`, `Classical.choice`, `Quot.sound`;
+   `unpermitted_axiom_hard_error: true`) accept `X_S` and each sanity export; `Bounty.Target` has no universe
+   parameters, its type is `Prop`, the closure has no axiom outside the three.
+5. Print the statement as the kernel sees it (`nanoda_bin`'s `pp_declars: ["Bounty.Target"]`; on the toy statement
+   it prints `def Bounty.Target : Prop := forall (a b : Nat), Eq (HAdd.hAdd a b) (HAdd.hAdd b a)`).
+6. **Vacuity probes**, 120 s each, in a sandbox: try `Bounty.Target` and `¬ Bounty.Target` with
+   `first | decide | trivial | simp | omega | grind` (Lean core automation available in 4.36). A proof of
+   `Target` flags **TRIVIAL** (the sponsor would pay for nothing); a proof of `¬ Target` flags **REFUTED** (no one
+   can win). Also flagged: no `Sanity.lean`; hypotheses of the shape `∀ x, H x → …` with no `∃ x, H x` proven in
+   `Sanity.lean`; unmodelled syscalls; non-v3 build; chain bytes differ.
+7. Record (signed, §3.8 format with `"kind":"preflight"`): statement_hash, env, `sha256(X_S)`, the kernel print,
+   flags, tool versions. `X_S` is cached by statement hash; checks use the cached one.
+
+Recommended sanity theorems (shown as badges): `Bounty.Sanity.satisfiable : ∃ …, Hyp …` (the hypotheses can hold,
+ideally for a concrete input on which the pinned build runs to completion) and `Bounty.Sanity.discriminates`: the
+same property fails for a deliberately broken build or model. The project will publish statement templates with
+both (`templates/`).
+
+### 3.5 The check (per submission)
+
+**On the build host** (untrusted code runs here, only inside sandboxes):
+
+* B1. Take a job (bounty, index) from the backend; fetch the archive, the statement package, and the
+  environment image by digest.
+* B2. In a sandbox: unpack the archive with the file rules (§3.2); write the workspace: the statement package
+  (read-only), the archive's files, `lean-toolchain`, and the checker's own `lakefile.toml` (libraries `Bounty` and
+  `Solution`, the environment's packages as read-only local packages). The submission cannot change the lakefile,
+  the toolchain, Lean's command line (`--load-dynlib`, plugins) or the dependencies.
+* B3. In the same sandbox: `lake build Solution`, then
+  `leanexport Solution -- Solution.target Bounty.Target > out/solution.ndjson` (≤ 2 GB). Nothing else leaves the
+  sandbox but the export, the build log (truncated to 8 MB) and the exit code.
+* B4. Send `solution.ndjson`, the log and the job identifiers to the signer.
+
+**On the signer host** (no submission code, no submission `.olean`):
+
+* S1. Chain: read the bounty (owned by the market, `config` = official config, state OPEN, `now < expiry + grace`,
+  `statement_hash`, `env_hash`); read the Submit transaction for this index from its own RPC (not from the backend):
+  commitment `c`, payee `p`, block time `t`; the archive's upload time `u ≤ t + R` (from the backend's signed upload
+  receipt); `sha256("lpm-commit-v1" ‖ bounty ‖ p ‖ sha256(archive)) = c`.
+* S2. Load `X_S` (preflight cache for `statement_hash`; built now if missing).
+* S3. In a sandbox without network (to contain parser bugs; the verdict is the exit codes):
+  * `leanchecker --from-export solution.ndjson` must print "Lean default kernel accepts the solution" and exit 0:
+    Lean's own kernel replays every declaration of the export into an empty environment (Quot post-check included).
+  * `nanoda_bin` (same axiom settings as preflight, Nat and String extensions on) must exit 0 with no errors.
+  * `checker/Compare.lean` (§3.7) must exit 0.
+* S4. Verdict: `accepted` iff S1–S3 pass; `rejected` with the first failing step; `lapsed` if not uploaded within
+  `R`; `error` (retry, not final) for infrastructure faults (timeouts of the signer's own tools, RPC failures).
+  Build failures, timeouts and resource limits in B are `rejected` with the reason.
+* S5. Sign and publish the verdict record (§3.8). If `accepted` and every lower index of the bounty is resolved
+  (rejected or lapsed), send `Award`. A later index accepted earlier waits.
+
+`con-ron` (a verified checker shipped with the release) is run as a third, advisory opinion and logged; it may
+"decline" what it does not cover (its help lists such cases), so it does not decide v1 verdicts. If the two required
+kernels disagree, the verdict is `error` and the case goes to the owner (logged; a kernel disagreement is a bug
+worth reporting upstream).
+
+### 3.6 The sandbox (build host; also used by the signer for parsing and preflight)
+
+* A fresh container per job: rootless Docker or Podman with the gVisor runtime (`runsc`) if Lean runs under it
+  (to be confirmed by the checker builder; otherwise runc with the default seccomp profile). `--network none`,
+  `--read-only` root, the environment's `/opt/env` read-only, one writable job directory on a quota'd filesystem,
+  `--tmpfs /tmp` 1 GB, `--cap-drop ALL`, `--security-opt no-new-privileges`, user 65534, `--pids-limit 512`,
+  `--memory 32g --memory-swap 32g`, `--cpus 8`, wall clock 60 min enforced from outside (`docker kill`), output caps.
+  No secrets, no Docker socket, no host paths beyond the job directory.
+* The build host holds nothing of value: no payout key, no wallet, no other service. A sandbox escape there can
+  forge exports and logs, which the signer re-checks, but cannot sign.
+* The signer host runs only the signer, the preflight and the kernels; reachable only from the build host and the
+  backend (WireGuard or SSH), no public inbound port. The payout key is a file readable only by the signer's user
+  (an HSM with ed25519, e.g. YubiHSM, is an option for mainnet: §6.6).
+
+### 3.7 The comparison (`checker/Compare.lean`)
+
+A small Lean program run with the official toolchain (`lean --run`), reading both exports with the toolchain's own
+reader `LeanExport.parseStream` (which, per its documentation, builds a plain map and adds nothing to the reading
+process's environment). Accept iff:
+
+1. every declaration of `X_S` (the whole closure of `Bounty.Target`) is present in the solution's export with an
+   identical `ConstantInfo`, so the submission cannot redefine `Bounty.Target`, `Nat.add` or anything the statement
+   means;
+2. `Solution.target` is a theorem with no universe parameters whose type is exactly `.const Bounty.Target []`;
+3. every axiom in the solution's export is one of `propext`, `Classical.choice`, `Quot.sound`;
+4. no declaration in the export is marked unsafe (lean4export leaves unsafe declarations out by default; the check
+   refuses an export that has one anyway).
+
+Together with the kernel replay of the whole export, this is "Lean's kernel accepts a proof of exactly the frozen
+statement using only the three axioms". The prototype (about 35 lines) gave the results in §3.1.
+
+### 3.8 Signed records and the Award transaction
+
+**Verdict record**: JSON with exactly these keys in this order, no whitespace, UTF-8:
+
+```
+{"v":1,"kind":"check","cluster":"devnet","market":"<program>","config":"<config>","bounty":"<bounty>",
+ "index":7,"commitment":"<hex>","payee":"<base58>","archive_sha256":"<hex>","statement_hash":"<hex>",
+ "env_hash":"<hex>","build_hash":"<hex>","result":"accepted","reason":"",
+ "tools":{"leanchecker":"accept","nanoda":"accept","compare":"accept","con_ron":"accepted"},
+ "export_sha256":"<hex>","log_sha256":"<hex>","started":1765190000,"finished":1765190600,
+ "checker_commit":"<git sha>","prev":"<hex of the previous record's hash>"}
+```
+
+`verdict_hash = sha256(record bytes)`. `prev` chains the records (deletion or reordering is detectable). Preflight
+records use `"kind":"preflight"` with their own fields (statement_hash, env_hash, x_s_sha256, flags, kernel print,
+tools, chain match). Signature: ed25519 by the checker key over `0xff ‖ "lean-proof-market verdict v1\n" ‖ verdict_hash`
+(a leading `0xff` cannot begin a valid Solana transaction message, so a record signature is never a transaction
+signature).
+
+**Award transaction**: built and signed by the signer, fee payer = checker key, one instruction `market.Award` with
+`[checker, config, bounty, payee]` and data `[4] ‖ index ‖ commitment ‖ verdict_hash`. The transaction signature
+covers the bounty, index, commitment, payee and verdict hash; a recent blockhash bounds its life; Award on a
+bounty no longer OPEN fails.
+
+### 3.9 Attack catalogue
+
+| Attack | Defense |
+|---|---|
+| `sorry`, `axiom`, `native_decide` / `Lean.ofReduceBool`, `Lean.trustCompiler` | axiom whitelist in Compare and nanoda (§3.1 rows) |
+| `debug.skipKernelTC`, `addDeclWithoutChecking`, environment hacking, tampered `.olean` | export replayed into an empty environment by two kernels (§3.1) |
+| redefining `Bounty.Target` or anything in its closure | Compare: every `X_S` declaration identical |
+| proving a different statement under the right name | Compare: type is exactly `Bounty.Target` |
+| `#eval`/`initialize`/tactics doing IO: writing files, network, reading secrets | sandbox: no network, read-only root, no secrets on the host |
+| fork/memory/time/disk bombs; huge export | cgroup limits, pids limit, wall clock, quotas, output caps |
+| archive tricks (symlinks, `..`, lakefile, plugins, `.olean`) | file rules before any build; checker-owned lakefile and command line |
+| malformed export exploiting a parser | parsers are Lean and Rust code, run in a sandbox on the signer host; verdict by exit codes |
+| malicious statement package attacking the checker | lint (no compile-time code of the sponsor's), sandbox |
+| statement says less than it reads | lint, the kernel's printing shown, vacuity probes, sanity badges |
+| copying a revealed archive | commitments bind the payee; lowest index wins |
+| front-running Submit | copying the commitment pays the original payee |
+| compromised build host | cannot sign; signer re-checks exports and the chain itself |
+| compromised backend | signer reads the chain itself; uploads are bound by commitments |
+| compromised checker key | veto window + watchdog (§6.1); key rotation by the admin |
+| sponsor upgrades its program to dodge payout | the statement is about the pinned bytes |
+| sponsor cancels when a proof arrives | cancel only with zero submissions |
+
+### 3.10 Where it runs, and what it needs
+
+* **Not this box**: it runs the mainnet validator and holds the validator identity, deploy wallets and the lSOL
+  keys; heavy proof jobs have already starved the live executor (2026-12-04). Untrusted code must not run next to
+  those.
+* **Not Railway**: no nested containers or privileged sandboxes, and memory caps below what kit proofs need.
+* **Build host**: a dedicated server, about 16 cores, 128 GB RAM, 1 TB NVMe, running two or three checks at once.
+  Sizing from the kit's own figures: refine_auto proofs take 3.5 GB (`--cpi` template, 30 s) to 19 GB (tests/cpi/Tok,
+  5.5 min); a hand proof like Lean AMM's builds hundreds of modules (30-50 s each for the large ones).
+* **Signer host**: a small VPS, 4 to 8 cores, 16 to 32 GB (kernel replay: 1 GB for the Vault proof; more for
+  AMM-sized ones), no public inbound port.
+* Devnet M3 may co-locate both roles on one external machine under two Unix users; mainnet uses two machines.
+  Whether internal development (our own corpus only, no public uploads) may run on this box at low priority is the
+  owner's call (§6.6).
+
+Provers run the same pipeline locally: `checker/local-check.sh STATEMENT ARCHIVE` runs B2-B3 and S3 in the
+environment image (no signing), so a prover knows the verdict before committing.
+
+---
+
+## 4. Fees, buyback, treasury
+
+### 4.1 Fee arithmetic
+
+* SOL: at `Release`, `a = lamports(bounty) − base`, `f = a / 20` (integer division: `⌊a · 500 / 10000⌋` exactly, with
+  no overflow), winner `a − f`, fee vault `f`. `f + (a − f) = a`: nothing is created or lost; `f ≤ 0.05 a < f + 1`.
+  Below 20 lamports the fee is 0.
+* $LEAN: no fee; the winner gets the whole vault.
+* When: at payout only. Refunds, cancels and vetoed awards pay no fee. Rationale: the market earns only when a proof
+  is paid for, and a sponsor whose bounty finds no proof gets everything back.
+* Minimums: none on chain. The app lists only bounties worth at least a listing minimum (proposed: 0.1 SOL, or $LEAN
+  of similar value; §6.6), and the checker may skip bounties below it.
+
+### 4.2 The pool, measured
+
+`A9NyGSn7wUFMhH1SJpw2AwFepErrTGv1DkwWjBEKYoEn` (Lean AMM `AMXwyCL9…`), read from mainnet at slot ~478,888,543
+(`getProgramAccounts`, decoded with the layout in `LeanAmm/Program.lean`): mint A = native mint (9 decimals), mint B =
+$LEAN (6), fee 100 (1%), reserves 1.822374081 SOL and 208,496.888845 $LEAN, vault A `GEfnCjQERadwKALXDJmotA2x49LDCNttQ9oBemgybYEg`,
+vault B `HrST2LuBYAm5QKd3z2TqFkH1djzvGgLCTWu75CBRCTXy`, authority `3tA9Df6V6348dCBXAsXtR1MdLHwHmeP9idcxwAcRxrM4`, not a
+curve pool. A buyback is a swap in direction 0 (A for B).
+
+The pool is shallow. With the AMM's formula (`out = in·0.99·resB / (resA + in·0.99)`), 0.01 SOL buys about 1,126
+$LEAN against 1,144 at the spot price (1.5% below spot: 1% fee, 0.54% impact); 0.1 SOL pays about 5% impact plus the
+fee. Buybacks must be small and frequent.
+
+### 4.3 How the buyback runs safely
+
+The danger: whoever learns that a swap of a known size is coming can buy first and sell after (a sandwich). A pool
+price read in the same transaction can be moved by the attacker, so a min-out computed on chain from the pool's
+reserves protects nothing.
+
+| Option | Safety | Cost |
+|---|---|---|
+| Permissionless crank, no price bound | sandwichable, loses up to everything | none |
+| Permissionless crank, min-out from the pool's reserves | the attacker sets the reserves | none |
+| Permissionless crank, TWAP | sound if the TWAP is; the AMM keeps no price accumulator (its 256-byte pool has none), so it needs an AMM upgrade or an observer program cranked regularly | most code |
+| **Authority-signed crank with `min_out`, caps, interval** (chosen) | the authority sets `min_out` from an outside reference; a sandwich can take at most the tolerance; a stolen key loses at most `max_in` per `interval` | a hot key, trust in it |
+| Custodial (multisig withdraws fees and buys by hand) | as good as the multisig | no treasury program; no on-chain guarantee that fees become $LEAN |
+
+The bot (backend crank): hourly; if the fee vault holds at least 0.005 SOL, `amount = min(max_in, fees)`; expected out
+from the pool's reserves read just before sending and from an outside price (Jupiter's price API, as Lean AMM's page
+uses); `min_out = min(both) × 0.99`. Proposed limits at today's depth: `max_in` = 0.5% of the pool's SOL reserve (about
+0.009 SOL now; adjusted by the treasury authority as depth changes), `interval` = 1 h; so a stolen buyback key can
+waste at most about 0.2 SOL a day, and the program's own `min_out` check bounds each swap. Sending through a private
+relay (e.g. a Jito bundle) further reduces exposure; optional.
+
+### 4.4 Treasury control
+
+* $LEAN leaves the treasury only through `Fund`, into the vault of an OPEN $LEAN bounty whose refund goes back to the
+  treasury: so it ends with a prover or back in the treasury.
+* SOL leaves the fee vault only through `Buyback`, into the treasury's wSOL account and on to the pool; the bought
+  $LEAN arrives in `lean_acct`.
+* The treasury authority (multisig) posts the project's bounties (as their sponsor, with `refund_to = lean_acct`),
+  funds them, sets the buyback authority and limits. It cannot withdraw.
+* Trust that remains: the treasury authority chooses the statements; it could post a bounty it can trivially win
+  through an accomplice. Defense: all treasury bounties are public with their preflight flags; the authority is a
+  multisig. And the upgrade authority can change any program.
+
+---
+
+## 5. Backend, indexer, app
+
+### 5.1 Components
+
+| Component | Where | Code |
+|---|---|---|
+| App | Vercel project `lean-proof-market`, Root Directory `web`, domain `proofs.leanclient.app` (leanclient.app's DNS is on Vercel) | static, esbuild-bundled, `@solana/web3.js` and wallet-standard, as Lean AMM's page |
+| API, indexer, uploads, job queue, cranks | Railway service `lean-proof-market-api` with a volume | `server/index.mjs`, Node, no dependencies, as Lean AMM's backend |
+| Build host, signer host | dedicated server, small VPS | `checker/` |
+| Watchdog | anywhere (the owner's machine, or Railway as a separate service) | `scripts/watch.mjs` |
+
+The backend's lessons from Lean AMM carry over: parse requests inside `try`, per-address limits, upload slots counted
+after the body is read, body and time caps, client address from `X-Real-IP` on Railway, the RPC key never in logs,
+never crash-test production.
+
+### 5.2 Indexer
+
+* Bounties: `getProgramAccounts(market, dataSize 448, memcmp magic at 0, memcmp official config at 16)`, every 10 s;
+  treasury: its config, wSOL and $LEAN accounts.
+* History: `getSignaturesForAddress(bounty)` and `getTransaction(…, maxSupportedTransactionVersion: 1)` (Lean AMM met
+  v1 transactions on mainnet): Submit (index from the program's log, prover, payee, commitment, slot, block time),
+  Award, Veto, Release, Refund, and transfers into the escrow. Closed bounties are found from the program's own
+  signatures. State is rebuilt from chain on restart and kept as JSON lines on the volume.
+* Files on the volume, by sha256: statement packages, archives, exports, logs, records.
+
+### 5.3 Public API
+
+| Method | Path | What |
+|---|---|---|
+| GET | `/api/config` | official config and program ids, checker key, `R`, environments, listing minimums |
+| GET | `/api/bounties?state=&kind=&program=` | list with live reward |
+| GET | `/api/bounties/:bounty` | detail: fields, live reward, submissions and their status, verdicts, preflight record |
+| POST | `/api/statements` | upload a package (`.tar.gz` ≤ 5 MB) → `{statement_hash, job}`; starts preflight |
+| GET | `/api/statements/:hash` | file list and sources, preflight record, the kernel's print |
+| POST | `/api/submissions/:bounty/:index/archive` | upload (`.tar.gz` ≤ 10 MB); accepted only if it matches that index's on-chain commitment and arrives within `R`; returns a receipt signed by the backend (upload time) |
+| GET | `/api/verdicts?bounty=&after=` and `/api/verdicts/:hash` | records with signatures |
+| GET | `/api/logs/:hash` | build and check logs |
+| GET | `/api/archives/:sha256` | an archive, once its bounty is closed |
+| GET | `/api/treasury` | fee vault balance, buybacks, treasury $LEAN, treasury bounties |
+| POST | `/api/rpc` | whitelist relay for the page (mainnet's public RPC refuses browser origins), passing only the market's and treasury's instructions and the transfers the page sends |
+
+### 5.4 Checker API (internal, bearer token, build host and signer only)
+
+| Method | Path | What |
+|---|---|---|
+| GET | `/internal/jobs?role=build\|sign&limit=` | queued jobs: `{id, type: "preflight"\|"check", bounty, index, statement_hash, env_hash, archive_sha256, upload_receipt}` |
+| GET | `/internal/files/:sha256` | a package, archive or export |
+| POST | `/internal/jobs/:id/export` | build host: export, log, exit code |
+| POST | `/internal/jobs/:id/result` | signer: record, signature, Award signature if sent |
+
+The signer trusts nothing from this API that it can read from chain, and re-checks every file by hash.
+
+### 5.5 Pages
+
+* **Browse**: open, awarded and closed bounties; filters by token, program, campaign; reward, expiry, flags.
+* **Bounty**: the statement (source with the kernel's print beside it), preflight flags and sanity badges, program id
+  with build-match status and verified-build status (OtterSec's API, as leanclient.app/verify does), reward and top-up,
+  countdowns (expiry, grace, veto window), submissions (index, payee, time, status), verdict and log links,
+  actions (top up, submit, cancel or refund, release when due), "run the check yourself" instructions.
+* **Post**: upload the package → preflight result → token, amount, expiry → one transaction.
+* **Submit**: choose the archive (hashed in the browser), payee (defaults to the wallet or its $LEAN associated
+  account) → commit transaction → automatic upload; warns when the reveal window is closing.
+* **My bounties / my claims**: by connected wallet.
+* **Treasury**: fee vault, buybacks (with min-out and received), treasury bounties.
+* **Checker**: key, code commit, environments, the verdict log, how the check works, the watchdog's status.
+
+### 5.6 Published logs
+
+Every preflight and check produces a signed record (§3.8), the build log and the export's hash; all are public at
+`/api/verdicts` and `/api/logs` (archives after the bounty closes). Records form a hash chain (`prev`); each Award
+puts its record's hash on chain. A weekly copy of the record log goes to IPFS (the project already pins with Pinata).
+
+---
+
+## 6. Threat model and open questions
+
+### 6.1 Threats
+
+| Threat | Effect | Mitigation |
+|---|---|---|
+| Checker key stolen | can award any bounty with ≥ 1 submission to any payee (the program does not know payees per index) | `delay` veto window; the watchdog checks every Award against the commit records and published verdicts and alerts; the admin vetoes and rotates the key; key on a separate signer host (HSM optional) |
+| Admin key stolen | can install its own checker and not veto | admin is a multisig; admin changes are public and watched; open question: a timelock on checker changes (§6.6) |
+| Upgrade authority stolen | can rewrite any rule | multisig; announced, verified upgrades; immutability later |
+| Treasury authority stolen | can fund bounties it wins | multisig; public statements and flags |
+| Buyback key stolen | wastes at most `max_in` per `interval` to slippage | caps, interval, program-checked `min_out`, rotation |
+| Checker down | no awards; after `expiry + grace` sponsors refund | grace sized for outages; alerts |
+| Kernel bug | a false proof accepted | two independent kernels must accept; advisory third |
+| Vacuous statement | sponsor pays for nothing, or provers chase the impossible | §6.2 |
+| RPC lies to the signer | wrong commit or payee | signer uses its own RPC provider; the watchdog uses another |
+
+The **watchdog** (`scripts/watch.mjs`, anyone can run it): for every Award, fetch the Submit record of that index and
+check commitment and payee match, fetch the verdict record by its hash and check its signature, fields and chain; alert
+(and, for the owner, propose the Veto transaction) on any mismatch.
+
+### 6.2 Vacuous or trivial statements
+
+Sponsors are warned, not blocked: TRIVIAL and REFUTED probes, missing sanity theorems, satisfiability of hypotheses not
+shown, unmodelled syscalls, non-v3 build, chain bytes differ (§3.4). Statement templates come with both sanity
+theorems. The app shows the flags on the bounty page for provers too. A sponsor who posts a trivially true statement
+loses its reward; that is the sponsor's risk, stated in the terms.
+
+### 6.3 Griefing
+
+* **Submit spam.** Costs only transaction fees. Effects: (1) a single submission removes the sponsor's cancel right
+  (refund then waits for `expiry + grace`); (2) many revealed junk archives lower in index delay an award (each must
+  be resolved first), bounded by the check budget and the build host's parallelism. Off-chain limits: per-payee and
+  per-address upload limits, checks of a bounty run in parallel, junk that fails fast costs little. If it becomes a
+  problem: a submit fee set by the sponsor at Post and paid into the bounty by a System transfer in `Submit` (it would
+  add the kit's proven System-transfer call to the program). Open question (§6.6).
+* **Dust top-ups**: harmless (they only add to the reward).
+* **Locked rent**: the $LEAN vault's rent stays locked in v1.
+
+### 6.4 Legal and financial notes (to take advice on)
+
+Stated neutrally, for the owner to discuss with counsel before mainnet:
+
+* Using a protocol fee to buy a token and hold it in a treasury can be read as value accruing to that token's holders,
+  which some jurisdictions consider when deciding whether a token is a security or an investment contract. The
+  treasury spending only on bounties, and the treasury authority's control over it, are facts counsel will want.
+* Bounties are payments for services to pseudonymous parties: tax treatment for sponsors and winners, sanctions
+  screening of payees, and whether the operator has reporting duties.
+* The operator holds an award key, a veto, and upgrade authority over escrowed funds: counsel may treat this as
+  custody or control; terms of service should state the checker's role, the veto, the refund rules and that proofs
+  are not audits.
+* Intellectual property: submissions are published; the terms should have submitters license their proofs (e.g.
+  Apache-2.0, as the kit and AMM).
+* Statements about third parties' programs: a bounty implies nothing about the program's safety; the app should say so.
+
+### 6.5 Out of scope for v1
+
+Multiple winners, partial payouts, tokens other than SOL and $LEAN, git-URL submissions, on-chain ed25519 verification
+of the checker (the transaction signer is enough), several checkers (k-of-n) or a decentralized checker, a Mathlib
+environment, disputes beyond the veto, expiry extension, closing $LEAN vaults, a submit fee, sponsor reputation, an
+on-chain TWAP, the whole-program bytecode proof of the market (attempted, not required).
+
+### 6.6 Open questions for the owner
+
+1. **Treasury program or custodial buyback?** Designed: an on-chain treasury that can only buy $LEAN and fund bounties.
+   The lighter alternative is a multisig that receives fees and buys by hand (no treasury program).
+2. **Buyback venue.** Only the Lean AMM pool (1.82 SOL deep today) as specified; buying where $LEAN is deepest would
+   cost less, but needs other integrations.
+3. **Veto window and admin powers.** 48 h `delay` and an admin veto are proposed; also: should a change of the checker
+   key take effect only after a timelock (e.g. `delay` + 1 day), so watchers can react?
+4. **Submit fee** against spam (none in v1)?
+5. **Listing minimum** (proposed 0.1 SOL or the $LEAN equivalent) and whether the checker skips smaller bounties.
+6. **Hosting**: a dedicated build server and a small signer VPS (cost); may development use this box at low priority
+   with only our own test corpus?
+7. **Key custody**: checker key in a file on the signer host, or in an HSM; admin, treasury authority and upgrade
+   authority as one multisig or separate ones; who holds the keys.
+8. **Immutability**: make the programs final after a stable period, or keep upgradeable behind the multisig?
+9. **Close the $LEAN vault** at payout (one more call; returns 0.002 SOL per bounty)?
+10. **Legal advice** before mainnet (§6.4).
+11. **Statements about non-Lean programs**: allow model-level bounties at launch, or bytecode statements only?
+
+---
+
+## 7. Build plan
+
+### 7.1 Repository layout
+
+```
+DESIGN.md
+lakefile.toml, lean-toolchain      requires lean-solana-kit v0.2.0 (Lean 4.36.0)
+Market/Program.lean                market program
+Market/Proofs.lean                 its source theorems (Kit)
+Treasury/Program.lean, Treasury/Proofs.lean
+tests/                             Rust, LiteSVM 0.18.2 (as lean-amm/tests), real SPL Token, Token-2022, Lean AMM build
+checker/                           env/<name>/Dockerfile, envs.json, build.sh, sign.mjs, Compare.lean, lint,
+                                   local-check.sh, corpus/{honest,malicious}/
+server/index.mjs                   API, indexer, uploads, job queue, release and buyback cranks
+web/                               the app
+scripts/                           devnet-setup.mjs (prints commands), e2e-devnet.mjs, watch.mjs
+keys/                              gitignored; never committed
+Makefile                           build, test, proofs, prove (lsk), onchain
+```
+
+Module roots must not be `Spec` (the kit owns it).
+
+### 7.2 Frozen interfaces
+
+This document freezes: the three account layouts (§2.3, §2.5) and magics; every instruction's tag, account order,
+data encoding and error codes (§2.4, §2.5); PDA seeds `["vlt1", bounty]` and `["trs1", treasury_config]`; the
+commitment formula; the statement package rules, manifest hash and lint; the environment registry and `env_hash`;
+the archive rules; `Bounty.Target` and `Solution.target`; the verdict and preflight records, their hashing and
+signature prefix; the Award transaction; the public and internal APIs (§5.3, §5.4). A change needs an edit of this
+file first.
+
+### 7.3 Milestones
+
+| | What | Done when |
+|---|---|---|
+| M0 | this design | owner answers §6.6 |
+| M1 (parallel) | program builder: market; checker builder: build + signer pipeline offline, corpus; app builder: indexer and API against LiteSVM fixtures and a local validator, pages with fixtures | each piece's tests (§7.5) pass |
+| M2 | integration on a local validator (Agave 4.3 binaries; the 3.x CLI does not know sBPF v3) with SPL Token, Token-2022 and the Lean AMM build loaded; treasury program | the e2e script passes locally |
+| M3 | devnet (§7.6): both programs, test mint, Lean AMM and pool, checker hosts, app on a preview domain | the e2e script passes on devnet; a public trial with invited provers |
+| M4 | review: an adversarial review of programs, checker and backend (as done for Lean AMM); fixes; optionally an external audit | findings closed |
+| M5 | mainnet: fresh wallet funded by the owner, programs deployed and verified, configs initialized, upgrade authority to the multisig, `proofs.leanclient.app` live | first treasury bounty posted |
+
+### 7.4 Three builders
+
+* **Program builder** (`Market/`, `Treasury/`, `tests/`): the two programs exactly as §2, source theorems (§2.8),
+  `lsk prove` attempted and its result written down, LiteSVM tests, a `devnet-setup.mjs` that prints the deploy and
+  init commands (the owner runs them; no keys are made by the scripts). Delivers to the others: `build/market.so`,
+  `build/treasury.so`, an instruction-builder module in JS (`web/src/market.js`, shared with the server) and a
+  fixtures file of encoded instructions and account images.
+* **Checker builder** (`checker/`): the environment image and CI, `build.sh` (B1-B4), `sign.mjs` (S1-S5, Node with no
+  dependencies: ed25519 by Node's crypto, legacy transaction serialization by hand), `Compare.lean`, the lint,
+  preflight with probes, `local-check.sh`, the corpus. Delivers: the API client side of §5.4 and sample records.
+* **App/backend builder** (`server/`, `web/`, `scripts/watch.mjs`): indexer, API, uploads with commitment checks,
+  job queue, release crank, buyback bot, relay, pages. Uses the program builder's JS module and fixtures, and the
+  checker's sample records, until the real pieces arrive.
+
+### 7.5 Tests that prove each piece
+
+**Program (LiteSVM)**, each a pass/fail check:
+* InitConfig/SetConfig: success; unsigned config; re-init; wrong admin; bounds.
+* Post, SOL and $LEAN: success; unsigned or initialized bounty; wrong owner or size; expiry in the past or beyond two
+  years; vault of the wrong mint, wrong owner, with a delegate, with a close authority, not the PDA; `vault_auth`
+  signed; wrong refund account.
+* Submit: success and index log; after expiry; closed bounty.
+* Award: success; wrong or unsigned checker; index out of range; after `expiry + grace`; payee = sponsor, fee vault,
+  bounty, vault, or (for $LEAN) a non-$LEAN account; already awarded.
+* Veto: success; wrong admin; after the window.
+* Release: SOL fee arithmetic for 0, 1, 19, 20, 21, 1 SOL and 2^63 lamports of escrow (lamports conserved
+  exactly, bounty gone); before the delay; wrong winner, fee vault or sponsor; $LEAN with a real Token-2022 mint
+  carrying metadata extensions as mainnet's; top-ups after posting included in the payout.
+* Refund: cancel with zero submissions; cancel refused after one; expiry refund by a third party; too early; awarded
+  bounty refused; duplicates refused.
+* Treasury: Init checks; Buyback against the real Lean AMM build and a pool in LiteSVM: success (fees → $LEAN in
+  `lean_acct`), over `max_in`, before `interval`, `min_out` not met (AMM refuses; with an AMM stub that pays less, the
+  program's own check refuses), wrong pool or accounts, would dip below `base`; Fund: success, bounty of another
+  program, SOL bounty, refund not to the treasury, closed bounty.
+
+**Checker**: the corpus must give the expected verdicts, repeatably:
+* honest: the toy statement; `lsk new` counter's `Refines` statement with its `lsk prove` proof; a refine_auto proof
+  with calls (tests/cpi style); a proof using `Bounty.*` helpers.
+* malicious: each row of §3.9 (sorry, axiom, `native_decide`, `implemented_by`/`extern` used in a proof,
+  `skipKernelTC` + `addDecl`, redefinition of the statement or of a constant in its closure, wrong type, universe
+  polymorphic target, target as an axiom or opaque, `#eval` and `initialize` attempting file writes, network and
+  reading `/proc`, infinite elaboration, memory bomb, fork bomb, huge export, symlinks and `..` in the archive, a
+  lakefile, an `.olean`, unicode look-alike names); a statement package failing the lint; a statement with an
+  unmodelled syscall; a TRIVIAL and a REFUTED statement.
+* the signer refuses: a forged export from a "compromised" build host (e.g. the honest export with a changed type),
+  a commitment mismatch, an upload past `R`, a lower index unresolved.
+
+**App/backend**: indexer against fixtures and a local validator; upload limits and commitment checks; the relay
+whitelist; crash tests on a local copy only.
+
+**End to end (`scripts/e2e-devnet.mjs`, also against a local validator)**: init market and treasury configs; post a
+SOL bounty (toy statement) and a $LEAN bounty (a bytecode statement about a small kit program); submit an honest and a
+malicious archive; the checker rejects one and awards the other; release after `delay`; check balances and the 5% fee;
+a veto case; buyback from the fee vault into the treasury; the treasury funds a bounty; expiry refund and cancel.
+
+### 7.6 Devnet setup
+
+There is no $LEAN and no Lean AMM pool on devnet; the flow is exercised with stand-ins:
+
+* **Test $LEAN**: a Token-2022 mint with 6 decimals, the metadata pointer and token metadata extensions as on mainnet
+  (name "Lean Client (devnet)"), freeze authority none. Unlike mainnet, a devnet key keeps the mint authority, for a
+  faucet; the app links a "get test $LEAN" button to the backend's devnet faucet.
+* **Lean AMM on devnet**: the same bytes mainnet runs (c4f6e7e8…, built from lean-amm), deployed from a fresh devnet
+  deployer, and a pool native SOL / test $LEAN opened with OpenPool at 1% fee and depth similar to mainnet's (about
+  2 SOL and 230,000 test $LEAN, from devnet faucet SOL). The treasury config points at this AMM and pool. A real AMM
+  rather than a stub, so that the Buyback call is tested as it will run.
+* Market and treasury from their own fresh devnet deployer; official devnet configs; devnet checker key (fresh);
+  timing `delay` 60 s, `grace` 1 h, `R` 10 min.
+* Devnet SOL comes from the faucet, which is rate-limited: program rent (a few tenths of a SOL each), the pool, test
+  bounties.
+* `scripts/devnet-setup.mjs` prints every command in order (keygen, deploy, mint, pool, inits); the owner runs them.
+
+### 7.7 Mainnet steps (later)
+
+A fresh deployer wallet (made at that time, kept in `keys/`, gitignored) whose address and required amount are given to
+the owner to fund; the owner deploys; verify both programs with Lean Verify and OtterSec; initialize the market config
+(official) and the treasury config with the real AMM, pool and $LEAN accounts; set the admin, treasury authority and
+upgrade authority to the multisig; fresh checker and buyback keys; app to `proofs.leanclient.app`; no deployment details
+in README files unless the owner asks.
+
+---
+
+## Appendix A. Facts checked for this design (2026-12-08)
+
+* `B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111`: owner Token-2022, 6 decimals, no mint or freeze authority, extensions
+  `metadataPointer`, `tokenMetadata` (one public `getAccountInfo`, slot 478,888,543).
+* Pool `A9NyGSn7wUFMhH1SJpw2AwFepErrTGv1DkwWjBEKYoEn`: as §4.2 (one public `getProgramAccounts` with a dataSize and
+  mint filter, decoded with `LeanAmm/Program.lean`'s layout).
+* Lean AMM Swap: tag 2, data `[2, direction, amountIn u64, minOut u64]`, 11 accounts in the order of §2.5; it requires
+  the user to sign, checks the pool and its recorded authority, mints and vaults, and pays out to `user's out` signed
+  by the pool authority (`LeanAmm/Program.lean`, `swap`).
+* lean-svm (rev `0b534f9`, the kit's): call helpers `systemTransfer`, `systemAllocateSigned`, `systemAssignSigned`,
+  `tokenTransferChecked(Signed)`, `tokenMintToSigned`, `tokenBurn`, `tokenInitializeAccount3`; seeds
+  `[tag u32, key 32, bump 1]`; syscalls modelled as in §3.3; no rent sysvar, no `sol_log_data`, no
+  `create_program_address` syscall; custom errors are `Err.custom n`.
+* Kit v0.2.0: `moveLamports` (exact, total unchanged), checks, `systemAllocateSigned_ok`, `tokenTransferCheckedSigned_ok`
+  under stated hypotheses; `refine_auto`'s `libDefs` include the call helpers but not `moveLamports`.
+* The official Lean 4.36.0 release ships `leanexport`, `leanchecker` (`--from-export` replays an export into an empty
+  environment with Lean's kernel), `nanoda_bin`, `con-ron`, `con-leche`, `lean4lean`; the experiments of §3.1 used
+  them, with `LeanExport.parseStream` for the comparison prototype.
