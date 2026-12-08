@@ -5,8 +5,8 @@ $LEAN on chain, and anyone who proves the statement gets paid. An automatic chec
 sandbox, re-checks it with Lean's kernel and an independent kernel, and signs the payout only if the proven theorem is
 exactly the frozen statement and rests on Lean's three standard axioms alone.
 
-Status, 2026-12-08: built (M1) and integrated (M2: the end-to-end run passes on a local validator; M3: devnet, §7.6
-and `devnet.json`). This document is the reference for what was built: the interfaces (account layouts, instruction
+Status, 2026-12-08: built (M1) and integrated: the end-to-end run (§7.5) passes on a local validator (M2: 48 checks)
+and on devnet (M3: 50 checks; addresses in `devnet.json`). Not yet: the adversarial review (M4), mainnet (M5). This document is the reference for what was built: the interfaces (account layouts, instruction
 encodings, hashes, the checker's formats and API) as they are on `main`. Where the build differs from the first
 design, the text below says what was built and why (marked *As built*).
 
@@ -199,7 +199,9 @@ SOL bounties) and treasury `Set`'s `new_admin`; every other account of every ins
 * Program ids: market `MKT…`, treasury `TRS…` (fresh keypairs at deploy time, different on devnet and mainnet).
   Token-2022 `TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`, SPL Token `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`,
   native mint `So11111111111111111111111111111111111111112`, System `11111111111111111111111111111111`.
-* Rent-exempt minimum = `(128 + data_len) × 6960` lamports.
+* Rent-exempt minimum = `(128 + data_len) × 6960` lamports (mainnet; `market.js` funds the bounty account with it).
+  Devnet's rent is lower today (an associated token account: 767,350 lamports, not 2,074,080): the programs read
+  no rent, so the bounty's `base` is what the sponsor put in, and the end-to-end checks read rents from the chain.
 
 ### 2.3 Market accounts
 

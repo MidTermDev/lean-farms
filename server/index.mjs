@@ -332,7 +332,7 @@ async function postStatement(bytes) {
   if (!ENVS.some((e) => e.name === pkg.meta.env)) throw refuse(400, `bounty.json: unknown environment "${pkg.meta.env}" (known: ${ENVS.map((e) => e.name).join(", ")})`);
   if (pkg.meta.cluster !== CLUSTER) throw refuse(400, `bounty.json: this market runs on ${CLUSTER}`);
   const old = S.statements.get(pkg.statementHash);
-  if (old?.job) return { statement_hash: pkg.statementHash, job: old.job };
+  if (old?.job) return { statement_hash: pkg.statementHash, job: old.job, build_hash: old.buildHash, meta: old.meta };
   const packageSha256 = putFile(bytes);
   for (const f of pkg.files) putFile(f.data);
   const readme = new TextDecoder().decode(pkg.files.find((f) => f.path === "README.md").data);

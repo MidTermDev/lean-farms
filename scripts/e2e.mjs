@@ -7,7 +7,7 @@
 // from the transactions' own balance records. The payer of every transaction this script sends is DEPLOYER, so the
 // other accounts move only by what the programs do. The actors are fresh keys, swept back to DEPLOYER at the end.
 //   RPC, API (the backend), KEYS (role key files), DEPLOYER, REWARD (lamports of a SOL bounty; 1 SOL, devnet 0.1)
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -89,13 +89,17 @@ check('the fee vault is the treasury config; the treasury points at the market c
 const envHash = C.environments[0].env_hash;
 
 const actor = () => signer(randomBytes(32));
-const A = { sponsor: actor(), sponsorL: actor(), p1: actor(), p2: actor(), p3: actor(), y1: actor(), y2: actor(), y3: actor(), y4: actor() };
+const seeds = Object.fromEntries(['sponsor', 'sponsorL', 'p1', 'p2', 'p3', 'y1', 'y2', 'y3', 'y4'].map((n) => [n, randomBytes(32)]));
+const A = Object.fromEntries(Object.entries(seeds).map(([n, s]) => [n, signer(s)]));
+// the actors' keys, so that a run that stops half way can be swept back (ACTORS: a file, mode 600)
+if (E.ACTORS) writeFileSync(E.ACTORS, JSON.stringify(Object.fromEntries(Object.entries(seeds).map(([n, s]) => [n, [...s]]))), { mode: 0o600 });
 const tadmin = key('treasury-admin'), admin = key('admin');
 log('funding the actors and the service keys');
 await send('fund', [M.transfer({ from: payer.publicKey, to: A.sponsor.publicKey, lamports: 3n * REWARD + 30_000_000n }),
   M.transfer({ from: payer.publicKey, to: A.sponsorL.publicKey, lamports: 20_000_000n }),
   M.transfer({ from: payer.publicKey, to: A.p1.publicKey, lamports: REWARD / 10n + 1_000_000n }),
-  ...[['cranker', 50_000_000n], ['buyback', 20_000_000n], ['checker', 50_000_000n], ['treasury-admin', 20_000_000n]].map(([n, min]) => M.transfer({ from: payer.publicKey, to: pub(n), lamports: min }))]);
+  ...(await Promise.all([['cranker', 50_000_000n], ['buyback', 20_000_000n], ['checker', 50_000_000n], ['treasury-admin', 20_000_000n]]
+    .map(async ([n, min]) => [pub(n), min - await lamports(pub(n))]))).filter(([, d]) => d > 0n).map(([to, d]) => M.transfer({ from: payer.publicKey, to, lamports: d }))]);
 const ataL = M.ataAddress(A.sponsorL.publicKey, mint), ataY3 = M.ataAddress(A.y3.publicKey, mint);
 await send('$LEAN for the $LEAN sponsor', [M.createAta({ payer: payer.publicKey, owner: A.sponsorL.publicKey, mint }), M.createAta({ payer: payer.publicKey, owner: A.y3.publicKey, mint }),
   M.transferChecked({ source: M.ataAddress(admin.publicKey, mint), mint, dest: ataL, owner: admin.publicKey, amount: LEAN_REWARD, decimals: 6 })], [admin]);
@@ -110,6 +114,8 @@ for (const [n, gz] of Object.entries(PKG)) {
 for (const n of Object.keys(PKG)) {
   const st = await until(`preflight of ${n}`, async () => { const s = await get(`/api/statements/${S[n].statement_hash}`); return s.preflight && s; });
   const rec = JSON.parse(st.preflight.record);
+  check(`statement ${n}: the build hash is the pinned program.so's`, st.build_hash === (n === 'counter' ? sha256(readFileSync(join(corpus, 'statements/counter/program.so'))).toString('hex') : null));
+  S[n].build_hash = st.build_hash;
   check(`preflight of ${n}: ok, signed by the checker, kernel print given, flags ${JSON.stringify(st.flags)}`, rec.result === 'ok' && checkRecord(st.preflight.record, st.preflight.signature, pub('checker')).signed && !!st.kernel_print);
   check(`statement ${n} is ${n === 'counter' ? 'a bytecode' : 'a model-level'} statement`, st.subject === (n === 'counter' ? 'bytecode' : 'model'));
 }

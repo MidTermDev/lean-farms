@@ -1,0 +1,42 @@
+{
+ "cluster": "devnet",
+ "rpc": "https://api.devnet.solana.com",
+ "programs": {
+  "market": "DV2gez4b5g35QkViJkAH4yju9rQJAAqWUC5rZ97oAhzJ",
+  "treasury": "7VcVnbq8XDxeaEZAUr9Hd8NWPsQMPcpRCzMcw4FizXVH",
+  "lean_amm": "4ooTCuy8ygnzPAVTFxidZBpsKYixRq5FKERb3Yp7PheD"
+ },
+ "upgrade_authority": "APZHcFXNkypZEsgUDoR2G7BGNtjjFy98HBeaBpRRnv5B",
+ "builds": {
+  "market": "build/market.so",
+  "treasury": "build/treasury.so",
+  "lean_amm": "tests/programs/lean_amm.so"
+ },
+ "market_config": "GWdY798feiFuXCmGT4YUQffEoNjvZzrHtPEyRdtYw4qs",
+ "treasury_config": "G58N9r1aAZ1AWPPFdGGL85aAaqmAgWLazMHnrGwEG65",
+ "treasury_authority_pda": "8aAhqKyfBSSQPjJ1cGDetsVbXaab7qAe5aj3rRm7SCf",
+ "treasury_wsol": "HFVndM8NfqFeE277Q8fTHXsBHYQgsYUFQZkpavURhs8G",
+ "treasury_lean": "HXNViJrvQXikRHetSB6MaQqMyVPhQzED5tW1S3LTnQkY",
+ "test_lean_mint": "ErxbqYFSZU4iUvUvXMEmfhdvKB7RLeEwkfEZ2jz3UgzP",
+ "pool": "Es94ExoqWEkFnW6FfAiDVspifucfs9hre5BaSJ2AGSoP",
+ "pool_authority": "5jAxqY2tE8hwJ9eN4rMr4i7Xi5v6nbxFQxzTuUEYmtQn",
+ "pool_vault_sol": "HWBZCRQY3P7JFX46HBKnw9bTRdRysqNSBHua72udtZZJ",
+ "pool_vault_lean": "4KQ41YM1z5V6JLsMLvDXpMfMqx6oXaU4g9wsQcumji4z",
+ "pool_lp_mint": "7ajeGb1oJVDAbSdHLpvPy8fTfoFV4yrALgNErpoZBT6u",
+ "keys": {
+  "admin": "7VbjxwwAo2JX26QivSCRGB5ns2oeXSL1YYe52oyi4tzz",
+  "checker": "EASWoU2JNbjh8PBjzU98WkBfaisLCoiXD6JCxAiykk7w",
+  "treasury_admin": "9eGyw8gbxfdL4fCcoWZp5GpQ6Ls2QjEPk6ixqGj9msQ4",
+  "buyback_authority": "Arn2zboY3S3E83hbyCcG83zyMdXhow82ohjZHsZRHwnj",
+  "backend_receipt": "uBj2Nz2nxZAfDP2Xk4w33BH8Pzs1phrYYj8c9NQUUQp",
+  "release_crank": "544A1BoJSdWnVrpbnZioArM5TuJzeMDvN6WR3a83m7gQ"
+ },
+ "terms": {
+  "delay": 60,
+  "grace": 900,
+  "reveal_window": 300,
+  "buyback_max_in": 10000000,
+  "buyback_interval": 60,
+  "pool": "0.5 SOL / 57,500 test LEAN, 1% fee"
+ }
+}

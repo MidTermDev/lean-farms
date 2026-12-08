@@ -259,11 +259,20 @@ export function awardTx({ key, market, config, bounty, payee, index, commitment,
 }
 
 // ---- Solana RPC ----
+// JSON-RPC; rate limits (429), server errors and transport failures are tried again, backing off (5 tries at most)
 export async function rpc(url, method, params) {
-  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: AbortSignal.timeout(30000) });
-  const j = await r.json();
-  if (j.error) fail(`rpc ${method}: ${JSON.stringify(j.error)}`);
-  return j.result;
+  for (let i = 0; ; i++) {
+    let j = null, retry;
+    try {
+      const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: AbortSignal.timeout(30000) });
+      retry = r.status === 429 || r.status >= 500;
+      j = await r.json().catch(() => null);
+      if (j?.error) retry = /429|too many|rate/i.test(j.error.message ?? '');
+    } catch { retry = true; }
+    if (j && !j.error) return j.result;
+    if (!retry || i >= 4) fail(`rpc ${method}: ${j?.error ? JSON.stringify(j.error) : 'no answer'}`);
+    await new Promise((ok) => setTimeout(ok, 500 * 2 ** i));
+  }
 }
 
 // ---- internal API client (§5.4) ----

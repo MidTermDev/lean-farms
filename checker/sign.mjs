@@ -333,7 +333,15 @@ async function serve() {
           if (job.statement_file) writeFileSync(join(dir, 'package.tar.gz'), await A.file(job.statement_file));
           for (const [n, h] of [['solution.ndjson', job.export_sha256], ['build.log', job.log_sha256]]) if (h) writeFileSync(join(dir, n), await A.file(h));
           writeFileSync(join(dir, 'rc'), String(job.exit_code ?? 1));
-          out = await check(job, dir, { award: false });
+          // an infrastructure fault (RPC, the Submit not finalized yet) is tried again here, 5 times, 20 s apart,
+          // rather than after the job's lease
+          for (let i = 0; ; i++) {
+            out = await check(job, dir, { award: false });
+            if (out.record.result !== 'error' || i >= 4) break;
+            console.log(`job ${job.id} (${job.bounty} #${job.index}): ${out.record.reason}; again in 20 s`);
+            await new Promise((ok) => setTimeout(ok, 20000));
+          }
+          if (!out.signed) console.log(`job ${job.id}: error, not published: ${out.record.reason}`);
           if (out.signed) {
             await post(out.signed);
             const a = await awardIfDue(out.record.bounty);

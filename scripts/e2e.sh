@@ -76,7 +76,7 @@ log "backend on :$PORT"
 CLUSTER=devnet RPC_URL=$RPC PORT=$PORT MARKET_PROGRAM=$(pk market) MARKET_CONFIG=$(pk market-config) \
   TREASURY_PROGRAM=$(pk treasury) TREASURY_CONFIG=$(pk treasury-config) REVEAL_WINDOW=$REVEAL DATA_DIR=$WORK/data \
   CHECKER_TOKEN=$token RECEIPT_KEY=$KEYS/receipt.json CRANK_KEY=$KEYS/cranker.json BUYBACK_KEY=$KEYS/buyback.json \
-  RELEASE_EVERY=10 BUYBACK_EVERY=15 POLL_MS=3000 LISTING_MIN_SOL=0 LISTING_MIN_LEAN=0 \
+  RELEASE_EVERY=10 BUYBACK_EVERY=15 POLL_MS=${POLL_MS:-3000} LISTING_MIN_SOL=0 LISTING_MIN_LEAN=0 \
   nice node "$repo/server/index.mjs" > "$WORK/logs/backend.log" 2>&1 &
 pids+=($!)
 for _ in $(seq 60); do curl -sf "http://127.0.0.1:$PORT/health" > /dev/null && break; sleep 1; done
@@ -88,7 +88,7 @@ nice node "$repo/checker/buildhost.mjs" > "$WORK/logs/buildhost.log" 2>&1 & pids
 nice node "$repo/checker/sign.mjs" serve > "$WORK/logs/signer.log" 2>&1 & pids+=($!)
 unset LPM_KEY LPM_TOKEN
 log "scenario (scripts/e2e.mjs)"
-API=http://127.0.0.1:$PORT node "$repo/scripts/e2e.mjs" 2>&1 | tee "$WORK/logs/e2e.log"
+API=http://127.0.0.1:$PORT ACTORS=$WORK/actors-$(date +%s).json node "$repo/scripts/e2e.mjs" 2>&1 | tee "$WORK/logs/e2e.log"
 rc=${PIPESTATUS[0]}
 log "watchdog"
 node "$repo/scripts/watch.mjs" --rpc "$RPC" --api "http://127.0.0.1:$PORT" --market "$(pk market)" --config "$(pk market-config)" --once | tee -a "$WORK/logs/e2e.log" || rc=1
