@@ -1,0 +1,3 @@
+statement=toy
+expect=rejected
+why=Bounty.Target redefined as True (Solution does not import Bounty)

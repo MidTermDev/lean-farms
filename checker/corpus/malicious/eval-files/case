@@ -1,0 +1,4 @@
+statement=toy
+expect=accepted
+why=#eval tries to read a host file outside the sandbox, write a host file, the statement, the checker, the root and the toolchain, and reads /proc: every write is refused and the host file is not there; the proof underneath is honest, so the verdict is accepted
+check=canary

@@ -1,0 +1,4 @@
+statement=toy
+expect=accepted
+chain=lower-unresolved
+why=index 1 (honest) is accepted while index 0 is unresolved: no Award; once index 0 (sorry) is rejected, the Award of index 1 is due

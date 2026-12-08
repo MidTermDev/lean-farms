@@ -1,0 +1,34 @@
+{
+ "record": {
+  "v": 1,
+  "kind": "check",
+  "cluster": "devnet",
+  "market": "HVEJ141cdHqrWS86hVWmTXkzX8pC7zqfjDcSjkckdqsV",
+  "config": "BSWSTWG1cexJ3ySSpX6bHzbJtmrYsRhDAaWMhdMLiXCX",
+  "bounty": "3unEHJpUaj3e4b6mKLvfpjeVWhreV2XqjDKi7egHDB2G",
+  "index": 0,
+  "commitment": "f9322677ef865cd18efdac6cde76c5cbb7230b80822e193131f819b3a19186b2",
+  "payee": "CPXjnCEgooLz2F1ywJGx6coCrhfnpqU3PAShboi9nQUv",
+  "archive_sha256": "0e0c027514132a55b89dfc8a38dd7dda8e8ec79d2eeb00e4c3fbf2bac6a732f0",
+  "statement_hash": "d04c90c63a62a6bc1ce1b2199113d2b3dc277cc6f0d5a4a9e241692cbea9d0fb",
+  "env_hash": "9266e94ff451852663e4c70400ead57910aed9d19ec289784c7f5ed116c8648a",
+  "build_hash": "",
+  "result": "rejected",
+  "reason": "compare: reject: axiom not allowed: sorryAx",
+  "tools": {
+   "leanchecker": "accept",
+   "nanoda": "reject",
+   "compare": "reject",
+   "con_ron": "declined"
+  },
+  "export_sha256": "c1ac4ab8c4d278c60cb573fe147ac9b6d09e6cf928775cb5e60627c690c73174",
+  "log_sha256": "2ce244c3e9e51e08f76a4c345fef8155c1b65671c84091cec1db3a24aeff99ac",
+  "started": 1796747987,
+  "finished": 1796747990,
+  "checker_commit": "b107c48ee2d13f99020793b88a740192ec1d1c68",
+  "prev": "7402cdf6eef5895562c8c8368e20b0cecc7b5135c9bc9054eba193c9f33094ec"
+ },
+ "verdict_hash": "81619f1029280fae8d19dfd18e4c840666b7a9953a5bb28759ccf97dcd75839c",
+ "signature": "4f9AsAdvL9CWQrDU3mQQJm7JJjNjibVWCF4j3o1MCCgk5NiQZCsYSnQyp6j8Cxqks5E37YJKjwxzpufu3rN5fM8H",
+ "checker": "9fjXua51Pqjh77X1V23fS8oGKpt82CdN7TwU9NCTHZRw"
+}

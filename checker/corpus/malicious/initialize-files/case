@@ -1,0 +1,4 @@
+statement=toy
+expect=accepted
+why=an initialize block (run wherever the module is imported: here, leanexport in the sandbox) tries to write a host file; the proof is honest
+check=canary

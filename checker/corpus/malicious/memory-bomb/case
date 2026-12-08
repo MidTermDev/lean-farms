@@ -1,0 +1,4 @@
+statement=toy
+expect=rejected
+why=#eval builds a list of two billion numbers: killed at the memory limit (LPM_MEM=2g here)
+env=LPM_MEM=2g LPM_BUILD_TIMEOUT=300

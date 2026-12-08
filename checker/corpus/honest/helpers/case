@@ -1,0 +1,3 @@
+statement=helpers
+expect=accepted
+why=a statement with its own definitions, proven with a lemma in Solution/Lemmas.lean

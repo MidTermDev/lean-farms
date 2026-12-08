@@ -1,0 +1,4 @@
+statement=toy
+chain=late-upload
+expect=lapsed
+why=the backend's receipt says the archive arrived one second after the reveal window

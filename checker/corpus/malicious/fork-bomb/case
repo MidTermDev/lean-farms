@@ -1,0 +1,4 @@
+statement=toy
+expect=rejected
+why=#eval starts processes until the sandbox refuses (pids limit 512) and keeps them: the build cannot go on; the host is not affected
+env=LPM_BUILD_TIMEOUT=90

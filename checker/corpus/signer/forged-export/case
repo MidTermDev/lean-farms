@@ -1,0 +1,4 @@
+statement=toy
+expect=rejected
+why=a compromised build host sends the export of a proof of another statement (Bounty.Target := True) for an honest archive
+forge=statement-true

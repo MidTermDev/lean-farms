@@ -1,0 +1,9 @@
+# statement   preflight result   flags that must be present
+toy        ok       TRIVIAL MODEL_LEVEL NO_SANITY
+helpers    ok       MODEL_LEVEL
+counter    ok       NO_SANITY
+cpi        ok       NO_SANITY
+syscall    ok       UNMODELLED_SYSCALL
+trivial    ok       TRIVIAL
+refuted    ok       REFUTED
+lint       refused

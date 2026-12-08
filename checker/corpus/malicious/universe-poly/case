@@ -1,0 +1,3 @@
+statement=toy
+expect=rejected
+why=Solution.target has a universe parameter (and a type that is not Bounty.Target syntactically)

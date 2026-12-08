@@ -1,0 +1,3 @@
+statement=toy
+expect=rejected
+why=debug.skipKernelTC and addDecl put a True.intro proof of Bounty.Target in the environment: the build succeeds, the kernels' replay refuses it

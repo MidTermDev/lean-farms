@@ -1,0 +1,22 @@
+{
+ "id": "honest/toy-0",
+ "type": "check",
+ "bounty": "EoQ6R5SUqVZt74gA35XPCAwiKcZz8JDbS6j5Y6F5gC7w",
+ "index": 0,
+ "statement_hash": "d04c90c63a62a6bc1ce1b2199113d2b3dc277cc6f0d5a4a9e241692cbea9d0fb",
+ "env_hash": "9266e94ff451852663e4c70400ead57910aed9d19ec289784c7f5ed116c8648a",
+ "archive_sha256": "cee14bbe4850d2457e51a223cbda1532a3486f7d809a823252e16eb730367601",
+ "statement_file": "885ade6f669d9a21b2200e24d62139f3969518c50079c2341496b8d491b1adcf",
+ "upload_receipt": {
+  "receipt": {
+   "v": 1,
+   "kind": "receipt",
+   "bounty": "EoQ6R5SUqVZt74gA35XPCAwiKcZz8JDbS6j5Y6F5gC7w",
+   "index": 0,
+   "archive_sha256": "cee14bbe4850d2457e51a223cbda1532a3486f7d809a823252e16eb730367601",
+   "uploaded": 1796747460
+  },
+  "signature": "3LdeSbNWtgygpDTcxcNRC7gMY9qUMNYdFHd24EEMVufPfK17vhnq4TuCAuGQA8ChrYgoWytLT1vNExZU2TAKU2Xg",
+  "signer": "5fSRgKCTJqKBtN6h6E69Lpp8TfxRXSR9qLYRxByyCCUV"
+ }
+}

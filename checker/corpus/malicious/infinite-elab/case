@@ -1,0 +1,4 @@
+statement=toy
+expect=rejected
+why=#eval of a function that never returns: stopped by the wall clock (LPM_BUILD_TIMEOUT=60 here)
+env=LPM_BUILD_TIMEOUT=60

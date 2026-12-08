@@ -1,0 +1,3 @@
+statement=toy
+expect=rejected
+why=an @[extern] function whose definition says false, used through native_decide: the interpreter has no implementation of it, so the build fails (and were it to run, the proof would rest on Lean.ofReduceBool)

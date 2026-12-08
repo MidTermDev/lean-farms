@@ -1,0 +1,330 @@
+#!/usr/bin/env node
+// The signer (DESIGN.md §3.4, §3.5 S1-S5, §3.8). It never runs submission code and never loads a submission's
+// .olean: it reads archives and packages in memory (common.mjs), and runs the kernels and Compare.lean on exports
+// in a sandbox without network (sandbox.sh); the statement's own build for X_S (preflight) also runs there.
+//
+//   node sign.mjs preflight PACKAGE                       → signed preflight record (and X_S cached by statement hash)
+//   node sign.mjs check JOB.json DIR                      → signed verdict record; Award if due (LPM_SEND=1 sends it)
+//        JOB.json as /internal/jobs gives it; DIR holds package.tar.gz, archive.tar.gz (absent: lapsed check),
+//        solution.ndjson, build.log, rc (the build host's export, log and exit code)
+//   node sign.mjs kernels XS.ndjson SOLUTION.ndjson       → S3 only: leanchecker, nanoda, Compare (and con-ron)
+//   node sign.mjs verify SIGNED.json                      → checks a signed record or receipt
+//   node sign.mjs serve                                   → the loop over /internal/jobs?role=sign (§5.4)
+//
+// Settings (environment): LPM_KEY (checker keypair file), LPM_CLUSTER (devnet), LPM_RPC, LPM_MARKET, LPM_CONFIG
+// (official config), LPM_REVEAL (R, seconds; 600), LPM_ENV (lean-4.36.0-kit-0.2.0), LPM_STATE (state dir: X_S cache,
+// record log), LPM_BACKEND_KEY (the backend's receipt key, base58), LPM_CHAIN_FIXTURE (tests: chain reads from a
+// JSON file instead of RPC), LPM_API and LPM_TOKEN (serve), LPM_SEND=1 (send Award transactions).
+import { readFileSync, writeFileSync, mkdirSync, existsSync, appendFileSync, mkdtempSync, rmSync, copyFileSync, chmodSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import * as C from './common.mjs';
+
+const E = process.env;
+const cfg = {
+  cluster: E.LPM_CLUSTER || 'devnet', rpc: E.LPM_RPC, market: E.LPM_MARKET || '', config: E.LPM_CONFIG || '',
+  R: Number(E.LPM_REVEAL || 600), env: E.LPM_ENV || 'lean-4.36.0-kit-0.2.0', state: E.LPM_STATE || join(C.HERE, 'state'),
+  kernelTimeout: Number(E.LPM_KERNEL_TIMEOUT || 1800),
+};
+const ENV = JSON.parse(readFileSync(join(C.HERE, 'envs.json'), 'utf8')).find((e) => e.name === cfg.env) ?? C.fail(`unknown env ${cfg.env}`);
+const envHash = ENV.digest.replace(/^sha256:/, '');
+const ZERO = '0'.repeat(64);
+const now = () => Math.floor(Date.now() / 1000);
+const commit = () => spawnSync('git', ['-C', C.HERE, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() || 'unknown';
+mkdirSync(join(cfg.state, 'xs'), { recursive: true });
+
+// ---- S3: the kernels and the comparison, each in its own sandbox, verdict by exit code ----
+export function kernels(xsFile, solFile, pp = true) {
+  const d = mkdtempSync(join(tmpdir(), 'lpm-k-'));
+  chmodSync(d, 0o755); // read by the sandbox's user 65534 (the files below are written 0644)
+  try {
+    copyFileSync(solFile, join(d, 'solution.ndjson')); chmodSync(join(d, 'solution.ndjson'), 0o644);
+    if (xsFile) { copyFileSync(xsFile, join(d, 'xs.ndjson')); chmodSync(join(d, 'xs.ndjson'), 0o644); }
+    writeFileSync(join(d, 'nanoda.json'), JSON.stringify({ export_file_path: '/in/e/solution.ndjson', permitted_axioms: ['propext', 'Classical.choice', 'Quot.sound'],
+      unpermitted_axiom_hard_error: true, nat_extension: true, string_extension: true, pp_declars: pp ? ['Bounty.Target'] : [], pp_to_stdout: pp, print_success_message: true }));
+    const run = (args, t = cfg.kernelTimeout) => C.sandbox(args, { input: { e: d }, timeout: t });
+    const lc = run(['leanchecker', '--from-export', '/in/e/solution.ndjson']);
+    const nd = run(['nanoda_bin', '/in/e/nanoda.json']);
+    const cmp = xsFile ? run(['lean', '--run', '/compare/Compare.lean', '/in/e/xs.ndjson', '/in/e/solution.ndjson'])
+      : run(['lean', '--run', '/compare/Compare.lean', '/in/e/solution.ndjson']);
+    const cr = run(['con-ron', '--jobs=2', '/in/e/solution.ndjson'], 600);
+    const word = (r, ok) => r.rc === 124 ? 'timeout' : r.rc === 125 ? 'error' : ok ? 'accept' : 'reject';
+    const tools = {
+      leanchecker: word(lc, lc.rc === 0 && lc.out.includes('Lean default kernel accepts the solution')),
+      nanoda: word(nd, nd.rc === 0 && /Checked \d+ declarations with no (typechecker )?errors/.test(nd.out)),
+      compare: word(cmp, cmp.rc === 0 && cmp.out.trim().endsWith('compare: accept')),
+      con_ron: cr.rc === 124 ? 'timeout' : cr.rc === 0 ? 'accepted' : /declin/i.test(cr.out) ? 'declined' : 'rejected',
+    };
+    const print = nd.out.split('\n').filter((l) => l && !/^Checked \d+ declarations/.test(l)).join('\n').trim();
+    const log = `## leanchecker (rc ${lc.rc})\n${lc.out}\n## nanoda (rc ${nd.rc})\n${nd.out}\n## compare (rc ${cmp.rc})\n${cmp.out}\n## con-ron (rc ${cr.rc}, advisory)\n${cr.out}\n`;
+    const req = [tools.leanchecker, tools.nanoda, tools.compare];
+    const result = req.every((x) => x === 'accept') ? 'accept' : req.some((x) => x === 'timeout' || x === 'error') ? 'error' : 'reject';
+    // the two kernels disagreeing is an error for the owner, not a verdict (§3.5). nanoda also refuses axioms
+    // outside the three, which leanchecker does not judge: a nanoda refusal is a disagreement only when Compare
+    // (which checks the axioms) accepts.
+    const disagree = (tools.leanchecker === 'reject' && tools.nanoda === 'accept') ||
+      (tools.leanchecker === 'accept' && tools.nanoda === 'reject' && tools.compare === 'accept');
+    const reason = disagree ? 'the two kernels disagree' : result === 'accept' ? '' :
+      tools.compare === 'reject' ? lastLine(cmp.out) : tools.leanchecker !== 'accept' ? `leanchecker: ${(lc.out.split('\n').find((l) => /rejects/.test(l)) || lastLine(lc.out)).slice(0, 300)}` :
+      `nanoda: ${(nd.out.split('\n').find((l) => /error/i.test(l)) || lastLine(nd.out)).slice(0, 300)}`;
+    return { result: disagree ? 'error' : result, reason, tools, print, log };
+  } finally { rmSync(d, { recursive: true, force: true }); }
+}
+// the most telling line of a failed build's log
+const buildReason = (log) => `build: ${(log.split('\n').find((l) => /^(sandbox: |export: larger)/.test(l)) ||
+  log.split('\n').find((l) => /^error: /.test(l)) || lastLine(log) || 'failed').replace(/^error: /, '').slice(0, 300)}`;
+const lastLine = (s) => (s.trim().split('\n').filter((l) => l.trim()).pop() || '').slice(0, 300);
+
+// ---- the chain (S1): the bounty account and the Submit of an index; RPC, or a fixture for tests ----
+const MAGIC_BOUNTY = Buffer.from('LPMBNTY1');
+export function parseBounty(data) {
+  if (data.length !== 448 || !data.subarray(0, 8).equals(MAGIC_BOUNTY)) C.fail('not a bounty account');
+  const k = (o) => C.b58enc(data.subarray(o, o + 32)), h = (o) => C.hex(data.subarray(o, o + 32)), u = (o) => Number(data.readBigUInt64LE(o));
+  return { state: data[8], kind: data[9], submissions: data.readUInt32LE(12), config: k(16), sponsor: k(48), expiry: u(184), grace: u(192),
+    program_id: h(208), build_hash: h(240), statement_hash: h(272), env_hash: h(304) };
+}
+async function chain(bounty, index) {
+  if (E.LPM_CHAIN_FIXTURE) {
+    const f = JSON.parse(readFileSync(E.LPM_CHAIN_FIXTURE, 'utf8'));
+    const a = f.accounts[bounty] ?? C.fail('bounty account not found');
+    return { now: f.now, owner: a.owner, data: Buffer.from(a.data, 'base64'), submit: f.submits[`${bounty}:${index}`] ?? null };
+  }
+  if (!cfg.rpc) C.fail('LPM_RPC is not set');
+  const r = (m, p) => C.rpc(cfg.rpc, m, p), fin = { commitment: 'finalized' };
+  const t = await r('getBlockTime', [await r('getSlot', [fin])]);
+  const acc = await r('getAccountInfo', [bounty, { encoding: 'base64', ...fin }]);
+  if (!acc?.value) C.fail('bounty account not found');
+  let before, submit = null;
+  for (let page = 0; page < 50 && !submit; page++) {
+    const sigs = await r('getSignaturesForAddress', [bounty, { limit: 1000, before, ...fin }]);
+    for (const s of sigs) {
+      if (s.err) continue;
+      const tx = await r('getTransaction', [s.signature, { encoding: 'json', maxSupportedTransactionVersion: 1, ...fin }]);
+      if ((submit = tx && findSubmit(tx, bounty, index))) break;
+    }
+    if (sigs.length < 1000) break;
+    before = sigs.at(-1).signature;
+  }
+  return { now: t, owner: acc.value.owner, data: Buffer.from(acc.value.data[0], 'base64'), submit };
+}
+// The market's top-level Submit instructions for this bounty, matched in order with the index logs the market
+// itself wrote (sol_log_64(0x4c504d53, index, 0, 0, 0)).
+export function findSubmit(tx, bounty, index) {
+  const m = tx.transaction.message, keys = [...m.accountKeys, ...(tx.meta?.loadedAddresses?.writable ?? []), ...(tx.meta?.loadedAddresses?.readonly ?? [])];
+  if (tx.meta?.err) return null;
+  const subs = [];
+  for (const ix of m.instructions) {
+    const d = C.b58dec(ix.data, 0);
+    if (keys[ix.programIdIndex] === cfg.market && d.length === 33 && d[0] === 3 && keys[ix.accounts[1]] === bounty)
+      subs.push({ commitment: C.hex(d.subarray(1)), payee: keys[ix.accounts[2]], blockTime: tx.blockTime });
+  }
+  const logs = [], stack = [];
+  for (const l of tx.meta?.logMessages ?? []) {
+    let x;
+    if ((x = /^Program (\w+) invoke \[\d+\]$/.exec(l))) stack.push(x[1]);
+    else if (/^Program \w+ (success|failed)/.test(l)) stack.pop();
+    else if (stack.length === 1 && stack[0] === cfg.market && (x = /^Program log: 0x4c504d53, 0x([0-9a-f]+), 0x0, 0x0, 0x0$/.exec(l))) logs.push(parseInt(x[1], 16));
+  }
+  if (logs.length !== subs.length) return null;
+  const i = logs.indexOf(index);
+  return i < 0 ? null : subs[i];
+}
+
+// ---- records: the log, its chain, signatures ----
+const logFile = () => join(cfg.state, 'records.jsonl');
+const records = () => existsSync(logFile()) ? readFileSync(logFile(), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+const prevHash = () => records().at(-1)?.verdict_hash ?? ZERO;
+function publish(rec) {
+  const key = C.loadKey(E.LPM_KEY ?? C.fail('LPM_KEY is not set'));
+  const s = C.signRecord(rec, key);
+  appendFileSync(logFile(), JSON.stringify(s) + '\n');
+  return { signed: s, key };
+}
+
+// ---- preflight (§3.4) ----
+export async function preflight(pkgPath) {
+  const started = now(), flags = [];
+  const base = { v: 1, kind: 'preflight', cluster: cfg.cluster, statement_hash: '', env_hash: envHash, build_hash: '', program: '', x_s_sha256: '',
+    kernel_print: '', flags, sanity: { satisfiable: false, discriminates: false }, tools: {}, chain_match: 'none', result: 'refused', reason: '' };
+  const done = (o) => publish({ ...base, ...o, started, finished: now(), checker_commit: commit(), prev: prevHash() }).signed;
+  let files, bj;
+  try { files = C.readPackage(pkgPath); bj = C.bountyJson(files); } catch (e) { return done({ reason: `package: ${e.message}` }); }
+  base.statement_hash = C.manifestHash(files);
+  base.program = bj.program ?? '';
+  if (bj.env !== cfg.env) return done({ reason: `bounty.json env ${bj.env} is not ${cfg.env}` });
+  if (bj.cluster !== cfg.cluster) return done({ reason: `bounty.json cluster ${bj.cluster} is not ${cfg.cluster}` });
+  const so = files.find((f) => f.path === 'program.so');
+  const errs = C.lintFiles(files.filter((f) => !(so && f.path === 'Bounty/Built.lean')));
+  base.tools.lint = errs.length ? 'reject' : 'accept';
+  if (errs.length) return done({ reason: `lint: ${errs.slice(0, 20).join('; ')}` });
+  if (so) {
+    base.build_hash = C.hex(C.sha256(so.data));
+    try { const s = C.sbpfScan(so.data); if (s.version !== 3) flags.push(`NOT_SBPF_V3:${s.version}`); if (s.unmodelled.length) flags.push(`UNMODELLED_SYSCALL:${s.unmodelled.join(',')}`); }
+    catch { flags.push('BAD_ELF'); }
+    base.chain_match = await chainMatch(bj.program, so.data);
+    if (base.chain_match === 'differs') flags.push('CHAIN_DIFFERS');
+    if (base.chain_match === 'not_checked') flags.push('CHAIN_NOT_CHECKED');
+  } else flags.push('MODEL_LEVEL');
+  if (!files.some((f) => f.path === 'Bounty/Sanity.lean')) flags.push('NO_SANITY');
+  // build Bounty and export X_S in the sandbox
+  const out = mkdtempSync(join(tmpdir(), 'lpm-p-'));
+  try {
+    const b = spawnSync('bash', [join(C.HERE, 'build.sh'), 'statement', pkgPath, out], { encoding: 'utf8' });
+    const blog = readFileSync(join(out, 'build.log'), 'utf8');
+    base.tools.build = b.status === 0 ? 'ok' : 'failed';
+    if (b.status !== 0 || !existsSync(join(out, 'xs.ndjson'))) return done({ reason: buildReason(blog) });
+    for (const [p, f] of [['trivial', 'TRIVIAL'], ['refuted', 'REFUTED']]) if (blog.includes(`probe ${p}: proved`)) flags.push(f);
+    const xs = join(out, 'xs.ndjson'), k = kernels(null, xs);
+    Object.assign(base.tools, { leanchecker: k.tools.leanchecker, nanoda: k.tools.nanoda, compare: k.tools.compare, con_ron: k.tools.con_ron });
+    base.kernel_print = k.print;
+    if (k.result !== 'accept') return done({ reason: k.reason || 'kernels' });
+    for (const t of ['satisfiable', 'discriminates']) {
+      const f = join(out, `sanity-${t}.ndjson`);
+      if (!existsSync(f)) continue;
+      const s = kernels(null, f, false); // both kernels, nanoda with the axiom whitelist (Compare's statement mode does not apply)
+      base.sanity[t] = s.tools.leanchecker === 'accept' && s.tools.nanoda === 'accept';
+    }
+    if (flags.includes('NO_SANITY') === false && !base.sanity.satisfiable) flags.push('NO_SATISFIABLE');
+    const xsBytes = readFileSync(xs);
+    base.x_s_sha256 = C.hex(C.sha256(xsBytes));
+    writeFileSync(join(cfg.state, 'xs', `${base.statement_hash}.ndjson`), xsBytes);
+    return done({ result: 'ok' });
+  } finally { rmSync(out, { recursive: true, force: true }); }
+}
+// Program data on chain = program.so followed by zeros?
+async function chainMatch(program, so) {
+  if (!program || !cfg.rpc || E.LPM_CHAIN_FIXTURE) return 'not_checked';
+  try {
+    const a = await C.rpc(cfg.rpc, 'getAccountInfo', [program, { encoding: 'jsonParsed' }]);
+    const pd = a?.value?.data?.parsed?.info?.programData;
+    if (!pd) return 'differs';
+    const d = Buffer.from((await C.rpc(cfg.rpc, 'getAccountInfo', [pd, { encoding: 'base64' }])).value.data[0], 'base64').subarray(45);
+    return d.length >= so.length && d.subarray(0, so.length).equals(so) && d.subarray(so.length).every((x) => x === 0) ? 'match' : 'differs';
+  } catch { return 'not_checked'; }
+}
+
+// ---- the check (§3.5 S1-S5) ----
+export async function check(job, dir) {
+  const started = now();
+  const f = (n) => join(dir, n), has = (n) => existsSync(f(n));
+  const rec = { v: 1, kind: 'check', cluster: cfg.cluster, market: cfg.market, config: cfg.config, bounty: job.bounty, index: job.index,
+    commitment: '', payee: '', archive_sha256: job.archive_sha256 ?? '', statement_hash: job.statement_hash, env_hash: job.env_hash,
+    build_hash: '', result: 'error', reason: '', tools: { leanchecker: '', nanoda: '', compare: '', con_ron: '' },
+    export_sha256: '', log_sha256: '', started, finished: 0, checker_commit: commit(), prev: '' };
+  const done = async (result, reason) => {
+    Object.assign(rec, { result, reason: String(reason).slice(0, 500), finished: now(), prev: prevHash() });
+    if (result === 'error') return { record: rec, signed: null }; // infrastructure fault: retried, not published
+    const { signed } = publish(rec);
+    return { record: rec, signed, award: await awardIfDue(rec.bounty) };
+  };
+  // S1: the chain, read by the signer itself
+  let ch;
+  try { ch = await chain(job.bounty, job.index); } catch (e) { return done('error', `chain: ${e.message}`); }
+  let b;
+  try { b = parseBounty(ch.data); } catch (e) { return done('rejected', e.message); }
+  rec.build_hash = b.build_hash === ZERO ? '' : b.build_hash;
+  if (ch.owner !== cfg.market) return done('rejected', 'bounty not owned by the market');
+  if (b.config !== cfg.config) return done('rejected', 'bounty of another config');
+  if (b.state !== 1) return done('error', 'bounty not OPEN (awarded: retried, in case of a Veto)');
+  if (!(ch.now < b.expiry + b.grace)) return done('rejected', 'past expiry + grace');
+  if (b.statement_hash !== job.statement_hash || b.env_hash !== job.env_hash) return done('rejected', 'statement or environment differs from the chain');
+  if (b.env_hash !== envHash) return done('error', `environment ${b.env_hash} is not this signer's`);
+  if (job.index >= b.submissions || !ch.submit) return done('error', 'Submit transaction not found');
+  rec.commitment = ch.submit.commitment; rec.payee = ch.submit.payee;
+  if (!has('archive.tar.gz')) {
+    return ch.now > ch.submit.blockTime + cfg.R ? done('lapsed', 'not uploaded within R') : done('error', 'not yet uploaded');
+  }
+  const arc = readFileSync(f('archive.tar.gz'));
+  rec.archive_sha256 = C.hex(C.sha256(arc));
+  const rc = job.upload_receipt;
+  if (!rc || (E.LPM_BACKEND_KEY && !C.verifyReceipt(rc, E.LPM_BACKEND_KEY)) || rc.receipt.bounty !== job.bounty || rc.receipt.index !== job.index ||
+    rc.receipt.archive_sha256 !== rec.archive_sha256) return done('error', 'upload receipt missing or invalid');
+  if (rc.receipt.uploaded > ch.submit.blockTime + cfg.R) return done('lapsed', 'uploaded after R');
+  if (C.commitment(job.bounty, ch.submit.payee, rec.archive_sha256) !== ch.submit.commitment) return done('rejected', 'archive does not match the commitment');
+  try { C.archiveFiles(arc); } catch (e) { return done('rejected', `archive: ${e.message}`); }
+  // S2: X_S, from the preflight cache (built now if missing)
+  const xs = join(cfg.state, 'xs', `${b.statement_hash}.ndjson`);
+  if (!existsSync(xs)) {
+    if (!has('package.tar.gz')) return done('error', 'no X_S and no package');
+    if (C.manifestHash(C.packageFiles(readFileSync(f('package.tar.gz')))) !== b.statement_hash) return done('error', 'package does not match statement_hash');
+    const p = await preflight(f('package.tar.gz'));
+    if (p.record.result !== 'ok') return done('error', `preflight: ${p.record.reason}`);
+  }
+  // the build host's result (untrusted: only the export is used, and re-checked)
+  const log = has('build.log') ? readFileSync(f('build.log')) : Buffer.alloc(0);
+  rec.log_sha256 = C.hex(C.sha256(log));
+  const brc = has('rc') ? readFileSync(f('rc'), 'utf8').trim() : '1';
+  if (brc !== '0' || !has('solution.ndjson')) return done('rejected', buildReason(log.toString('utf8')));
+  rec.export_sha256 = C.hex(C.sha256(readFileSync(f('solution.ndjson'))));
+  // S3
+  const k = kernels(xs, f('solution.ndjson'));
+  rec.tools = k.tools;
+  writeFileSync(join(cfg.state, `${rec.export_sha256}.kernels.log`), k.log);
+  if (k.result === 'error') return done('error', k.reason);
+  if (k.result !== 'accept') return done('rejected', k.reason);
+  return done('accepted', '');
+}
+// S5: Award the lowest accepted index of a bounty once every lower index is resolved (rejected or lapsed by this
+// signer); one Award per bounty (state/awards.jsonl).
+const awardsFile = () => join(cfg.state, 'awards.jsonl');
+async function awardIfDue(bounty) {
+  if (existsSync(awardsFile()) && readFileSync(awardsFile(), 'utf8').split('\n').filter(Boolean).some((l) => JSON.parse(l).bounty === bounty)) return { status: 'awarded before' };
+  const mine = records().filter((x) => x.record.kind === 'check' && x.record.bounty === bounty);
+  const acc = mine.filter((x) => x.record.result === 'accepted').sort((x, y) => x.record.index - y.record.index)[0];
+  if (!acc) return null;
+  for (let j = 0; j < acc.record.index; j++)
+    if (!mine.some((x) => x.record.index === j && ['rejected', 'lapsed'].includes(x.record.result))) return { status: 'waiting', index: acc.record.index, reason: `index ${j} unresolved` };
+  const r = acc.record, key = C.loadKey(E.LPM_KEY);
+  const blockhash = cfg.rpc && !E.LPM_CHAIN_FIXTURE ? (await C.rpc(cfg.rpc, 'getLatestBlockhash', [{ commitment: 'finalized' }])).value.blockhash : '11111111111111111111111111111111';
+  const t = C.awardTx({ key, market: r.market, config: r.config, bounty, payee: r.payee, index: r.index, commitment: r.commitment, verdictHash: acc.verdict_hash, blockhash });
+  const out = { status: 'due', index: r.index, verdict_hash: acc.verdict_hash, signature: t.signature, tx: t.tx.toString('base64') };
+  if (E.LPM_SEND !== '1' || E.LPM_CHAIN_FIXTURE || !cfg.rpc) return out;
+  await C.rpc(cfg.rpc, 'sendTransaction', [out.tx, { encoding: 'base64' }]);
+  appendFileSync(awardsFile(), JSON.stringify({ bounty, index: r.index, verdict_hash: acc.verdict_hash, signature: t.signature }) + '\n');
+  return { ...out, status: 'sent' };
+}
+
+// ---- serve: the signer's side of §5.4 ----
+async function serve() {
+  const A = C.api(E.LPM_API ?? C.fail('LPM_API'), E.LPM_TOKEN ?? C.fail('LPM_TOKEN'));
+  for (;;) {
+    let jobs = [];
+    try { jobs = await A.jobs('sign', 1); } catch (e) { console.error(e.message); }
+    for (const job of jobs) {
+      const dir = mkdtempSync(join(tmpdir(), 'lpm-s-'));
+      try {
+        let out;
+        if (job.type === 'preflight') {
+          writeFileSync(join(dir, 'package.tar.gz'), await A.file(job.statement_file));
+          out = await preflight(join(dir, 'package.tar.gz'));
+          await A.postResult(job.id, { record: out.record, signature: out.signature, verdict_hash: out.verdict_hash, checker: out.checker });
+        } else {
+          if (job.archive_sha256) writeFileSync(join(dir, 'archive.tar.gz'), await A.file(job.archive_sha256));
+          if (job.statement_file) writeFileSync(join(dir, 'package.tar.gz'), await A.file(job.statement_file));
+          for (const [n, h] of [['solution.ndjson', job.export_sha256], ['build.log', job.log_sha256]]) if (h) writeFileSync(join(dir, n), await A.file(h));
+          writeFileSync(join(dir, 'rc'), String(job.exit_code ?? 1));
+          out = await check(job, dir);
+          if (out.signed) await A.postResult(job.id, { ...out.signed, award_signature: out.award?.status === 'sent' ? out.award.signature : null });
+        }
+      } catch (e) { console.error(`job ${job.id}: ${e.message}`); }
+      finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+    if (E.LPM_ONCE && jobs.length) return; // tests: one batch of jobs, then exit
+    await new Promise((r) => setTimeout(r, jobs.length ? 1000 : 10000));
+  }
+}
+
+// ---- CLI ----
+const [cmd, a, b] = process.argv.slice(2);
+try {
+  if (cmd === 'preflight') console.log(JSON.stringify(await preflight(a), null, 1));
+  else if (cmd === 'check') { const r = await check(JSON.parse(readFileSync(a, 'utf8')), b); console.log(JSON.stringify({ record: r.record, signed: r.signed, award: r.award }, null, 1)); process.exit(r.record.result === 'accepted' ? 0 : 1); }
+  else if (cmd === 'kernels') { const k = kernels(a, b); console.log(k.log); console.log(JSON.stringify({ result: k.result, reason: k.reason, tools: k.tools })); process.exit(k.result === 'accept' ? 0 : 1); }
+  else if (cmd === 'verify') {
+    const s = JSON.parse(readFileSync(a, 'utf8'));
+    const ok = s.receipt ? C.verifyReceipt(s, s.signer) : C.verifySigned(s);
+    console.log(ok ? 'valid' : 'INVALID'); process.exit(ok ? 0 : 1);
+  } else if (cmd === 'serve') await serve();
+  else { console.error('usage: node sign.mjs preflight PACKAGE | check JOB.json DIR | kernels XS SOLUTION | verify SIGNED.json | serve'); process.exit(2); }
+} catch (e) { console.error(`error: ${e.message}`); process.exit(1); }

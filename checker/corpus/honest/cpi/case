@@ -1,0 +1,3 @@
+statement=cpi
+expect=accepted
+why=the refine_auto proof lsk prove writes for the kit's cpi template, its build named prog (proof.lean.generated, from corpus/gen-programs.sh)
