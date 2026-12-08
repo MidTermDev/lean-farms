@@ -3,7 +3,8 @@
 // reads the Submit of that index from the chain and checks the commitment and payee, fetches the verdict record by
 // its hash from the backend and checks the hash, the checker's signature, the fields and the record chain. It
 // alerts on any mismatch and, while the veto window is open, prints the Veto instruction for the admin to sign.
-// It also reports every SetConfig (admin or checker changes). It trusts the backend for nothing it can check.
+// It also reports every SetConfig (admin or checker changes; a new checker is in force only from the config's
+// next_from, after the veto window). It trusts the backend for nothing it can check.
 //
 //   node scripts/watch.mjs --rpc URL --api URL --market PROGRAM --config CONFIG [--once] [--interval 60] [--webhook URL]
 //   (or RPC_URL, API_URL, MARKET_PROGRAM, MARKET_CONFIG, WEBHOOK_URL in the environment)
@@ -21,7 +22,7 @@ const rpc = rpcClient(RPC_URL);
 const getJson = async (p) => { const r = await fetch(API + p, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw Object.assign(new Error(`${p}: ${r.status}`), { status: r.status }); return r.json(); };
 
 // what has been read from the chain so far (the program's transactions, oldest first)
-const seen = { cursor: null, submits: new Map(), awards: [], vetoes: [], setConfigs: [] };
+const seen = { cursor: null, submits: new Map(), awards: [], vetoes: [], setConfigs: [], checkers: new Set() };
 
 async function readChain() {
   const sigs = [];
@@ -40,26 +41,28 @@ async function readChain() {
         if (e.name === "Award" && e.accounts.config === CONFIG) seen.awards.push(e);
         if (e.name === "Veto" && e.accounts.config === CONFIG) seen.vetoes.push(e);
         if (e.name === "SetConfig" && e.accounts.config === CONFIG) seen.setConfigs.push(e);
+        if ((e.name === "SetConfig" || e.name === "InitConfig") && e.accounts.config === CONFIG) seen.checkers.add(e.accounts.checker);
       }
     }
     seen.cursor = s.signature;
   }
 }
 
-/** The whole record chain from the backend, checked: every hash, every signature by `checker`, every prev. */
-async function readRecords(checker) {
+/** The whole record chain from the backend, checked: every hash, every signature by one of `checkers` (the keys the
+ * config has named), every prev. */
+async function readRecords(checkers) {
   const out = [], problems = [];
   let after = "0".repeat(64);
   for (;;) {
     const page = (await getJson(`/api/verdicts?after=${after}&limit=500`)).records;
     for (const r of page) {
-      const c = checkRecord(r.record, r.signature, checker);
-      if (c.hash !== r.hash) problems.push(`record ${r.hash}: its text hashes to ${c.hash}`);
-      if (!c.signed) problems.push(`record ${r.hash}: not signed by the checker key ${checker}`);
+      const c = checkers.map((k) => checkRecord(r.record, r.signature, k)), signer = checkers.find((_, i) => c[i].signed);
+      if (c[0].hash !== r.hash) problems.push(`record ${r.hash}: its text hashes to ${c[0].hash}`);
+      if (!signer) problems.push(`record ${r.hash}: not signed by a checker key of the config (${checkers.join(", ")})`);
       const prev = out.at(-1)?.hash;
       let parsed = null; try { parsed = JSON.parse(r.record); } catch { problems.push(`record ${r.hash}: not JSON`); }
       if (prev && parsed && parsed.prev !== prev) problems.push(`record ${r.hash}: prev ${parsed.prev} is not the previous record ${prev} (a record was removed or reordered)`);
-      out.push({ ...r, parsed });
+      out.push({ ...r, parsed, signer });
     }
     if (page.length < 500) break;
     after = page.at(-1).hash;
@@ -76,10 +79,10 @@ async function checkOnce() {
   const config = c?.value?.owner === MARKET ? M.decodeConfig(Buffer.from(c.value.data[0], "base64")) : null;
   if (!config) throw new Error("the market config is not on chain (wrong --config or --market?)");
   await readChain();
-  const { records, problems } = await readRecords(config.checker);
+  const { records, problems } = await readRecords([...new Set([config.checker, config.nextChecker, ...seen.checkers].filter(Boolean))]);
   const byHash = new Map(records.map((r) => [r.hash, r]));
   const alerts = [...problems.map((p) => ({ what: p }))];
-  for (const e of seen.setConfigs) alerts.push({ what: `SetConfig at ${e.sig}: admin ${e.accounts.newAdmin}, checker ${e.accounts.checker}, fee vault ${e.accounts.feeVault}, delay ${e.delay}, grace ${e.grace}`, notice: true });
+  for (const e of seen.setConfigs) alerts.push({ what: `SetConfig at ${e.sig}: admin ${e.accounts.newAdmin}, checker ${e.accounts.checker} (a new one is in force after the veto window), fee vault ${e.accounts.feeVault}, delay ${e.delay}, grace ${e.grace}`, notice: true });
   seen.setConfigs = [];
   const now = Math.floor(Date.now() / 1000);
   for (const a of seen.awards) {
@@ -91,17 +94,23 @@ async function checkOnce() {
       if (s.commitment !== a.commitment) wrong.push(`commitment ${a.commitment} is not the Submit's ${s.commitment}`);
       if (s.accounts.payee !== a.accounts.payee) wrong.push(`payee ${a.accounts.payee} is not the Submit's ${s.accounts.payee}`);
     }
+    // the record must be signed by the key that signed the Award (the program let only the checker in force do that)
     let v = byHash.get(a.verdictHash);
+    if (v && v.signer !== a.accounts.checker) v = null;
     if (!v) {
-      try { const r = await getJson(`/api/verdicts/${a.verdictHash}`); const ch = checkRecord(r.record, r.signature, config.checker); v = ch.hash === a.verdictHash && ch.signed ? { ...r, parsed: JSON.parse(r.record) } : null; if (v) wrong.push("its verdict record is not in the published chain"); } catch {}
+      try { const r = await getJson(`/api/verdicts/${a.verdictHash}`); const ch = checkRecord(r.record, r.signature, a.accounts.checker); v = ch.hash === a.verdictHash && ch.signed ? { ...r, parsed: JSON.parse(r.record) } : null; if (v) wrong.push("its verdict record is not in the published chain"); } catch {}
     }
-    if (!v) wrong.push(`no published verdict record ${a.verdictHash} signed by the checker`);
+    if (!v) wrong.push(`no published verdict record ${a.verdictHash} signed by the Award's checker ${a.accounts.checker}`);
     else {
       const r = v.parsed || {};
       const want = { kind: "check", result: "accepted", market: MARKET, config: CONFIG, bounty: a.accounts.bounty, index: a.index, commitment: a.commitment, payee: a.accounts.payee };
       for (const [k, x] of Object.entries(want)) if (r[k] !== x) wrong.push(`verdict ${k} is ${JSON.stringify(r[k])}, not ${JSON.stringify(x)}`);
-      // the lowest accepted index wins: every lower index must be resolved (rejected or lapsed) by a published record
+      // the lowest accepted index wins: every lower index must be resolved (rejected or lapsed) by a published record,
+      // or have been awarded before and vetoed (the checker never awards it again)
+      const vetoedIdx = (i) => seen.awards.some((x) => x !== a && x.accounts.bounty === a.accounts.bounty && x.index === i && x.slot < a.slot)
+        && seen.vetoes.some((x) => x.accounts.bounty === a.accounts.bounty && x.slot < a.slot);
       for (let i = 0; i < a.index; i++) {
+        if (vetoedIdx(i)) continue;
         const last = records.filter((x) => x.parsed?.kind === "check" && x.parsed.bounty === a.accounts.bounty && x.parsed.index === i).at(-1)?.parsed;
         if (!last || !["rejected", "lapsed"].includes(last.result)) wrong.push(`lower index ${i} is ${last ? last.result : "unresolved"}`);
       }
@@ -113,7 +122,7 @@ async function checkOnce() {
     const open = d && d.state === M.AWARDED && d.awardIndex === a.index && now < d.awardTime + d.delay;
     alerts.push({ what: `${where}: ${wrong.join("; ")}`, veto: open ? { until: d.awardTime + d.delay, instruction: await vetoIx(a.accounts.bounty, config) } : null });
   }
-  return { alerts, awards: seen.awards.length, records: records.length, checker: config.checker };
+  return { alerts, awards: seen.awards.length, records: records.length, checker: M.checkerAt(config, now) + (config.nextChecker && now < config.nextFrom ? ` (pending: ${config.nextChecker} from ${new Date(config.nextFrom * 1000).toISOString()})` : "") };
 }
 
 async function report(r) {

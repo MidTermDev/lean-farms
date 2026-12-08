@@ -21,7 +21,7 @@ standard axioms only (`make proofs`).
 * `set_ok`: only the recorded admin changes the admin, the buyback authority and the limits; nothing else written.
 * `init_pda`: under Agave's signer rule, the authority Init records is the address of `["trs1", tconfig, bump]`.
 
-The compiled program is tested, not proven to match this source: `make prove` did NOT prove it (DEVIATIONS.md).
+The compiled program is tested, not proven to match this source: `make prove` did NOT prove it (DESIGN.md §2.8).
 -/
 
 open LeanSVM Kit LeanSVM.CPI Treasury Market.Proofs

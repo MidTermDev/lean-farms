@@ -1,6 +1,7 @@
 // The backend's two cranks, each on only when its key is given (a keypair file; never logged):
-//   CRANK_KEY    pays for Release once a bounty's veto window has passed (anyone may; payouts go to recorded keys)
-//   BUYBACK_KEY  the treasury's buyback authority: hourly, swaps fee SOL for $LEAN with a min_out taken from the pool
+//   CRANK_KEY    pays for Release once a bounty's veto window has passed (anyone may; payouts go to recorded keys);
+//                looks every RELEASE_EVERY seconds (60)
+//   BUYBACK_KEY  the treasury's buyback authority: every BUYBACK_EVERY seconds (3600), swaps fee SOL for $LEAN with a min_out taken from the pool
 //                read just before and (on mainnet) Jupiter's price, the lower of the two less 1% (DESIGN.md §4.3)
 
 import { signer, buildTransaction } from "./chain.mjs";
@@ -21,8 +22,7 @@ export async function dueReleases({ S, M, MARKET }, tried = new Map()) {
     if (!b.live || !a || a.state !== M.AWARDED || now() < a.awardTime + a.delay || Date.now() - (tried.get(b.address) || 0) < 120000) continue;
     const lean = a.kind === M.LEAN;
     if (lean && !S.config) continue;
-    out.push({ address: b.address, ix: M.ix.release({ program: MARKET, b: { ...a, address: b.address }, mint: S.config?.leanMint,
-      vaultAuth: lean ? await M.vaultAuthOf(b.address, a.vaultBump, MARKET) : null }) });
+    out.push({ address: b.address, ix: M.release(MARKET, b.address, a, S.config?.leanMint) });
   }
   return out;
 }
@@ -36,7 +36,7 @@ export async function buybackPlan({ S, RPC, M, TREASURY, TCONFIG, CLUSTER }, pri
   const amount = fees < BigInt(t.maxIn) ? fees : BigInt(t.maxIn);
   const r = await RPC.call("getAccountInfo", [t.pool, { encoding: "base64", commitment: "confirmed" }]);
   const p = Buffer.from(r.value.data[0], "base64");
-  if (p.length !== 256 || p.subarray(0, 8).toString() !== "LEANAMM1" || M.encode58(p.subarray(16, 48)) !== M.NATIVE_MINT || M.encode58(p.subarray(48, 80)) !== t.leanMint) throw new Error("the treasury's pool is not SOL/$LEAN");
+  if (p.length !== 256 || p.subarray(0, 8).toString() !== "LEANAMM1" || M.b58encode(p.subarray(16, 48)) !== M.NATIVE_MINT || M.b58encode(p.subarray(48, 80)) !== t.leanMint) throw new Error("the treasury's pool is not SOL/$LEAN");
   const fee = BigInt(p.readUInt16LE(12)), resA = p.readBigUInt64LE(208), resB = p.readBigUInt64LE(216);
   const net = amount * (10000n - fee);
   const fromPool = (net * resB) / (resA * 10000n + net);
@@ -44,8 +44,8 @@ export async function buybackPlan({ S, RPC, M, TREASURY, TCONFIG, CLUSTER }, pri
   const fromOutside = rate ? BigInt(Math.floor((Number(amount) / 1e9) * rate * 10 ** t.leanDecimals)) : fromPool;
   const minOut = ((fromPool < fromOutside ? fromPool : fromOutside) * 99n) / 100n;
   if (minOut <= 0n) return null;
-  return { amount, minOut, ix: M.treasuryIx.buyback({ program: TREASURY, tconfig: TCONFIG, t, auth: await M.treasuryAuthOf(TCONFIG, t.authBump, TREASURY),
-    ammAuth: M.encode58(p.subarray(176, 208)), vaultIn: M.encode58(p.subarray(80, 112)), vaultOut: M.encode58(p.subarray(112, 144)), amount, minOut }) };
+  return { amount, minOut, ix: M.buyback({ treasury: TREASURY, tconfig: TCONFIG, ...t, auth: M.treasuryAuth(TCONFIG, TREASURY)[0],
+    ammAuth: M.b58encode(p.subarray(176, 208)), vaultIn: M.b58encode(p.subarray(80, 112)), vaultOut: M.b58encode(p.subarray(112, 144)), amount, minOut }) };
 }
 
 async function jupiterRate(leanMint) {
@@ -68,7 +68,7 @@ export function startCranks(ctx) {
           try { console.log(`release ${r.address}: ${await sendIx(ctx.RPC, r.ix, key)}`); } catch (e) { console.log(`release ${r.address}:`, e.message); }
         }
       } catch (e) { console.log("release crank:", e.message); }
-    }, 60000);
+    }, 1000 * Number(env.RELEASE_EVERY || 60));
   }
   if (env.BUYBACK_KEY && ctx.TREASURY && ctx.TCONFIG) {
     const key = signer(env.BUYBACK_KEY);
@@ -79,6 +79,6 @@ export function startCranks(ctx) {
         const plan = await buybackPlan(ctx);
         if (plan) console.log(`buyback ${plan.amount} lamports, min_out ${plan.minOut}: ${await sendIx(ctx.RPC, plan.ix, key)}`);
       } catch (e) { console.log("buyback:", e.message); }
-    }, 3600000);
+    }, 1000 * Number(env.BUYBACK_EVERY || 3600));
   }
 }

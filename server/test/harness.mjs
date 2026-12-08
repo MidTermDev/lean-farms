@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildWorld, ENV_HASH } from "./world.mjs";
 import { startFakeRpc } from "./fake-rpc.mjs";
+import { api as checkerApi } from "../../checker/common.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -55,22 +56,21 @@ export async function seed(h, { archives = ["counter:1", "deposit:0", "amm:0", "
   await runChecker(h);
 }
 
+/** The checker's side, through the checker's own API client (checker/common.mjs api()): the one format both use. */
 export async function runChecker(h, records = h.records) {
-  const pending = [...records], held = new Map();
+  const pending = [...records], held = new Map(), A = checkerApi(h.base, TOKEN);
   const keyOf = (x) => (x.kind === "preflight" ? `p:${x.statementHash ?? x.statement_hash}` : `c:${x.bounty}:${x.index}`);
   for (let tries = 0; pending.length && tries < 100; tries++) {
-    for (const j of (await api(h, "/internal/jobs?role=build&limit=20", { headers: auth })).json.jobs) {
+    for (const j of await A.jobs("build", 20)) {
       const r = records.find((x) => x.kind === "check" && x.bounty === j.bounty && x.index === j.index);
-      await api(h, `/internal/jobs/${j.id}/export`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" },
-        body: JSON.stringify({ exit_code: r?.rec.text.includes('"accepted"') ? 0 : 1, log: r?.log ?? "", export: r?.exportText ?? "" }) });
+      await A.postExport(j.id, { exitCode: r?.rec.text.includes('"accepted"') ? 0 : 1, log: Buffer.from(r?.log ?? ""), exp: Buffer.from(r?.exportText ?? "") });
     }
-    for (const j of (await api(h, "/internal/jobs?role=sign&limit=20", { headers: auth })).json.jobs) held.set(keyOf({ ...j, kind: j.type }), j);
+    for (const j of await A.jobs("sign", 20)) held.set(keyOf({ ...j, kind: j.type }), j);
     while (pending.length) {
       const j = held.get(keyOf(pending[0]));
       if (!j) break;
-      const r = await api(h, `/internal/jobs/${j.id}/result`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" },
-        body: JSON.stringify({ record: JSON.parse(pending[0].rec.text), signature: pending[0].rec.signature, verdict_hash: pending[0].rec.hash }) });
-      if (r.status !== 200) throw new Error(`result: ${r.text}`);
+      const { rec } = pending[0];
+      await A.postResult(j.id, { record: JSON.parse(rec.text), verdict_hash: rec.hash, signature: rec.signature, checker: h.ck.key.publicKey });
       pending.shift();
     }
     if (pending.length) await sleep(300);

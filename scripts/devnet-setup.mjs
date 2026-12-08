@@ -2,8 +2,11 @@
 // node scripts/devnet-setup.mjs <step>     runs one of the steps that have no CLI (pool, market, treasury) or `show`:
 //                                          sends its transactions to devnet, signed with the key files the printed
 //                                          commands made. It makes no key and deploys nothing.
-// Keys live in keys/devnet/ (gitignored). The payer of every step is DEPLOYER (default the owner's funded devnet
-// wallet, ~/.config/lean-proof-market/devnet-deployer.json). RPC: RPC (default https://api.devnet.solana.com).
+// Keys live in KEYS (default ~/.config/lean-proof-market/devnet, outside the repository). The payer of every step is
+// DEPLOYER (default the owner's funded devnet wallet, ~/.config/lean-proof-market/devnet-deployer.json). RPC: RPC
+// (default https://api.devnet.solana.com). The same steps set up a local validator (scripts/e2e.sh local).
+// Terms (environment): DELAY (60 s), GRACE (900 s), MAX_IN (lamports, 10,000,000), INTERVAL (60 s), POOL_SOL
+// (lamports, 500,000,000), POOL_LEAN (base units, 57,500,000,000: the mainnet pool's price).
 // No dependencies: web/src/market.js builds the instructions; transactions are serialized here (legacy format).
 import { readFileSync, existsSync } from 'fs';
 import { createPrivateKey, sign } from 'crypto';
@@ -13,12 +16,13 @@ import * as M from '../web/src/market.js';
 
 const RPC = process.env.RPC ?? 'https://api.devnet.solana.com';
 const DEPLOYER = process.env.DEPLOYER ?? `${homedir()}/.config/lean-proof-market/devnet-deployer.json`;
-const K = (n) => `keys/devnet/${n}.json`;
+const KEYS = process.env.KEYS ?? `${homedir()}/.config/lean-proof-market/devnet`;
+const K = (n) => `${KEYS}/${n}.json`;
 const ROLES = ['market', 'treasury', 'amm', 'mint', 'admin', 'checker', 'treasury-admin', 'buyback', 'market-config',
   'treasury-config', 'pool', 'lp-mint'];
-// devnet terms: veto window 60 s, grace 1 h; buyback at most 0.01 SOL a minute; a pool about as deep as mainnet's
-const DELAY = 60, GRACE = 3600, MAX_IN = 10_000_000, INTERVAL = 60;
-const POOL_SOL = 2_000_000_000n, POOL_LEAN = 230_000_000_000n, FEE = 100;
+// devnet terms: veto window 60 s, grace 15 min; buyback at most 0.01 SOL a minute; a pool at mainnet's price
+const E = process.env, DELAY = Number(E.DELAY ?? 60), GRACE = Number(E.GRACE ?? 900), MAX_IN = Number(E.MAX_IN ?? 10_000_000);
+const INTERVAL = Number(E.INTERVAL ?? 60), POOL_SOL = BigInt(E.POOL_SOL ?? 500_000_000), POOL_LEAN = BigInt(E.POOL_LEAN ?? 57_500_000_000), FEE = 100;
 
 // ---------------------------------------------------------------- keys, transactions, RPC
 
@@ -148,30 +152,30 @@ function plan() {
   const u = '-u devnet', d = `--keypair ${DEPLOYER}`;
   console.log(`# Devnet setup of the Lean Proof Market (DESIGN.md §7.6). Run from the repository root, in order.
 # Tools: the Agave 4.x CLI (older ones refuse sBPF v3, which lean-svm emits) and spl-token; node 18+.
-# Payer of every step: ${DEPLOYER} (fund it from the devnet faucet: about 6 SOL for programs, pool and rents).
+# Payer of every step: ${DEPLOYER} (about 1 SOL for programs and rents, plus the pool's SOL).
 # After step 1, run this script again: the commands then show the addresses.
 
 # 1. keys (gitignored), one per role, and program ids
-mkdir -p keys/devnet
-for k in ${ROLES.join(' ')}; do solana-keygen new --no-bip39-passphrase -s -o keys/devnet/$k.json; done
+mkdir -p ${KEYS} && chmod 700 ${KEYS}
+for k in ${ROLES.join(' ')}; do solana-keygen new --no-bip39-passphrase -s -o ${KEYS}/$k.json; chmod 600 ${KEYS}/$k.json; done
 
-# 2. SOL for the keys that sign: the admin deposits the pool's 2 SOL; the others pay nothing
-solana transfer ${p('admin')} 2.1 --allow-unfunded-recipient ${d} ${u}
+# 2. SOL for the keys that sign: the admin deposits the pool's SOL; the others pay nothing
+solana transfer ${p('admin')} ${Number(POOL_SOL) / 1e9 + 0.1} --allow-unfunded-recipient ${d} ${u}
 
 # 3. the three programs (the AMM: mainnet's bytes, sha256 c4f6e7e8…, tests/programs/lean_amm.so)
-make
+# (build/*.so are committed; `make` rebuilds them byte for byte)
 solana program deploy build/market.so --program-id ${K('market')} ${d} --upgrade-authority ${DEPLOYER} ${u}
 solana program deploy build/treasury.so --program-id ${K('treasury')} ${d} --upgrade-authority ${DEPLOYER} ${u}
 solana program deploy tests/programs/lean_amm.so --program-id ${K('amm')} ${d} --upgrade-authority ${DEPLOYER} ${u}
 
 # 4. test $LEAN: Token-2022, 6 decimals, metadata pointer and token metadata, no freeze authority; the admin keeps
-#    the mint authority (the backend's devnet faucet mints with it) and gets 1,000,000 to fill the pool
+#    the mint authority (the backend's devnet faucet mints with it) and gets 10,000,000 to fill the pool
 spl-token create-token ${K('mint')} --program-id ${M.TOKEN_2022} --enable-metadata --decimals 6 --mint-authority ${p('admin')} --fee-payer ${DEPLOYER} ${u}
 spl-token initialize-metadata ${p('mint')} "Lean Client (devnet)" LEAN https://proofs.leanclient.app/lean-devnet.json --mint-authority ${K('admin')} --fee-payer ${DEPLOYER} ${u}
 spl-token create-account ${p('mint')} --owner ${p('admin')} --fee-payer ${DEPLOYER} ${u}
-spl-token mint ${p('mint')} 1000000 ${ready ? M.ataAddress(pub('admin'), pub('mint')) : '<the admin\'s $LEAN account>'} --mint-authority ${K('admin')} --fee-payer ${DEPLOYER} ${u}
+spl-token mint ${p('mint')} 10000000 ${ready ? M.ataAddress(pub('admin'), pub('mint')) : '<the admin\'s $LEAN account>'} --mint-authority ${K('admin')} --fee-payer ${DEPLOYER} ${u}
 
-# 5. the steps with no CLI: the pool (2 SOL / 230,000 test $LEAN, 1% fee), the market config (delay ${DELAY} s,
+# 5. the steps with no CLI: the pool (${Number(POOL_SOL) / 1e9} SOL / ${Number(POOL_LEAN) / 1e6} test $LEAN, 1% fee), the market config (delay ${DELAY} s,
 #    grace ${GRACE} s, fee vault = the treasury config), the treasury config (max_in ${MAX_IN}, interval ${INTERVAL} s)
 node scripts/devnet-setup.mjs pool
 node scripts/devnet-setup.mjs market

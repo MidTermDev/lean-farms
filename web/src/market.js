@@ -3,9 +3,10 @@
 // `new TransactionInstruction({ programId: new PublicKey(i.programId), keys: i.keys.map(k => ({ ...k, pubkey: new
 // PublicKey(k.pubkey) })), data: Buffer.from(i.data) })` for @solana/web3.js), decoders of the three accounts, the
 // commitment, program addresses, and the few System / token instructions a page sends with them.
-// DESIGN.md §2 and DEVIATIONS.md are the reference; tests/market-js.mjs checks this file against the instructions
+// DESIGN.md §2 is the reference; tests/market-js.mjs checks this file against the instructions
 // and accounts of the LiteSVM tests (web/src/market-fixtures.json, `make fixtures`).
-// u64 values are BigInt in what the decoders return; the builders take numbers, BigInts or decimal strings.
+// In what the decoders return, lamport and token amounts are BigInt and times (unix seconds) are numbers; zero keys
+// and hashes are null. The builders take numbers, BigInts or decimal strings.
 
 export const SYSTEM = '11111111111111111111111111111111';
 export const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
@@ -15,6 +16,7 @@ export const NATIVE_MINT = 'So11111111111111111111111111111111111111112';
 export const CONFIG_SIZE = 200, BOUNTY_SIZE = 448, TREASURY_SIZE = 336;
 export const OPEN = 1, AWARDED = 2, SOL = 0, LEAN = 1;
 export const rent = (len) => BigInt((128 + len) * 6960);
+export const BOUNTY_RENT = 4_008_960, TWO_YEARS = 63_158_400;
 
 export const MARKET_ERRORS = { 1: 'NotOpen', 2: 'NotAwarded', 3: 'TooLate', 4: 'TooEarly', 5: 'WrongChecker',
   6: 'WrongAdmin', 7: 'WrongAccount', 8: 'BadVault', 9: 'BadKind', 10: 'BadExpiry', 11: 'BadPayee', 12: 'BadIndex',
@@ -136,7 +138,7 @@ const ix = (programId, keys, ...data) => ({
 export const initConfig = ({ market, admin, config, checker, feeVault, leanMint, delay, grace }) =>
   ix(market, [[admin, true, false], [config, true, true], [checker, false, false], [feeVault, false, false],
     [leanMint, false, false]], u8(0), u64(delay), u64(grace));
-/** `newAdmin` may be `admin`. A new checker takes effect `delay` seconds later (DEVIATIONS.md). */
+/** `newAdmin` may be `admin`. A new checker takes effect `delay` seconds later (DESIGN.md §2.3). */
 export const setConfig = ({ market, admin, config, newAdmin, checker, feeVault, delay, grace }) =>
   ix(market, [[admin, true, false], [config, false, true], [newAdmin, false, false], [checker, false, false],
     [feeVault, false, false]], u8(1), u64(delay), u64(grace));
@@ -222,27 +224,27 @@ export const createAta = ({ payer, owner, mint, tokenProgram = TOKEN_2022 }) =>
 const view = (data) => new DataView(Uint8Array.from(data).buffer);
 const k58 = (d, o) => b58encode(d.slice(o, o + 32));
 const isZero = (d, o) => d.slice(o, o + 32).every((x) => x === 0);
+const t64 = (v, o) => Number(v.getBigUint64(o, true)); // a time or a count of seconds
 
 export function decodeConfig(data) {
   const d = Uint8Array.from(data), v = view(d);
   if (d.length !== CONFIG_SIZE || v.getBigUint64(0, true) !== 0x31464e4f434d504cn) return null;
   return { admin: k58(d, 8), checker: k58(d, 40), feeVault: k58(d, 72), leanMint: k58(d, 104), leanDecimals: d[136],
-    delay: v.getBigUint64(144, true), grace: v.getBigUint64(152, true),
-    nextChecker: isZero(d, 160) ? null : k58(d, 160), nextFrom: v.getBigUint64(192, true) };
+    delay: t64(v, 144), grace: t64(v, 152), nextChecker: isZero(d, 160) ? null : k58(d, 160), nextFrom: t64(v, 192) };
 }
 /** The key Award accepts at unix time `now`: a pending checker counts from `nextFrom`. */
-export const checkerAt = (c, now) => (c.nextFrom !== 0n && BigInt(now) >= c.nextFrom ? c.nextChecker : c.checker);
+export const checkerAt = (c, now) => (c.nextFrom && now >= c.nextFrom ? c.nextChecker : c.checker);
 
-export function decodeBounty(data) {
+/** A bounty's record; `address` (optional) is passed through. */
+export function decodeBounty(data, address = null) {
   const d = Uint8Array.from(data), v = view(d);
   if (d.length !== BOUNTY_SIZE || v.getBigUint64(0, true) !== 0x3159544e424d504cn) return null;
-  const opt = (o) => (isZero(d, o) ? null : k58(d, o));
-  return { state: d[8], kind: d[9], vaultBump: d[10], submissions: v.getUint32(12, true), config: k58(d, 16),
+  const opt = (o) => (isZero(d, o) ? null : k58(d, o)), h = (o) => (isZero(d, o) ? null : hex(d.slice(o, o + 32)));
+  return { address, state: d[8], kind: d[9], vaultBump: d[10], submissions: v.getUint32(12, true), config: k58(d, 16),
     sponsor: k58(d, 48), refundTo: k58(d, 80), vault: opt(112), feeVault: opt(144), base: v.getBigUint64(176, true),
-    expiry: v.getBigUint64(184, true), grace: v.getBigUint64(192, true), delay: v.getBigUint64(200, true),
-    programId: opt(208), buildHash: hex(d.slice(240, 272)), statementHash: hex(d.slice(272, 304)), envHash: hex(d.slice(304, 336)),
-    winner: opt(336), commitment: hex(d.slice(368, 400)), verdictHash: hex(d.slice(400, 432)),
-    awardTime: v.getBigUint64(432, true), awardIndex: v.getUint32(440, true) };
+    expiry: t64(v, 184), grace: t64(v, 192), delay: t64(v, 200),
+    programId: opt(208), buildHash: h(240), statementHash: hex(d.slice(272, 304)), envHash: hex(d.slice(304, 336)),
+    winner: opt(336), commitment: h(368), verdictHash: h(400), awardTime: t64(v, 432), awardIndex: v.getUint32(440, true) };
 }
 /** A SOL bounty's reward and fee split at payout: a = lamports − base, fee ⌊a/20⌋, winner a − fee. */
 export function solPayout(lamports, b) {
@@ -256,7 +258,7 @@ export function decodeTreasury(data) {
   return { admin: k58(d, 8), buybackAuthority: k58(d, 40), marketProgram: k58(d, 72), ammProgram: k58(d, 104),
     pool: k58(d, 136), wsol: k58(d, 168), leanAcct: k58(d, 200), leanMint: k58(d, 232), authBump: d[264],
     leanDecimals: d[265], base: v.getBigUint64(272, true), maxIn: v.getBigUint64(280, true),
-    interval: v.getBigUint64(288, true), lastBuyback: v.getBigUint64(296, true), marketConfig: k58(d, 304) };
+    interval: t64(v, 288), lastBuyback: t64(v, 296), marketConfig: k58(d, 304) };
 }
 
 /** The index a Submit's log line gives ("Program log: 0x4c504d53, 0x<index>, 0x0, 0x0, 0x0"), or null. */
@@ -264,3 +266,44 @@ export function submitIndex(logLine) {
   const m = /^Program log: 0x4c504d53, 0x([0-9a-f]+), 0x0, 0x0, 0x0$/.exec(logLine);
   return m ? parseInt(m[1], 16) : null;
 }
+/** The indices the Submits of a transaction logged, in order. */
+export const submitIndices = (logs) => (logs || []).map(submitIndex).filter((i) => i != null);
+
+// ---------------------------------------------------------------- instructions read back (indexer, watchdog)
+
+export const TAGS = ['InitConfig', 'SetConfig', 'Post', 'Submit', 'Award', 'Veto', 'Release', 'Refund'];
+export const TREASURY_TAGS = ['Init', 'Set', 'Buyback', 'Fund'];
+const names = (keys, ...ns) => Object.fromEntries(ns.map((n, i) => [n, keys[i] ?? null]));
+const LEAN_CLOSE = ['bounty', 'winner', 'sponsor', 'vault', 'vaultAuth', 'mint', 'tokenProgram'];
+
+/** A market instruction's data and account keys (base58, in order) read back: { name, ...fields, accounts }, or null
+ * if the data is not one of the eight. */
+export function decodeIx(data, keys) {
+  const b = Uint8Array.from(data), v = view(b), tag = b[0];
+  if (b.length !== [17, 17, 139, 33, 69, 1, 1, 1][tag]) return null;
+  const name = TAGS[tag], a = (...ns) => names(keys, ...ns), h = (o) => (isZero(b, o) ? null : hex(b.slice(o, o + 32)));
+  switch (tag) {
+    case 0: return { name, delay: t64(v, 1), grace: t64(v, 9), accounts: a('admin', 'config', 'checker', 'feeVault', 'leanMint') };
+    case 1: return { name, delay: t64(v, 1), grace: t64(v, 9), accounts: a('admin', 'config', 'newAdmin', 'checker', 'feeVault') };
+    case 2: return { name, kind: b[1], bump: b[2], expiry: t64(v, 3), programId: isZero(b, 11) ? null : k58(b, 11),
+      buildHash: h(43), statementHash: hex(b.slice(75, 107)), envHash: hex(b.slice(107, 139)),
+      accounts: b[1] === LEAN ? a('sponsor', 'bounty', 'config', 'refundTo', 'vault', 'vaultAuth', 'system') : a('sponsor', 'bounty', 'config') };
+    case 3: return { name, commitment: hex(b.slice(1, 33)), accounts: a('prover', 'bounty', 'payee') };
+    case 4: return { name, index: v.getUint32(1, true), commitment: hex(b.slice(5, 37)), verdictHash: hex(b.slice(37, 69)),
+      accounts: a('checker', 'config', 'bounty', 'payee') };
+    case 5: return { name, accounts: a('admin', 'config', 'bounty') };
+    case 6: return { name, accounts: keys.length >= 7 ? a(...LEAN_CLOSE) : a('bounty', 'winner', 'feeVault', 'sponsor') };
+    case 7: return { name, accounts: keys.length >= 7 ? a('bounty', 'sponsor', 'refundTo', 'vault', 'vaultAuth', 'mint', 'tokenProgram') : a('bounty', 'sponsor') };
+  }
+  return null;
+}
+/** A treasury instruction read back (Buyback and Fund with their fields; Init and Set by name). */
+export function decodeTreasuryIx(data, keys) {
+  const b = Uint8Array.from(data), v = view(b), name = TREASURY_TAGS[b[0]];
+  if (!name) return null;
+  if (b[0] === 2 && b.length === 17) return { name, amount: v.getBigUint64(1, true), minOut: v.getBigUint64(9, true), accounts: names(keys, 'authority', 'tconfig', 'auth', 'wsol', 'leanAcct') };
+  if (b[0] === 3 && b.length === 9) return { name, amount: v.getBigUint64(1, true), accounts: { admin: keys[0], bounty: keys[4], vault: keys[5] } };
+  return { name, accounts: {} };
+}
+/** Is this a base58 32-byte key? */
+export const isKey = (s) => { try { return typeof s === 'string' && b58decode(s).length === 32; } catch { return false; } };

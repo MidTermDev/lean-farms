@@ -267,18 +267,30 @@ export async function rpc(url, method, params) {
 }
 
 // ---- internal API client (§5.4) ----
+// The client of the backend's checker API (§5.4), the one format both sides use:
+//   GET  /internal/jobs?role=build|sign&limit=n   → {jobs: [...]}
+//   GET  /internal/files/:sha256                  → the bytes (re-checked here by hash)
+//   POST /internal/jobs/:id/export   application/octet-stream, headers X-Exit-Code and X-Log-Length; the body is the
+//        build log (≤ 8 MiB) followed by the export (may be empty) → {ok, log_sha256, export_sha256 (null: none)}
+//   POST /internal/jobs/:id/result   JSON: a signed record as signRecord makes it, {record, verdict_hash, signature,
+//        checker}, plus award_signature (the Award transaction's signature, or null) → {ok, hash}
 export function api(base, token) {
-  const call = async (method, path, body) => {
-    const r = await fetch(base + path, { method, headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(120000) });
-    if (!r.ok) fail(`${method} ${path}: HTTP ${r.status}`);
+  const call = async (method, path, body, headers = {}) => {
+    const r = await fetch(base + path, { method, headers: { authorization: `Bearer ${token}`, ...headers }, body, signal: AbortSignal.timeout(600000) });
+    if (!r.ok) fail(`${method} ${path}: HTTP ${r.status} ${(await r.text()).slice(0, 300)}`);
     return r;
   };
   return {
-    jobs: async (role, limit = 1) => (await call('GET', `/internal/jobs?role=${role}&limit=${limit}`)).json(),
-    // a file by its sha256, re-checked here
+    jobs: async (role, limit = 1) => (await (await call('GET', `/internal/jobs?role=${role}&limit=${limit}`)).json()).jobs,
     file: async (h) => { const b = Buffer.from(await (await call('GET', `/internal/files/${h}`)).arrayBuffer()); if (hex(sha256(b)) !== h) fail(`file ${h}: hash mismatch`); return b; },
-    postExport: (id, body) => call('POST', `/internal/jobs/${id}/export`, body),
-    postResult: (id, body) => call('POST', `/internal/jobs/${id}/result`, body),
+    postExport: async (id, { exitCode, log, exp }) => {
+      const r = await (await call('POST', `/internal/jobs/${id}/export`, Buffer.concat([log, exp]),
+        { 'content-type': 'application/octet-stream', 'x-exit-code': String(exitCode), 'x-log-length': String(log.length) })).json();
+      if (r.log_sha256 !== hex(sha256(log)) || r.export_sha256 !== (exp.length ? hex(sha256(exp)) : null)) fail(`export of job ${id}: the backend stored other bytes`);
+      return r;
+    },
+    postResult: async (id, signed, awardSignature = null) =>
+      (await call('POST', `/internal/jobs/${id}/result`, JSON.stringify({ ...signed, award_signature: awardSignature }), { 'content-type': 'application/json' })).json(),
   };
 }
 

@@ -266,23 +266,42 @@ export async function check(job, dir) {
   return done('accepted', '');
 }
 // S5: Award the lowest accepted index of a bounty once every lower index is resolved (rejected or lapsed by this
-// signer); one Award per bounty (state/awards.jsonl).
+// signer). Awards that landed are logged in state/awards.jsonl; this runs only for a bounty the check just read
+// OPEN, so an index awarded before was vetoed: it is never awarded again, and counts as resolved.
 const awardsFile = () => join(cfg.state, 'awards.jsonl');
+// The market config (200 bytes): the checker key in force at time t (a pending checker counts from next_from).
+export function checkerAt(data, t) {
+  if (data.length !== 200 || !data.subarray(0, 8).equals(Buffer.from('LPMCONF1'))) C.fail('not a market config');
+  const from = Number(data.readBigUInt64LE(192));
+  return C.b58enc(data.subarray(...(from && t >= from ? [160, 192] : [40, 72])));
+}
 async function awardIfDue(bounty) {
-  if (existsSync(awardsFile()) && readFileSync(awardsFile(), 'utf8').split('\n').filter(Boolean).some((l) => JSON.parse(l).bounty === bounty)) return { status: 'awarded before' };
+  const before = existsSync(awardsFile()) ? readFileSync(awardsFile(), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((a) => a.bounty === bounty) : [];
+  const vetoed = new Set(before.map((a) => a.index));
   const mine = records().filter((x) => x.record.kind === 'check' && x.record.bounty === bounty);
-  const acc = mine.filter((x) => x.record.result === 'accepted').sort((x, y) => x.record.index - y.record.index)[0];
+  const acc = mine.filter((x) => x.record.result === 'accepted' && !vetoed.has(x.record.index)).sort((x, y) => x.record.index - y.record.index)[0];
   if (!acc) return null;
   for (let j = 0; j < acc.record.index; j++)
-    if (!mine.some((x) => x.record.index === j && ['rejected', 'lapsed'].includes(x.record.result))) return { status: 'waiting', index: acc.record.index, reason: `index ${j} unresolved` };
-  const r = acc.record, key = C.loadKey(E.LPM_KEY);
-  const blockhash = cfg.rpc && !E.LPM_CHAIN_FIXTURE ? (await C.rpc(cfg.rpc, 'getLatestBlockhash', [{ commitment: 'finalized' }])).value.blockhash : '11111111111111111111111111111111';
+    if (!vetoed.has(j) && !mine.some((x) => x.record.index === j && ['rejected', 'lapsed'].includes(x.record.result))) return { status: 'waiting', index: acc.record.index, reason: `index ${j} unresolved` };
+  const r = acc.record, key = C.loadKey(E.LPM_KEY), live = cfg.rpc && !E.LPM_CHAIN_FIXTURE, rpc = (m, p) => C.rpc(cfg.rpc, m, p);
+  const blockhash = live ? (await rpc('getLatestBlockhash', [{ commitment: 'finalized' }])).value.blockhash : '11111111111111111111111111111111';
   const t = C.awardTx({ key, market: r.market, config: r.config, bounty, payee: r.payee, index: r.index, commitment: r.commitment, verdictHash: acc.verdict_hash, blockhash });
   const out = { status: 'due', index: r.index, verdict_hash: acc.verdict_hash, signature: t.signature, tx: t.tx.toString('base64') };
-  if (E.LPM_SEND !== '1' || E.LPM_CHAIN_FIXTURE || !cfg.rpc) return out;
-  await C.rpc(cfg.rpc, 'sendTransaction', [out.tx, { encoding: 'base64' }]);
-  appendFileSync(awardsFile(), JSON.stringify({ bounty, index: r.index, verdict_hash: acc.verdict_hash, signature: t.signature }) + '\n');
-  return { ...out, status: 'sent' };
+  if (E.LPM_SEND !== '1' || !live) return out;
+  const conf = await rpc('getAccountInfo', [cfg.config, { encoding: 'base64', commitment: 'confirmed' }]);
+  const inForce = checkerAt(Buffer.from(conf.value.data[0], 'base64'), await rpc('getBlockTime', [await rpc('getSlot', [{ commitment: 'confirmed' }])]));
+  if (inForce !== C.b58enc(key.pub)) return { ...out, status: 'not sent', reason: `the checker in force is ${inForce}` };
+  await rpc('sendTransaction', [out.tx, { encoding: 'base64', preflightCommitment: 'confirmed' }]);
+  for (let i = 0; i < 60; i++) {
+    const st = (await rpc('getSignatureStatuses', [[t.signature]])).value[0];
+    if (st?.err) return { ...out, status: 'failed', reason: JSON.stringify(st.err) };
+    if (st && ['confirmed', 'finalized'].includes(st.confirmationStatus)) {
+      appendFileSync(awardsFile(), JSON.stringify({ bounty, index: r.index, verdict_hash: acc.verdict_hash, signature: t.signature }) + '\n');
+      return { ...out, status: 'sent' };
+    }
+    await new Promise((res) => setTimeout(res, 1000));
+  }
+  return { ...out, status: 'unconfirmed' };
 }
 
 // ---- serve: the signer's side of §5.4 ----
@@ -298,14 +317,14 @@ async function serve() {
         if (job.type === 'preflight') {
           writeFileSync(join(dir, 'package.tar.gz'), await A.file(job.statement_file));
           out = await preflight(join(dir, 'package.tar.gz'));
-          await A.postResult(job.id, { record: out.record, signature: out.signature, verdict_hash: out.verdict_hash, checker: out.checker });
+          await A.postResult(job.id, out);
         } else {
           if (job.archive_sha256) writeFileSync(join(dir, 'archive.tar.gz'), await A.file(job.archive_sha256));
           if (job.statement_file) writeFileSync(join(dir, 'package.tar.gz'), await A.file(job.statement_file));
           for (const [n, h] of [['solution.ndjson', job.export_sha256], ['build.log', job.log_sha256]]) if (h) writeFileSync(join(dir, n), await A.file(h));
           writeFileSync(join(dir, 'rc'), String(job.exit_code ?? 1));
           out = await check(job, dir);
-          if (out.signed) await A.postResult(job.id, { ...out.signed, award_signature: out.award?.status === 'sent' ? out.award.signature : null });
+          if (out.signed) await A.postResult(job.id, out.signed, out.award?.status === 'sent' ? out.award.signature : null);
         }
       } catch (e) { console.error(`job ${job.id}: ${e.message}`); }
       finally { rmSync(dir, { recursive: true, force: true }); }

@@ -1,7 +1,8 @@
 // node test/api.mjs: the checker's API client side (§5.4) against a mock backend on 127.0.0.1 (this process).
 // One check job of the toy statement goes through buildhost.mjs (role=build: fetch by hash, build in the sandbox,
 // POST the export) and sign.mjs serve (role=sign: fetch, re-check, sign, POST the record); the record must be
-// accepted and its signature valid. A preflight job is then signed the same way.
+// accepted and its signature valid. A preflight job is then signed the same way. The mock reads the bodies as
+// server/index.mjs does (the format of common.mjs api()); server/test/run.mjs drives the real backend with api().
 import { createServer } from 'node:http';
 import { spawnSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
@@ -39,12 +40,14 @@ const server = createServer(async (req, res) => {
   const body = await new Promise((r) => { const c = []; req.on('data', (x) => c.push(x)); req.on('end', () => r(Buffer.concat(c))); });
   if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401).end(); return; }
   const u = new URL(req.url, 'http://x'); let m;
-  if (req.method === 'GET' && u.pathname === '/internal/jobs') { const q = queue[u.searchParams.get('role')]; res.end(JSON.stringify(q.splice(0, q.length))); }
+  if (req.method === 'GET' && u.pathname === '/internal/jobs') { const q = queue[u.searchParams.get('role')]; res.end(JSON.stringify({ jobs: q.splice(0, q.length) })); }
   else if (req.method === 'GET' && (m = /^\/internal\/files\/([0-9a-f]{64})$/.exec(u.pathname)) && files.has(m[1])) res.end(files.get(m[1]));
   else if (req.method === 'POST' && (m = /^\/internal\/jobs\/([\w-]+)\/export$/.exec(u.pathname))) {
-    const e = JSON.parse(body); put(Buffer.from(e.export, 'base64')); put(Buffer.from(e.log, 'base64'));
-    queue.sign.push({ ...job, export_sha256: e.export_sha256, log_sha256: e.log_sha256, exit_code: e.exit_code }); results.export = e; res.end('{}');
-  } else if (req.method === 'POST' && (m = /^\/internal\/jobs\/([\w-]+)\/result$/.exec(u.pathname))) { results[m[1]] = JSON.parse(body); res.end('{}'); }
+    const L = Number(req.headers['x-log-length']), log = body.subarray(0, L), exp = body.subarray(L);
+    const e = { exit_code: Number(req.headers['x-exit-code']), log_sha256: put(log), export_sha256: exp.length ? put(exp) : null };
+    if (req.headers['content-type'] !== 'application/octet-stream') e.exit_code = NaN;
+    queue.sign.push({ ...job, ...e }); results.export = e; res.end(JSON.stringify({ ok: true, ...e }));
+  } else if (req.method === 'POST' && (m = /^\/internal\/jobs\/([\w-]+)\/result$/.exec(u.pathname))) { results[m[1]] = JSON.parse(body); res.end(JSON.stringify({ ok: true, hash: results[m[1]].verdict_hash })); }
   else res.writeHead(404).end();
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -59,6 +62,7 @@ await run('sign.mjs', 'serve');
 const r = results['job-1'];
 expect('signer posted an accepted record', r?.record?.result === 'accepted' && r.record.payee === payee);
 expect('record signature verifies', !!r && C.verifySigned(r));
+expect('result body: {record, verdict_hash, signature, checker, award_signature}', !!r && Object.keys(r).join() === 'record,verdict_hash,signature,checker,award_signature');
 queue.sign.push({ id: 'pf-1', type: 'preflight', statement_file: statementFile });
 await run('sign.mjs', 'serve');
 expect('preflight job signed (result ok)', results['pf-1']?.record?.result === 'ok' && C.verifySigned(results['pf-1']));

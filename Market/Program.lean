@@ -10,7 +10,7 @@ the winner (SOL: 5% to the fee vault). Before any submission the sponsor may can
 unawarded bounty is refunded to the sponsor.
 
 Every account of an instruction is a distinct, full account (a repeat is refused), except where noted:
-SetConfig's `new_admin` and Submit's `payee` may repeat account 0 (DEVIATIONS.md).
+SetConfig's `new_admin` and Submit's `payee` may repeat account 0 (DESIGN.md §2.1).
 
 ## Accounts
 

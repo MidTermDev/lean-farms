@@ -58,14 +58,14 @@ const acc = (n) => Uint8Array.from(get('account', n).data.match(/../g), (h) => p
 const ic = get('ix', 'InitConfig').params;
 const c = M.decodeConfig(acc('config'));
 check('decodeConfig: the config InitConfig made', c && c.admin === ic.admin && c.checker === ic.checker && c.feeVault === ic.feeVault
-  && c.leanMint === ic.leanMint && c.leanDecimals === 6 && c.delay === BigInt(ic.delay) && c.grace === BigInt(ic.grace)
+  && c.leanMint === ic.leanMint && c.leanDecimals === 6 && c.delay === Number(ic.delay) && c.grace === Number(ic.grace)
   && c.nextChecker === null && M.checkerAt(c, 0) === ic.checker);
-check('checkerAt: a pending checker counts from nextFrom', M.checkerAt({ checker: 'a', nextChecker: 'b', nextFrom: 10n }, 9) === 'a'
-  && M.checkerAt({ checker: 'a', nextChecker: 'b', nextFrom: 10n }, 10) === 'b');
+check('checkerAt: a pending checker counts from nextFrom', M.checkerAt({ checker: 'a', nextChecker: 'b', nextFrom: 10 }, 9) === 'a'
+  && M.checkerAt({ checker: 'a', nextChecker: 'b', nextFrom: 10 }, 10) === 'b');
 const ps = get('ix', 'PostSol').params;
 const bs = M.decodeBounty(acc('bountySolOpen'));
 check('decodeBounty: the SOL bounty Post made', bs && bs.state === M.OPEN && bs.kind === M.SOL && bs.sponsor === ps.sponsor
-  && bs.refundTo === ps.sponsor && bs.config === ps.config && bs.expiry === BigInt(ps.expiry) && bs.vault === null
+  && bs.refundTo === ps.sponsor && bs.config === ps.config && bs.expiry === Number(ps.expiry) && bs.vault === null
   && bs.base === M.rent(448) && bs.buildHash === ps.buildHash && bs.statementHash === ps.statementHash && bs.envHash === ps.envHash
   && bs.programId === M.b58encode(M.key(ps.programId)) && bs.submissions === 0 && bs.winner === null);
 const bl = M.decodeBounty(acc('bountyLeanOpen'));
@@ -83,7 +83,11 @@ check('solPayout: 5% rounded down', eq(M.solPayout(M.rent(448) + 21n, { base: M.
 const t = M.decodeTreasury(acc('treasuryConfig'));
 check('decodeTreasury: the config Init made', t && t.admin === ti.admin && t.buybackAuthority === ti.buybackAuthority && t.pool === ti.pool
   && t.wsol === ti.wsol && t.leanAcct === ti.leanAcct && t.authBump === ti.bump && t.maxIn === BigInt(ti.maxIn)
-  && t.interval === BigInt(ti.interval) && t.marketConfig === ti.marketConfig && t.base === M.rent(336));
+  && t.interval === Number(ti.interval) && t.marketConfig === ti.marketConfig && t.base === M.rent(336));
+const sub = get('ix', 'Submit'), dsub = M.decodeIx(Uint8Array.from(sub.data.match(/../g), (x) => parseInt(x, 16)), sub.accounts.map((a) => a[0]));
+check('decodeIx: the Submit read back', dsub?.name === 'Submit' && dsub.commitment === sp.commitment && dsub.accounts.payee === sp.payee);
+const bb = get('ix', 'Buyback'), dbb = M.decodeTreasuryIx(Uint8Array.from(bb.data.match(/../g), (x) => parseInt(x, 16)), bb.accounts.map((a) => a[0]));
+check('decodeTreasuryIx: the Buyback read back (15 accounts)', bb.accounts.length === 15 && dbb?.amount === BigInt(bb.params.amount) && dbb.accounts.leanAcct === bb.params.leanAcct);
 check('submitIndex: the index from a Submit log line', M.submitIndex('Program log: 0x4c504d53, 0x1f, 0x0, 0x0, 0x0') === 31
   && M.submitIndex('Program log: 0x1, 0x2, 0x0, 0x0, 0x0') === null);
 

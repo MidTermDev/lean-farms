@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import * as M from "../../web/src/market.js";
+import { encodeBounty, encodeConfig, encodeTreasury } from "./encode.mjs";
 import { readTar, checkPackage, checkArchive } from "../../web/src/pkg.js";
 import { buildTransaction, checkRecord, signedBytes, verify58, sha256 } from "../chain.mjs";
 import { dueReleases, buybackPlan } from "../crank.mjs";
@@ -30,37 +31,39 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ------------------------------------------------------------------ market.js: the frozen formats (§2.3, §2.4)
 {
   const k = (n) => addr(n), h = H("x");
-  const lens = [M.ix.initConfig({ program: k("p"), admin: k("a"), config: k("c"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 1, grace: 2 }),
-    M.ix.setConfig({ program: k("p"), admin: k("a"), config: k("c"), newAdmin: k("n"), checker: k("k"), feeVault: k("f"), delay: 1, grace: 2 }),
-    M.ix.post({ program: k("p"), kind: 0, sponsor: k("s"), bounty: k("b"), config: k("c"), expiry: 5, programId: null, buildHash: null, statementHash: h, envHash: h }),
-    M.ix.submit({ program: k("p"), prover: k("s"), bounty: k("b"), payee: k("y"), commitment: h }),
-    M.ix.award({ program: k("p"), checker: k("k"), config: k("c"), bounty: k("b"), payee: k("y"), index: 7, commitment: h, verdictHash: h }),
-    M.ix.veto({ program: k("p"), admin: k("a"), config: k("c"), bounty: k("b") }),
-    M.ix.release({ program: k("p"), b: { kind: 0, address: k("b"), winner: k("w"), feeVault: k("f"), sponsor: k("s") } }),
-    M.ix.refund({ program: k("p"), b: { kind: 0, address: k("b"), sponsor: k("s") } })].map((x) => [x.data[0], x.data.length, x.keys.length]);
+  const lens = [M.initConfig({ market: k("p"), admin: k("a"), config: k("c"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 1, grace: 2 }),
+    M.setConfig({ market: k("p"), admin: k("a"), config: k("c"), newAdmin: k("n"), checker: k("k"), feeVault: k("f"), delay: 1, grace: 2 }),
+    M.post({ market: k("p"), kind: 0, sponsor: k("s"), bounty: k("b"), config: k("c"), expiry: 5, programId: null, buildHash: null, statementHash: h, envHash: h }),
+    M.submit({ market: k("p"), prover: k("s"), bounty: k("b"), payee: k("y"), commitment: h }),
+    M.award({ market: k("p"), checker: k("k"), config: k("c"), bounty: k("b"), payee: k("y"), index: 7, commitment: h, verdictHash: h }),
+    M.veto({ market: k("p"), admin: k("a"), config: k("c"), bounty: k("b") }),
+    M.release(k("p"), k("b"), { kind: 0, winner: k("w"), feeVault: k("f"), sponsor: k("s") }),
+    M.refund(k("p"), k("b"), { kind: 0, sponsor: k("s") })].map((x) => [x.data[0], x.data.length, x.keys.length]);
   check("instruction tags, data lengths and account counts (§2.4)", JSON.stringify(lens) === JSON.stringify([[0, 17, 5], [1, 17, 5], [2, 139, 3], [3, 33, 3], [4, 69, 4], [5, 1, 3], [6, 1, 4], [7, 1, 2]]), JSON.stringify(lens));
-  const lp = M.ix.post({ program: k("p"), kind: 1, sponsor: k("s"), bounty: k("b"), config: k("c"), refundTo: k("r"), vault: k("v"), vaultAuth: k("va"), bump: 250, expiry: 99, programId: k("prog"), buildHash: h, statementHash: h, envHash: H("e") });
+  const lp = M.post({ market: k("p"), kind: 1, sponsor: k("s"), bounty: k("b"), config: k("c"), refundTo: k("r"), vault: k("v"), vaultAuth: k("va"), bump: 250, expiry: 99, programId: k("prog"), buildHash: h, statementHash: h, envHash: H("e") });
   const d = M.decodeIx(lp.data, lp.keys.map((x) => x.pubkey));
   check("Post ($LEAN) encodes and decodes: 7 accounts, vault_auth writable, the four hashes", lp.keys.length === 7 && lp.keys[5].isWritable && d.kind === 1 && d.bump === 250 && d.expiry === 99 && d.programId === k("prog") && d.buildHash === h && d.envHash === H("e") && d.accounts.vault === k("v"));
-  const aw = M.decodeIx(M.ix.award({ program: k("p"), checker: k("k"), config: k("c"), bounty: k("b"), payee: k("y"), index: 7, commitment: h, verdictHash: H("v") }).data, [k("k"), k("c"), k("b"), k("y")]);
+  const aw = M.decodeIx(M.award({ market: k("p"), checker: k("k"), config: k("c"), bounty: k("b"), payee: k("y"), index: 7, commitment: h, verdictHash: H("v") }).data, [k("k"), k("c"), k("b"), k("y")]);
   check("Award data: index u32 at 1, commitment at 5, verdict hash at 37", aw.index === 7 && aw.commitment === h && aw.verdictHash === H("v"));
-  const bytes = M.encodeBounty({ state: 2, kind: 1, vaultBump: 3, submissions: 9, config: k("c"), sponsor: k("s"), refundTo: k("r"), vault: k("v"), base: 4_008_960, expiry: 1000, grace: 20, delay: 30,
+  const bytes = encodeBounty({ state: 2, kind: 1, vaultBump: 3, submissions: 9, config: k("c"), sponsor: k("s"), refundTo: k("r"), vault: k("v"), base: 4_008_960, expiry: 1000, grace: 20, delay: 30,
     programId: k("prog"), buildHash: h, statementHash: H("s"), envHash: H("e"), winner: k("w"), commitment: H("c"), verdictHash: H("v"), awardTime: 77, awardIndex: 4 });
   const b = M.decodeBounty(bytes, k("b"));
   check("bounty layout: 448 bytes, magic u64 0x3159544e424d504c, fields at the design's offsets", bytes.length === 448 && Buffer.from(bytes).readBigUInt64LE(0) === 0x3159544e424d504cn && bytes[8] === 2 && Buffer.from(bytes).readUInt32LE(12) === 9
     && H(Buffer.from(bytes.subarray(272, 304))) === H(Buffer.from(H("s"), "hex")) && Buffer.from(bytes).readBigUInt64LE(432) === 77n && Buffer.from(bytes).readUInt32LE(440) === 4);
   check("bounty decodes back", b.state === 2 && b.kind === 1 && b.vaultBump === 3 && b.vault === k("v") && b.feeVault === null && b.base === 4_008_960n && b.statementHash === H("s") && b.winner === k("w") && b.awardIndex === 4);
-  const cfg = M.encodeConfig({ admin: k("a"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 60, grace: 3600 });
-  check("config layout: 160 bytes, magic u64 0x31464e4f434d504c", cfg.length === 160 && Buffer.from(cfg).readBigUInt64LE(0) === 0x31464e4f434d504cn && M.decodeConfig(cfg).checker === k("k") && M.decodeConfig(cfg).grace === 3600);
-  check("rent: bounty 4,008,960, config 2,004,480, treasury 3,229,440", M.BOUNTY_RENT === 4_008_960 && M.rent(160) === 2_004_480 && M.rent(336) === 3_229_440);
-  const arch = Buffer.from("archive bytes"), c = await M.commitment(k("b"), k("y"), H(arch));
-  const want = createHash("sha256").update(Buffer.concat([Buffer.from("lpm-commit-v1"), Buffer.from(M.decode58(k("b"))), Buffer.from(M.decode58(k("y"))), createHash("sha256").update(arch).digest()])).digest("hex");
+  const cfg = encodeConfig({ admin: k("a"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 60, grace: 3600 });
+  check("config layout: 200 bytes, magic u64 0x31464e4f434d504c", cfg.length === 200 && Buffer.from(cfg).readBigUInt64LE(0) === 0x31464e4f434d504cn && M.decodeConfig(cfg).checker === k("k") && M.decodeConfig(cfg).grace === 3600);
+  check("rent: bounty 4,008,960, config 2,282,880, treasury 3,229,440", M.BOUNTY_RENT === 4_008_960 && M.rent(448) === 4_008_960n && M.rent(200) === 2_282_880n && M.rent(336) === 3_229_440n);
+  const pend = encodeConfig({ admin: k("a"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 60, grace: 3600, nextChecker: k("k2"), nextFrom: 1000 });
+  check("checkerAt: a pending checker takes over at next_from", M.checkerAt(M.decodeConfig(pend), 999) === k("k") && M.checkerAt(M.decodeConfig(pend), 1000) === k("k2"));
+  const arch = Buffer.from("archive bytes"), c = M.hex(M.commitment(k("b"), k("y"), H(arch)));
+  const want = createHash("sha256").update(Buffer.concat([Buffer.from("lpm-commit-v1"), Buffer.from(M.b58decode(k("b"))), Buffer.from(M.b58decode(k("y"))), createHash("sha256").update(arch).digest()])).digest("hex");
   check("commitment = sha256(\"lpm-commit-v1\" ‖ bounty ‖ payee ‖ sha256(archive)) (13 + 96 bytes)", c === want);
   check("Submit's sol_log_64 read back", JSON.stringify(M.submitIndices(["Program log: 0x4c504d53, 0x0, 0x0, 0x0, 0x0", "Program log: hi", "Program log: 0x4c504d53, 0x2a, 0x0, 0x0, 0x0"])) === "[0,42]");
-  const fees = [0n, 1n, 19n, 20n, 21n, 1_000_000_000n, 2n ** 63n].map((a) => { const s = M.split(a); return s.fee + s.winner === a && s.fee === a / 20n; });
+  const fees = [0n, 1n, 19n, 20n, 21n, 1_000_000_000n, 2n ** 63n].map((a) => { const s = M.solPayout(a, { base: 0n }); return s.fee + s.winner === a && s.fee === a / 20n; });
   check("fee split ⌊a/20⌋ conserves 0, 1, 19, 20, 21, 1 SOL, 2^63", fees.every(Boolean));
-  const pda = await M.vaultAuthOf(k("b"), 254, k("p"));
-  const pdaWant = M.encode58(createHash("sha256").update(Buffer.concat([Buffer.from("vlt1"), Buffer.from(M.decode58(k("b"))), Buffer.from([254]), Buffer.from(M.decode58(k("p"))), Buffer.from("ProgramDerivedAddress")])).digest());
+  const pda = M.createProgramAddress([Buffer.from("vlt1"), M.key(k("b")), [254]], k("p"));
+  const pdaWant = M.b58encode(createHash("sha256").update(Buffer.concat([Buffer.from("vlt1"), Buffer.from(M.b58decode(k("b"))), Buffer.from([254]), Buffer.from(M.b58decode(k("p"))), Buffer.from("ProgramDerivedAddress")])).digest());
   check("vault_auth = create_program_address([\"vlt1\", bounty, bump], market)", pda === pdaWant);
 }
 
@@ -144,7 +147,7 @@ try {
   check("archive upload: a different archive than committed is refused", wrong.status === 400 && /commitment/.test(wrong.json.error));
   const ok = await api(h, `/api/submissions/${s2.bounty}/2/archive`, gz(s2.archive));
   const rc = ok.json, rcHash = sha256(Buffer.from(JSON.stringify(rc.receipt)));
-  check("archive upload: accepted, with a receipt signed by the backend's key", ok.status === 200 && rc.receipt.archive_sha256 === H(s2.archive) && rc.signer === cfg.receipt_key && verify58(rc.signer, signedBytes(rcHash, "receipt"), M.decode58(rc.signature)));
+  check("archive upload: accepted, with a receipt signed by the backend's key", ok.status === 200 && rc.receipt.archive_sha256 === H(s2.archive) && rc.signer === cfg.receipt_key && verify58(rc.signer, signedBytes(rcHash, "receipt"), M.b58decode(rc.signature)));
   const dup = await api(h, `/api/submissions/${s2.bounty}/2/archive`, gz(s2.archive));
   check("archive upload again: the same receipt", dup.status === 200 && dup.json.signature === rc.signature);
   check("archive upload after another: 409", (await api(h, `/api/submissions/${s2.bounty}/2/archive`, gz(archiveOf("x")))).status === 409);
@@ -154,11 +157,11 @@ try {
   check("the revealed submission shows as revealed", (await api(h, `/api/bounties/${s2.bounty}`)).json.submission_list[2].status === "revealed");
   // a Submit sent just now (the indexer has not passed yet): found on upload
   const fresh = archiveOf("fresh"), payee = addr("payee-fresh");
-  const commitment = await M.commitment(h.B.counter, payee, H(fresh));
-  addTx(h.w, { ixs: [M.ix.submit({ program: h.market, prover: addr("prover-f"), bounty: h.B.counter, payee, commitment })], payer: addr("prover-f"), time: Math.floor(Date.now() / 1000), logs: submitLogs(h.market, 3) });
+  const commitment = M.hex(M.commitment(h.B.counter, payee, H(fresh)));
+  addTx(h.w, { ixs: [M.submit({ market: h.market, prover: addr("prover-f"), bounty: h.B.counter, payee, commitment })], payer: addr("prover-f"), time: Math.floor(Date.now() / 1000), logs: submitLogs(h.market, 3) });
   check("archive for a Submit made a moment ago: found and accepted", (await api(h, `/api/submissions/${h.B.counter}/3/archive`, gz(fresh))).status === 200);
   const badArch = tar([{ path: "Solution.lean", data: "x" }, { path: "evil.sh", data: "rm -rf /" }]);
-  addTx(h.w, { ixs: [M.ix.submit({ program: h.market, prover: addr("prover-g"), bounty: h.B.counter, payee, commitment: await M.commitment(h.B.counter, payee, H(badArch)) })], payer: addr("prover-g"), time: Math.floor(Date.now() / 1000), logs: submitLogs(h.market, 4) });
+  addTx(h.w, { ixs: [M.submit({ market: h.market, prover: addr("prover-g"), bounty: h.B.counter, payee, commitment: M.hex(M.commitment(h.B.counter, payee, H(badArch))) })], payer: addr("prover-g"), time: Math.floor(Date.now() / 1000), logs: submitLogs(h.market, 4) });
   const br = await api(h, `/api/submissions/${h.B.counter}/4/archive`, gz(badArch));
   check("archive matching its commitment but breaking the file rules: 400 with the reason", br.status === 400 && /evil\.sh/.test(br.json.error));
   const buildJobs = (await api(h, "/internal/jobs?role=build&limit=20", { headers: auth })).json.jobs;
@@ -211,10 +214,21 @@ try {
   const other = signAt({ ...base, bounty: h.B.amm });
   check("a result about another bounty: 400", (await post({ record: other.text, signature: other.signature })).status === 400);
   const good = signAt(base);
-  const gr = await post({ record: JSON.parse(good.text), signature: M.encode58(Buffer.from(good.signature, "hex")), verdict_hash: good.hash });
+  const gr = await post({ record: JSON.parse(good.text), signature: M.b58encode(Buffer.from(good.signature, "hex")), verdict_hash: good.hash });
   check("the right result (record as an object, base58 signature, as checker/sign.mjs sends it): stored", gr.status === 200 && gr.json.hash === good.hash);
   check("the submission shows the verdict", (await api(h, `/api/bounties/${s2.bounty}`)).json.submission_list[2].status === "rejected");
   check("the job is done: a second result is refused", (await post({ record: good.text, signature: good.signature })).status === 409);
+  // a checker change waits out the veto window (config next_checker, next_from): /api/config gives the key in force
+  const cfgAcc = h.w.accounts.get(h.config), cfg0 = Buffer.from(cfgAcc.data), cd = M.decodeConfig(cfg0);
+  cfgAcc.data = Buffer.from(encodeConfig({ ...cd, nextChecker: forged.key.publicKey, nextFrom: Math.floor(Date.now() / 1000) + 3600 }));
+  await sleep(1200);
+  const c1 = (await api(h, "/api/config")).json;
+  cfgAcc.data = Buffer.from(encodeConfig({ ...cd, nextChecker: forged.key.publicKey, nextFrom: Math.floor(Date.now() / 1000) - 1 }));
+  await sleep(1200);
+  const c2 = (await api(h, "/api/config")).json;
+  check("a pending checker is not in force before next_from, and is after it", c1.checker === h.ck.key.publicKey && c1.next_checker === forged.key.publicKey && c2.checker === forged.key.publicKey);
+  cfgAcc.data = cfg0;
+  await sleep(1200);
 
   // the relay
   const rpc = (body) => api(h, "/api/rpc", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -232,15 +246,15 @@ try {
   check("relay: a top-up of an open SOL bounty is sent", !!(await sendTx([transfer(h.B.counter, 5)])).result);
   check("relay: a top-up of a closed bounty is refused", !!(await sendTx([transfer(h.B.deposit, 5)])).error);
   check("relay: a top-up of an awarded bounty is refused", !!(await sendTx([transfer(h.B.amm, 5)])).error);
-  const sub = M.ix.submit({ program: h.market, prover: user.publicKey, bounty: h.B.counter, payee: user.publicKey, commitment: "a".repeat(64) });
+  const sub = M.submit({ market: h.market, prover: user.publicKey, bounty: h.B.counter, payee: user.publicKey, commitment: "a".repeat(64) });
   check("relay: a Submit is sent", !!(await sendTx([sub])).result);
   check("relay: a Submit next to a transfer elsewhere is refused", !!(await sendTx([sub, transfer(addr("anyone"), 5)])).error);
   check("relay: a Submit next to an unknown program is refused", !!(await sendTx([sub, { programId: addr("evil"), keys: [], data: Buffer.from([1]) }])).error);
-  const nb = keyOf("new-bounty"), d52 = Buffer.alloc(52); d52.writeBigUInt64LE(BigInt(M.BOUNTY_RENT), 4); d52.writeBigUInt64LE(448n, 12); d52.set(M.decode58(h.market), 20);
+  const nb = keyOf("new-bounty"), d52 = Buffer.alloc(52); d52.writeBigUInt64LE(BigInt(M.BOUNTY_RENT), 4); d52.writeBigUInt64LE(448n, 12); d52.set(M.b58decode(h.market), 20);
   const create = { programId: M.SYSTEM, keys: [{ pubkey: user.publicKey, isSigner: true, isWritable: true }, { pubkey: nb.publicKey, isSigner: true, isWritable: true }], data: d52 };
-  const postIx = M.ix.post({ program: h.market, kind: 0, sponsor: user.publicKey, bounty: nb.publicKey, config: h.config, expiry: 2e9, statementHash: "b".repeat(64), envHash: "c".repeat(64) });
+  const postIx = M.post({ market: h.market, kind: 0, sponsor: user.publicKey, bounty: nb.publicKey, config: h.config, expiry: 2e9, statementHash: "b".repeat(64), envHash: "c".repeat(64) });
   check("relay: a Post (create, Post, fund) is sent", !!(await sendTx([create, postIx, transfer(nb.publicKey, 1e8)], [user, nb])).result);
-  const d52b = Buffer.from(d52); d52b.set(M.decode58(addr("evil")), 20);
+  const d52b = Buffer.from(d52); d52b.set(M.b58decode(addr("evil")), 20);
   check("relay: a Post whose account is created for another owner is refused", !!(await sendTx([{ ...create, data: d52b }, postIx], [user, nb])).error);
   check("relay: what was sent reached the node", h.w.sent.length === 3);
 
@@ -290,7 +304,7 @@ try {
   S.treasury = { ...JSON.parse(JSON.stringify(t, (_, v) => (typeof v === "bigint" ? v.toString() : v))), lamports: W.w.accounts.get(W.tconfig).lamports.toString() };
   const plan = await buybackPlan({ S, RPC: rpcClient(rpcS.url), M, TREASURY: W.treasury, TCONFIG: W.tconfig, CLUSTER: "devnet" });
   const net = 9_000_000n * 9900n, expect = ((net * 208_496_888_845n) / (1_822_374_081n * 10000n + net)) * 99n / 100n;
-  check("buyback plan: amount = max_in, min_out = 99% of the pool's quote, 14 accounts in the design's order", plan.amount === 9_000_000n && plan.minOut === expect && plan.ix.keys.length === 14 && plan.ix.keys[6].pubkey === t.pool && plan.ix.data.length === 17);
+  check("buyback plan: amount = max_in, min_out = 99% of the pool's quote, 15 accounts (the System program last)", plan.amount === 9_000_000n && plan.minOut === expect && plan.ix.keys.length === 15 && plan.ix.keys[14].pubkey === M.SYSTEM && plan.ix.keys[2].isWritable && plan.ix.keys[6].pubkey === t.pool && plan.ix.data.length === 17);
   S.treasury.lastBuyback = Math.floor(Date.now() / 1000);
   check("buyback plan: nothing before the interval", (await buybackPlan({ S, RPC: rpcClient(rpcS.url), M, TREASURY: W.treasury, TCONFIG: W.tconfig, CLUSTER: "devnet" })) === null);
   rpcS.server.close();
@@ -312,8 +326,8 @@ try {
     check("watchdog: two awards, ten records, all match (exit 0)", r1.status === 0 && /2 awards, 10 records .* all match/.test(r1.stdout), r1.stdout + r1.stderr);
     // a stolen checker key awards the counter bounty to someone who committed nothing there
     const s = w.subs["counter:1"];
-    addTx(w.w, { ixs: [M.ix.award({ program: w.market, checker: w.ck.key.publicKey, config: w.config, bounty: s.bounty, payee: addr("thief"), index: 1, commitment: s.commitment, verdictHash: "f".repeat(64) })], payer: w.ck.key.publicKey, time: Math.floor(Date.now() / 1000) });
-    const acc = w.w.accounts.get(s.bounty); acc.data = Buffer.from(M.encodeBounty({ ...M.decodeBounty(acc.data), state: M.AWARDED, winner: addr("thief"), commitment: s.commitment, verdictHash: "f".repeat(64), awardTime: Math.floor(Date.now() / 1000), awardIndex: 1 }));
+    addTx(w.w, { ixs: [M.award({ market: w.market, checker: w.ck.key.publicKey, config: w.config, bounty: s.bounty, payee: addr("thief"), index: 1, commitment: s.commitment, verdictHash: "f".repeat(64) })], payer: w.ck.key.publicKey, time: Math.floor(Date.now() / 1000) });
+    const acc = w.w.accounts.get(s.bounty); acc.data = Buffer.from(encodeBounty({ ...M.decodeBounty(acc.data), state: M.AWARDED, winner: addr("thief"), commitment: s.commitment, verdictHash: "f".repeat(64), awardTime: Math.floor(Date.now() / 1000), awardIndex: 1 }));
     const r2 = await run();
     check("watchdog: an award to a payee nobody committed, with no published verdict: ALERT, Veto instruction, exit 1", r2.status === 1 && /payee .* is not the Submit's/.test(r2.stdout) && /no published verdict/.test(r2.stdout) && /veto window open/.test(r2.stdout), r2.stdout);
   } finally { w.stop(); }

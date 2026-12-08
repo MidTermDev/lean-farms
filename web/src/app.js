@@ -148,7 +148,7 @@ function explain(e) {
   const m = String(e?.message || e);
   if (/reject|denied|cancel/i.test(m)) return "You cancelled it in your wallet.";
   const c = /custom program error: 0x([0-9a-f]+)/i.exec(m);
-  if (c && M.ERRORS[parseInt(c[1], 16)]) return `The market refused it: ${M.ERRORS[parseInt(c[1], 16)]}.`;
+  if (c && M.MARKET_ERRORS[parseInt(c[1], 16)]) return `The market refused it: ${M.MARKET_ERRORS[parseInt(c[1], 16)]}.`;
   if (/insufficient (funds|lamports)/i.test(m)) return "Not enough SOL in the wallet.";
   return m.slice(0, 300);
 }
@@ -379,10 +379,8 @@ function renderBounty() {
 
 async function releaseOrRefund(b, what) {
   const lean = b.kind === "lean";
-  const vaultAuth = lean ? await M.vaultAuthOf(b.address, b.vault_bump, C.market_program) : null;
-  const bb = { kind: lean ? M.LEAN : M.SOL, address: b.address, winner: b.winner, feeVault: b.fee_vault, sponsor: b.sponsor, refundTo: b.refund_to, vault: b.vault };
-  const ix = what === "release" ? M.ix.release({ program: C.market_program, b: bb, mint: C.lean_mint, vaultAuth })
-    : M.ix.refund({ program: C.market_program, b: bb, mint: C.lean_mint, vaultAuth, cancel: what === "cancel" });
+  const bb = { kind: lean ? M.LEAN : M.SOL, vaultBump: b.vault_bump, winner: b.winner, feeVault: b.fee_vault, sponsor: b.sponsor, refundTo: b.refund_to, vault: b.vault };
+  const ix = what === "release" ? M.release(C.market_program, b.address, bb, C.lean_mint) : M.refund(C.market_program, b.address, bb, C.lean_mint, what === "cancel");
   await send(what === "release" ? "Release" : what === "cancel" ? "Cancel" : "Refund", [ix]);
   await refreshView(true);
 }
@@ -440,10 +438,10 @@ $("subGo").onclick = () => runButton($("subGo"), async () => {
     const payee = $("payee").value.trim();
     if (!M.isKey(payee)) return toast("The payee is not an address", "", "bad");
     if ([b.sponsor, b.address, b.fee_vault, b.vault, b.refund_to].includes(payee)) return toast("That payee is refused", "The sponsor, the bounty, its vault and the fee vault cannot be paid.", "bad");
-    const commitment = await M.commitment(b.address, payee, f.sha256);
+    const commitment = M.hex(M.commitment(b.address, payee, f.sha256));
     const ixs = [];
     if (b.kind === "lean" && payee === ataOf(user, C.lean_mint).toBase58() && !(await connection.getAccountInfo(new PublicKey(payee)))) ixs.push(createAtaIx(user, new PublicKey(payee), user, C.lean_mint));
-    ixs.push(M.ix.submit({ program: C.market_program, prover: user.toBase58(), bounty: b.address, payee, commitment }));
+    ixs.push(M.submit({ market: C.market_program, prover: user.toBase58(), bounty: b.address, payee, commitment }));
     subStep(2);
     const sig = await send("Commit", ixs);
     // the index: what the program logged (sol_log_64), read back from the transaction
@@ -459,7 +457,7 @@ $("subGo").onclick = () => runButton($("subGo"), async () => {
     sub.index = index;
   } else {
     const s = (b.submission_list || []).find((x) => x.index === index);
-    if (s && (await M.commitment(b.address, s.payee, f.sha256)) !== s.commitment) return void ($("subInfo").innerHTML = `<div class="msg bad">This is not the archive committed as #${index} (or it was committed with another payee).</div>`);
+    if (s && (M.hex(M.commitment(b.address, s.payee, f.sha256))) !== s.commitment) return void ($("subInfo").innerHTML = `<div class="msg bad">This is not the archive committed as #${index} (or it was committed with another payee).</div>`);
   }
   subStep(3);
   $("subInfo").innerHTML = `<div class="msg"><span class="spin"></span>Uploading #${index}…</div>`;
@@ -559,7 +557,7 @@ $("postGo").onclick = () => runButton($("postGo"), async () => {
     if (have == null || have < amt) { toast("Not enough $LEAN", `Your $LEAN account holds ${have == null ? "nothing" : amount(have, "lean")}.`, "bad"); return; }
     ixs.push(createAtaIx(user, vault, vaultAuth, C.lean_mint));
   }
-  ixs.push(M.ix.post({ program: C.market_program, kind: lean ? M.LEAN : M.SOL, sponsor: user.toBase58(), bounty: bounty.publicKey.toBase58(), config: C.config,
+  ixs.push(M.post({ market: C.market_program, kind: lean ? M.LEAN : M.SOL, sponsor: user.toBase58(), bounty: bounty.publicKey.toBase58(), config: C.config,
     refundTo: refundTo?.toBase58(), vault: vault?.toBase58(), vaultAuth: vaultAuth?.toBase58(), bump, expiry, programId: post.pkg.meta.program,
     buildHash: post.pkg.buildHash, statementHash: post.pkg.statementHash, envHash: env.env_hash }));
   ixs.push(lean ? transferCheckedIx(refundTo, C.lean_mint, vault, user, amt, C.lean_decimals ?? 6) : SystemProgram.transfer({ fromPubkey: user, toPubkey: bounty.publicKey, lamports: amt }));

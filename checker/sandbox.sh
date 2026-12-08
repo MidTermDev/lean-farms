@@ -8,6 +8,8 @@
 # its exit code, and each -o FILE (relative to /job, capped at LPM_OUT_CAP bytes, default 256 MB) copied to
 # $LPM_OUT/FILE. CMD's stderr is merged into its stdout. Exit code: CMD's, or 124 on timeout, 125 if the sandbox could not start.
 set -u -o pipefail
+# LPM_LOCK=FILE: one sandbox at a time across processes (the build host and the signer on one small box)
+if [ -n "${LPM_LOCK:-}" ] && [ -z "${LPM_LOCKED:-}" ]; then exec env LPM_LOCKED=1 flock "$LPM_LOCK" "$0" "$@"; fi
 here=$(dirname "$(readlink -f "$0")")
 t=3600 mem=16g cpus=4 mounts= outs=
 image=${LPM_IMAGE:-lean-proof-env:lean-4.36.0-kit-0.2.0}

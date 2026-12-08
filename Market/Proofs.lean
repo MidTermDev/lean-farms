@@ -36,7 +36,7 @@ only the checker signs Award) or in Refund (to the sponsor and `refund_to` that 
 
 Not proven here: what the token programs do in a $LEAN payout (tested in LiteSVM, tests/), the entrypoint's walk,
 and that the compiled bytes do what the source says: `make prove` (the kit's `lsk prove` steps) did NOT prove either
-build (DEVIATIONS.md, "Proof status"), so the bytecode is tested, not proven.
+build (DESIGN.md §2.8), so the bytecode is tested, not proven.
 -/
 
 open LeanSVM Kit Market LeanSVM.CPI

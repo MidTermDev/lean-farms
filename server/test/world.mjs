@@ -5,12 +5,13 @@
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import * as M from "../../web/src/market.js";
+import { encodeBounty, encodeConfig, encodeTreasury } from "./encode.mjs";
 import { readTar, checkPackage } from "../../web/src/pkg.js";
 import { signer, checkRecord, signedBytes, sha256 } from "../chain.mjs";
 import { pkgTar, tar, toyStatement } from "./tar.mjs";
 
 const seed = (name) => createHash("sha256").update("lpm-test:" + name).digest();
-export const addr = (name) => M.encode58(seed(name));
+export const addr = (name) => M.b58encode(seed(name));
 export const keyOf = (name) => signer(seed(name));
 const SOL = 1_000_000_000n, LEANU = 1_000_000n;
 
@@ -21,19 +22,19 @@ export function newWorld() {
 }
 export function setAccount(w, address, { owner, lamports, data = Buffer.alloc(0) }) { w.accounts.set(address, { owner, lamports: BigInt(lamports), data: Buffer.from(data) }); }
 export function tokenAccount(mint, owner, amount) {
-  const b = Buffer.alloc(165); b.set(M.decode58(mint), 0); b.set(M.decode58(owner), 32); b.writeBigUInt64LE(BigInt(amount), 64); b[108] = 1; return b;
+  const b = Buffer.alloc(165); b.set(M.b58decode(mint), 0); b.set(M.b58decode(owner), 32); b.writeBigUInt64LE(BigInt(amount), 64); b[108] = 1; return b;
 }
 
 /** A confirmed transaction of market.js-shaped instructions; `balances` / `tokens`: { address: [pre, post] }. */
 export function addTx(w, { ixs, payer, time, logs = [], balances = {}, tokens = {}, inner = [], err = null, mint = null }) {
   const keys = [payer];
   for (const ix of ixs) for (const k of [...ix.keys.map((x) => x.pubkey), ix.programId]) if (!keys.includes(k)) keys.push(k);
-  const sig = M.encode58(createHash("sha512").update(`tx${w.txs.length}:${time}`).digest());
+  const sig = M.b58encode(createHash("sha512").update(`tx${w.txs.length}:${time}`).digest());
   const tb = (which) => Object.entries(tokens).map(([a, v]) => ({ accountIndex: keys.indexOf(a), mint: mint || addr("lean-mint"), uiTokenAmount: { amount: String(v[which]) } })).filter((x) => x.accountIndex >= 0);
   const tx = {
     slot: (w.slot += 150), blockTime: time,
     transaction: { signatures: [sig], message: { accountKeys: keys, recentBlockhash: addr("bh"),
-      instructions: ixs.map((ix) => ({ programIdIndex: keys.indexOf(ix.programId), accounts: ix.keys.map((x) => keys.indexOf(x.pubkey)), data: M.encode58(ix.data) })) } },
+      instructions: ixs.map((ix) => ({ programIdIndex: keys.indexOf(ix.programId), accounts: ix.keys.map((x) => keys.indexOf(x.pubkey)), data: M.b58encode(ix.data) })) } },
     meta: { err, fee: 5000, logMessages: logs, innerInstructions: inner,
       preBalances: keys.map((k) => Number(balances[k]?.[0] ?? 0)), postBalances: keys.map((k) => Number(balances[k]?.[1] ?? 0)),
       preTokenBalances: tb(0), postTokenBalances: tb(1) },
@@ -44,7 +45,7 @@ export function addTx(w, { ixs, payer, time, logs = [], balances = {}, tokens = 
 const transfer = (from, to, lamports) => ({ programId: M.SYSTEM, keys: [{ pubkey: from, isSigner: true, isWritable: true }, { pubkey: to, isSigner: false, isWritable: true }],
   data: Buffer.concat([Buffer.from([2, 0, 0, 0]), (() => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(lamports)); return b; })()]) });
 const createAccount = (from, to, lamports, space, owner) => {
-  const d = Buffer.alloc(52); d.writeUInt32LE(0, 0); d.writeBigUInt64LE(BigInt(lamports), 4); d.writeBigUInt64LE(BigInt(space), 12); d.set(M.decode58(owner), 20);
+  const d = Buffer.alloc(52); d.writeUInt32LE(0, 0); d.writeBigUInt64LE(BigInt(lamports), 4); d.writeBigUInt64LE(BigInt(space), 12); d.set(M.b58decode(owner), 20);
   return { programId: M.SYSTEM, keys: [{ pubkey: from, isSigner: true, isWritable: true }, { pubkey: to, isSigner: true, isWritable: true }], data: d };
 };
 export const submitLogs = (market, index) => [`Program ${market} invoke [1]`, `Program log: 0x4c504d53, 0x${index.toString(16)}, 0x0, 0x0, 0x0`, `Program ${market} success`];
@@ -128,14 +129,14 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000)) {
   const leanMint = addr("lean-mint"), leanAcct = addr("treasury-lean"), admin = addr("admin"), tadmin = addr("treasury-admin");
   const ck = checker(), pk = await packages();
   const delay = 172800, grace = 604800, rentB = M.BOUNTY_RENT;
-  setAccount(w, config, { owner: market, lamports: M.rent(160), data: M.encodeConfig({ admin, checker: ck.key.publicKey, feeVault: tconfig, leanMint, delay, grace }) });
+  setAccount(w, config, { owner: market, lamports: M.rent(M.CONFIG_SIZE), data: encodeConfig({ admin, checker: ck.key.publicKey, feeVault: tconfig, leanMint, delay, grace }) });
   const tFees = 50_000_000n + 120_000_000n; // released fee + earlier fees
-  setAccount(w, tconfig, { owner: treasury, lamports: BigInt(M.rent(336)) + tFees, data: M.encodeTreasury({ admin: tadmin, buybackAuthority: addr("buyback"), marketProgram: market,
+  setAccount(w, tconfig, { owner: treasury, lamports: BigInt(M.rent(336)) + tFees, data: encodeTreasury({ admin: tadmin, buybackAuthority: addr("buyback"), marketProgram: market,
     ammProgram: addr("amm-program"), pool: addr("pool"), wsol: addr("treasury-wsol"), leanAcct, leanMint, authBump: 253, leanDecimals: 6, base: M.rent(336), maxIn: 9_000_000, interval: 3600,
     lastBuyback: T - 3700, marketConfig: config }) });
   setAccount(w, leanAcct, { owner: M.TOKEN_2022, lamports: 2_074_080, data: tokenAccount(leanMint, addr("treasury-auth"), 1_268_400n * LEANU) });
-  const pool = Buffer.alloc(256); pool.write("LEANAMM1"); pool.writeUInt16LE(100, 12); pool.set(M.decode58(M.NATIVE_MINT), 16); pool.set(M.decode58(leanMint), 48);
-  pool.set(M.decode58(addr("pool-vault-a")), 80); pool.set(M.decode58(addr("pool-vault-b")), 112); pool.set(M.decode58(addr("pool-auth")), 176);
+  const pool = Buffer.alloc(256); pool.write("LEANAMM1"); pool.writeUInt16LE(100, 12); pool.set(M.b58decode(M.NATIVE_MINT), 16); pool.set(M.b58decode(leanMint), 48);
+  pool.set(M.b58decode(addr("pool-vault-a")), 80); pool.set(M.b58decode(addr("pool-vault-b")), 112); pool.set(M.b58decode(addr("pool-auth")), 176);
   pool.writeBigUInt64LE(1_822_374_081n, 208); pool.writeBigUInt64LE(208_496_888_845n, 216);
   setAccount(w, addr("pool"), { owner: addr("amm-program"), lamports: 2_672_640, data: pool });
 
@@ -156,16 +157,16 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000)) {
 
   const post = (name, { kind = M.SOL, sp = sponsor, time, reward, refundTo, vault, bump = 0, expiry }) => {
     const b = B[name], p = pk[name];
-    const ixs = [createAccount(sp, b, rentB, M.BOUNTY_SIZE, market), M.ix.post({ program: market, kind, sponsor: sp, bounty: b, config, refundTo, vault, vaultAuth: kind === M.LEAN ? addr("vault-auth") : undefined,
+    const ixs = [createAccount(sp, b, rentB, M.BOUNTY_SIZE, market), M.post({ market: market, kind, sponsor: sp, bounty: b, config, refundTo, vault, vaultAuth: kind === M.LEAN ? addr("vault-auth") : undefined,
       bump, expiry, programId: p.meta.program, buildHash: p.buildHash, statementHash: p.statementHash, envHash: ENV_HASH })];
     if (kind === M.SOL) ixs.push(transfer(sp, b, reward));
     return addTx(w, { ixs, payer: sp, time });
   };
   const submit = (name, index, prover, time) => {
     const b = B[name], payee = addr(`payee-${prover}`), archive = archiveOf(`${name}-${index}`);
-    const commitment = createHash("sha256").update(Buffer.concat([Buffer.from("lpm-commit-v1"), M.decode58(b), M.decode58(payee), sha256(archive)])).digest("hex");
+    const commitment = createHash("sha256").update(Buffer.concat([Buffer.from("lpm-commit-v1"), M.b58decode(b), M.b58decode(payee), sha256(archive)])).digest("hex");
     subs[`${name}:${index}`] = { bounty: b, index, payee, prover: addr(prover), archive, commitment, time };
-    addTx(w, { ixs: [M.ix.submit({ program: market, prover: addr(prover), bounty: b, payee, commitment })], payer: addr(prover), time, logs: submitLogs(market, index) });
+    addTx(w, { ixs: [M.submit({ market: market, prover: addr(prover), bounty: b, payee, commitment })], payer: addr(prover), time, logs: submitLogs(market, index) });
   };
   const verdict = (name, index, result, reason = "") => {
     const s = subs[`${name}:${index}`], lapsed = result === "lapsed", log = lapsed ? null : buildLog(`${name}-${index}`, result === "accepted");
@@ -177,7 +178,7 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000)) {
   };
   const award = (name, index, time, rec) => {
     const s = subs[`${name}:${index}`];
-    return addTx(w, { ixs: [M.ix.award({ program: market, checker: ck.key.publicKey, config, bounty: s.bounty, payee: s.payee, index, commitment: s.commitment, verdictHash: rec.hash })], payer: ck.key.publicKey, time });
+    return addTx(w, { ixs: [M.award({ market: market, checker: ck.key.publicKey, config, bounty: s.bounty, payee: s.payee, index, commitment: s.commitment, verdictHash: rec.hash })], payer: ck.key.publicKey, time });
   };
 
   // the history, oldest first
@@ -185,13 +186,13 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000)) {
   post("amm", { sp: sponsor2, time: T - 5 * 86400, reward: 10n * SOL, expiry: T + 10 * 86400 });
   post("counter", { time: T - 2 * 86400, reward: 25n * SOL / 10n, expiry: T + 20 * 86400 });
   post("vault", { kind: M.LEAN, sp: tadmin, time: T - 86400, refundTo: leanAcct, vault: addr("vault-2"), bump: 254, expiry: T + 60 * 86400 });
-  addTx(w, { ixs: [M.treasuryIx.fund({ program: treasury, tconfig, t: { admin: tadmin, leanAcct, leanMint }, auth: addr("treasury-auth"), bounty: B.vault, vault: addr("vault-2"), amount: 250_000n * LEANU })],
+  addTx(w, { ixs: [M.fund({ treasury, admin: tadmin, tconfig, auth: addr("treasury-auth"), leanAcct, bounty: B.vault, vault: addr("vault-2"), leanMint, amount: 250_000n * LEANU })],
     payer: tadmin, time: T - 86400 + 30, tokens: { [leanAcct]: [1_400_000n * LEANU, 1_150_000n * LEANU], [addr("vault-2")]: [0, 250_000n * LEANU] } });
   addTx(w, { ixs: [transfer(addr("fan"), B.counter, SOL / 2n)], payer: addr("fan"), time: T - 86400 + 600 });
   post("zero", { time: T - 12 * 3600, reward: 2n * SOL / 100n, expiry: T + 3 * 86400 });
   submit("counter", 0, "prover-c", T - 3 * 3600); // never revealed: lapsed
   for (const [i, t] of [[0, T - 2 * 3600], [1, T - 3600]]) {
-    addTx(w, { ixs: [M.treasuryIx.buyback({ program: treasury, tconfig, t: { buybackAuthority: addr("buyback"), wsol: addr("treasury-wsol"), leanAcct, ammProgram: addr("amm-program"), pool: addr("pool"), leanMint },
+    addTx(w, { ixs: [M.buyback({ treasury, tconfig, buybackAuthority: addr("buyback"), wsol: addr("treasury-wsol"), leanAcct, ammProgram: addr("amm-program"), pool: addr("pool"), leanMint,
       auth: addr("treasury-auth"), ammAuth: addr("pool-auth"), vaultIn: addr("pool-vault-a"), vaultOut: addr("pool-vault-b"), amount: 9_000_000n, minOut: 1_000_000_000n })],
       payer: addr("buyback"), time: t, tokens: { [leanAcct]: [(1_150_000n + 59_000n * BigInt(i)) * LEANU, (1_150_000n + 59_000n * BigInt(i + 1)) * LEANU] } });
   }
@@ -208,11 +209,11 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000)) {
   award("deposit", 0, T - 90 * 60, depRec);
   award("amm", 0, T - 30 * 60, ammRec);
   const dep = subs["deposit:0"];
-  addTx(w, { ixs: [M.ix.release({ program: market, b: { kind: M.SOL, address: B.deposit, winner: dep.payee, feeVault: tconfig, sponsor } })], payer: addr("cranker"), time: T - 20 * 60,
+  addTx(w, { ixs: [M.release(market, B.deposit, { kind: M.SOL, winner: dep.payee, feeVault: tconfig, sponsor })], payer: addr("cranker"), time: T - 20 * 60,
     balances: { [B.deposit]: [BigInt(rentB) + SOL, 0n], [dep.payee]: [0n, 950_000_000n], [tconfig]: [0n, 50_000_000n], [sponsor]: [0n, BigInt(rentB)] } });
 
   // the accounts as they stand now (deposit is closed: gone)
-  const acct = (name, f, lamports) => setAccount(w, B[name], { owner: market, lamports, data: M.encodeBounty({ config, sponsor, base: rentB, grace, delay, envHash: ENV_HASH,
+  const acct = (name, f, lamports) => setAccount(w, B[name], { owner: market, lamports, data: encodeBounty({ config, sponsor, base: rentB, grace, delay, envHash: ENV_HASH,
     statementHash: pk[name].statementHash, buildHash: pk[name].buildHash, programId: pk[name].meta.program, ...f }) });
   acct("counter", { expiry: T + 20 * 86400, submissions: 3 }, BigInt(rentB) + 3n * SOL);
   acct("vault", { kind: M.LEAN, sponsor: tadmin, refundTo: leanAcct, vault: addr("vault-2"), vaultBump: 254, feeVault: null, expiry: T + 60 * 86400 }, rentB);
@@ -220,7 +221,7 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000)) {
   const a0 = subs["amm:0"];
   acct("amm", { sponsor: sponsor2, expiry: T + 10 * 86400, submissions: 2, state: M.AWARDED, winner: a0.payee, commitment: a0.commitment, verdictHash: ammRec.hash, awardTime: T - 30 * 60, awardIndex: 0, feeVault: tconfig }, BigInt(rentB) + 10n * SOL);
   acct("zero", { expiry: T + 3 * 86400 }, BigInt(rentB) + 2n * SOL / 100n);
-  for (const n of ["counter", "zero"]) { const a = w.accounts.get(B[n]); a.data = Buffer.from(M.encodeBounty({ ...M.decodeBounty(a.data), feeVault: tconfig })); }
+  for (const n of ["counter", "zero"]) { const a = w.accounts.get(B[n]); a.data = Buffer.from(encodeBounty({ ...M.decodeBounty(a.data), feeVault: tconfig })); }
 
   return { w, T, market, config, treasury, tconfig, leanMint, leanAcct, admin, ck, pk, B, subs, records, sponsor };
 }

@@ -4,7 +4,7 @@
 
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { decode58, encode58, decodeIx, decodeTreasuryIx, submitIndices, SYSTEM, TOKEN_2022 } from "../web/src/market.js";
+import { b58decode, b58encode, decodeIx, decodeTreasuryIx, submitIndices, SYSTEM, TOKEN_2022 } from "../web/src/market.js";
 
 export const sha256 = (...parts) => createHash("sha256").update(Buffer.concat(parts.map((p) => Buffer.from(p)))).digest();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -42,7 +42,7 @@ export function rpcClient(url, { timeout = 15000 } = {}) {
 export function instructionsOf(tx) {
   const m = tx.transaction.message;
   const keys = [...m.accountKeys.map((k) => (typeof k === "string" ? k : k.pubkey)), ...(tx.meta?.loadedAddresses?.writable ?? []), ...(tx.meta?.loadedAddresses?.readonly ?? [])];
-  const one = (ix, inner, top) => ({ program: keys[ix.programIdIndex], keys: ix.accounts.map((a) => keys[a]), data: decode58(ix.data), inner, top });
+  const one = (ix, inner, top) => ({ program: keys[ix.programIdIndex], keys: ix.accounts.map((a) => keys[a]), data: b58decode(ix.data), inner, top });
   const out = [];
   m.instructions.forEach((ix, i) => {
     out.push(one(ix, false, i));
@@ -98,13 +98,13 @@ export function eventsOf(tx, sig, { market, treasury }) {
 // ------------------------------------------------------------------ ed25519
 
 const PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex"), SPKI = Buffer.from("302a300506032b6570032100", "hex");
-export const publicKeyObject = (pub) => createPublicKey({ key: Buffer.concat([SPKI, Buffer.from(typeof pub === "string" ? decode58(pub) : pub)]), format: "der", type: "spki" });
+export const publicKeyObject = (pub) => createPublicKey({ key: Buffer.concat([SPKI, Buffer.from(typeof pub === "string" ? b58decode(pub) : pub)]), format: "der", type: "spki" });
 /** A signer from a 32-byte seed, or a Solana keypair file (64 numbers: seed ‖ public key). */
 export function signer(seedOrFile) {
   const seed = typeof seedOrFile === "string" ? Buffer.from(JSON.parse(readFileSync(seedOrFile, "utf8"))).subarray(0, 32) : Buffer.from(seedOrFile);
   const priv = createPrivateKey({ key: Buffer.concat([PKCS8, seed]), format: "der", type: "pkcs8" });
   const pub = createPublicKey(priv).export({ format: "der", type: "spki" }).subarray(12);
-  return { publicKey: encode58(pub), sign: (msg) => sign(null, Buffer.from(msg), priv) };
+  return { publicKey: b58encode(pub), sign: (msg) => sign(null, Buffer.from(msg), priv) };
 }
 export function verify58(pub, msg, sig) {
   try { return verify(null, Buffer.from(msg), publicKeyObject(pub), Buffer.from(sig)); } catch { return false; }
@@ -118,7 +118,7 @@ export const signedBytes = (hash, kind = "verdict") => Buffer.concat([Buffer.fro
 /** A record (its exact bytes) checked: its hash, and whether `pub` signed it. Signatures as hex or base58. */
 export function checkRecord(recordText, signature, pub, kind = "verdict") {
   const hash = sha256(Buffer.from(recordText, "utf8"));
-  const sig = /^[0-9a-f]{128}$/i.test(signature || "") ? Buffer.from(signature, "hex") : (() => { try { return Buffer.from(decode58(signature)); } catch { return Buffer.alloc(0); } })();
+  const sig = /^[0-9a-f]{128}$/i.test(signature || "") ? Buffer.from(signature, "hex") : (() => { try { return Buffer.from(b58decode(signature)); } catch { return Buffer.alloc(0); } })();
   return { hash: hash.toString("hex"), signed: sig.length === 64 && verify58(pub, signedBytes(hash, kind), sig) };
 }
 
@@ -138,7 +138,7 @@ export function buildTransaction(ixs, payer, blockhash, signers) {
   const keys = all.map(([k]) => k), signersN = all.filter(([, m]) => m.s).length;
   const header = Buffer.from([signersN, all.filter(([, m]) => m.s && !m.w).length, all.filter(([, m]) => !m.s && !m.w).length]);
   const body = ixs.map((ix) => Buffer.concat([Buffer.from([keys.indexOf(ix.programId)]), shortvec(ix.keys.length), Buffer.from(ix.keys.map((k) => keys.indexOf(k.pubkey))), shortvec(ix.data.length), Buffer.from(ix.data)]));
-  const message = Buffer.concat([header, shortvec(keys.length), ...keys.map((k) => Buffer.from(decode58(k))), Buffer.from(decode58(blockhash)), shortvec(ixs.length), ...body]);
+  const message = Buffer.concat([header, shortvec(keys.length), ...keys.map((k) => Buffer.from(b58decode(k))), Buffer.from(b58decode(blockhash)), shortvec(ixs.length), ...body]);
   const sigs = keys.slice(0, signersN).map((k) => { const s = signers.find((x) => x.publicKey === k); if (!s) throw new Error(`no signer for ${k}`); return s.sign(message); });
-  return { message, bytes: Buffer.concat([shortvec(signersN), ...sigs, message]), signature: encode58(sigs[0]) };
+  return { message, bytes: Buffer.concat([shortvec(signersN), ...sigs, message]), signature: b58encode(sigs[0]) };
 }

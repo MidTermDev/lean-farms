@@ -11,7 +11,8 @@
 //
 // Environment: PORT, RPC_URL, CLUSTER (devnet | mainnet-beta), MARKET_PROGRAM, MARKET_CONFIG, TREASURY_PROGRAM,
 // TREASURY_CONFIG, REVEAL_WINDOW (s), DATA_DIR, CHECKER_TOKEN, RECEIPT_KEY (a 64-hex seed or a keypair file; else an
-// ephemeral key), ALLOWED_ORIGINS, LISTING_MIN_SOL, LISTING_MIN_LEAN, ENVS_FILE, POLL_MS, CRANK_KEY, BUYBACK_KEY.
+// ephemeral key), ALLOWED_ORIGINS, LISTING_MIN_SOL, LISTING_MIN_LEAN, ENVS_FILE, POLL_MS, CRANK_KEY, BUYBACK_KEY,
+// RELEASE_EVERY, BUYBACK_EVERY (the cranks' periods, s).
 
 import http from "node:http";
 import { randomBytes, timingSafeEqual, createHash } from "node:crypto";
@@ -159,7 +160,7 @@ async function indexOnce() {
   const c = await RPC.call("getAccountInfo", [CONFIG, { encoding: "base64", commitment: "confirmed" }]);
   if (c?.value?.owner === MARKET) S.config = M.decodeConfig(b64(c.value.data[0]));
   const list = await RPC.call("getProgramAccounts", [MARKET, { encoding: "base64", commitment: "confirmed", filters: [{ dataSize: M.BOUNTY_SIZE },
-    { memcmp: { offset: 0, bytes: M.encode58(Buffer.from(M.MAGIC.bounty)) } }, { memcmp: { offset: 16, bytes: CONFIG } }] }]);
+    { memcmp: { offset: 0, bytes: M.b58encode(Buffer.from("LPMBNTY1")) } }, { memcmp: { offset: 16, bytes: CONFIG } }] }]);
   const live = new Set();
   for (const a of list) {
     const d = M.decodeBounty(b64(a.account.data[0]), a.pubkey);
@@ -298,7 +299,7 @@ const recordView = (r) => ({ hash: r.hash, record: r.text, signature: r.signatur
 function configView() {
   const c = S.config;
   return { cluster: CLUSTER, market_program: MARKET, config: CONFIG, treasury_program: TREASURY || null, treasury_config: TCONFIG || null,
-    admin: c?.admin ?? null, checker: c?.checker ?? null, fee_vault: c?.feeVault ?? null, lean_mint: c?.leanMint ?? null, lean_decimals: c?.leanDecimals ?? 6,
+    admin: c?.admin ?? null, checker: c ? M.checkerAt(c, now()) : null, next_checker: c?.nextChecker ?? null, next_from: c?.nextFrom || null, fee_vault: c?.feeVault ?? null, lean_mint: c?.leanMint ?? null, lean_decimals: c?.leanDecimals ?? 6,
     delay: c?.delay ?? null, grace: c?.grace ?? null, reveal_window: R, environments: ENVS, listing_min: { sol: LISTING.sol.toString(), lean: LISTING.lean.toString() },
     receipt_key: receiptKey.publicKey, checker_commit: S.records.at(-1)?.checker_commit ?? null, indexed_through: S.indexedAt, records: S.records.length };
 }
@@ -366,7 +367,7 @@ async function postArchive(addr, index, bytes) {
     if (s.upload.archive_sha256 === sha) return s.upload.receipt;
     throw refuse(409, "this submission's archive is already uploaded");
   }
-  if (await M.commitment(addr, s.payee, sha) !== s.commitment) throw refuse(400, "the archive does not match the commitment (a different file, or a different payee)");
+  if (M.hex(M.commitment(addr, s.payee, sha)) !== s.commitment) throw refuse(400, "the archive does not match the commitment (a different file, or a different payee)");
   const t = now();
   if (s.time == null || t > s.time + R) throw refuse(410, "the reveal window of this submission has closed");
   let files;
@@ -374,7 +375,7 @@ async function postArchive(addr, index, bytes) {
   putFile(bytes);
   // the receipt the signer checks the upload time by (§3.5 S1): its bytes are exactly this JSON, in this order
   const r = { v: 1, kind: "receipt", bounty: addr, index, archive_sha256: sha, uploaded: t };
-  const receipt = { receipt: r, signature: M.encode58(receiptKey.sign(signedBytes(sha256(Buffer.from(JSON.stringify(r))), "receipt"))), signer: receiptKey.publicKey };
+  const receipt = { receipt: r, signature: M.b58encode(receiptKey.sign(signedBytes(sha256(Buffer.from(JSON.stringify(r))), "receipt"))), signer: receiptKey.publicKey };
   const a = b.account || {}, p = b.post || {};
   const job = newJob({ type: "check", role: "build", bounty: addr, index, statement_hash: a.statementHash ?? p.statementHash, env_hash: a.envHash ?? p.envHash,
     archive_sha256: sha, upload_receipt: receipt });
@@ -409,38 +410,30 @@ function takeJobs(role, limit) {
     export_sha256: j.export_sha256 ?? null, log_sha256: j.log_sha256 ?? null, exit_code: j.exit_code ?? null, lapsed: !!j.lapsed }));
 }
 
-/** The build host's output for a job: JSON {exit_code, log, export} (up to 64 MB), or a stream (application/
- * octet-stream) with headers X-Exit-Code and X-Log-Length whose body is the log then the export (up to 2 GB). */
+/** The build host's output for a job (checker/common.mjs api() is the client): application/octet-stream with headers
+ * X-Exit-Code and X-Log-Length, the body the log then the export (up to 2 GB; empty: none). */
 async function postExport(req, job) {
-  let exitCode, logBytes, exportSha;
-  if (/^application\/json/i.test(req.headers["content-type"] || "")) {
-    const raw = await readBody(req, 64 << 20, 600000);
-    if (raw == null) throw refuse(413, "too large");
-    let j; try { j = JSON.parse(raw); } catch { throw refuse(400, "JSON, please"); }
-    exitCode = Number(j.exit_code); logBytes = Buffer.from(String(j.log ?? "")).subarray(0, 8 << 20); exportSha = putFile(Buffer.from(String(j.export ?? "")));
-  } else {
-    exitCode = Number(req.headers["x-exit-code"]);
-    const L = Number(req.headers["x-log-length"]);
-    if (!(Number.isInteger(L) && L >= 0 && L <= 8 << 20)) throw refuse(400, "X-Log-Length: 0 to 8 MiB");
-    const tmp = `${DATA}/files/.upload-${job.id}`, out = createWriteStream(tmp), hash = createHash("sha256"), parts = [];
-    let got = 0, size = 0;
-    try {
-      for await (const chunk of req) {
-        let c = chunk;
-        if (got < L) { const take = c.subarray(0, L - got); parts.push(take); got += take.length; c = c.subarray(take.length); }
-        if (!c.length) continue;
-        size += c.length;
-        if (size > 2 ** 31) throw refuse(413, "the export is over 2 GB");
-        hash.update(c);
-        if (!out.write(c)) await new Promise((r) => out.once("drain", r));
-      }
-      await new Promise((r, f) => out.end((e) => (e ? f(e) : r())));
-    } catch (e) { out.destroy(); try { unlinkSync(tmp); } catch {} throw e; }
-    if (got < L) { try { unlinkSync(tmp); } catch {} throw refuse(400, "the body is shorter than X-Log-Length"); }
-    exportSha = hash.digest("hex");
-    renameSync(tmp, fileOf(exportSha));
-    logBytes = Buffer.concat(parts);
-  }
+  if (!/^application\/octet-stream/i.test(req.headers["content-type"] || "")) throw refuse(415, "Content-Type: application/octet-stream");
+  const exitCode = Number(req.headers["x-exit-code"]);
+  const L = Number(req.headers["x-log-length"]);
+  if (!(Number.isInteger(L) && L >= 0 && L <= 8 << 20)) throw refuse(400, "X-Log-Length: 0 to 8 MiB");
+  const tmp = `${DATA}/files/.upload-${job.id}`, out = createWriteStream(tmp), hash = createHash("sha256"), parts = [];
+  let got = 0, size = 0;
+  try {
+    for await (const chunk of req) {
+      let c = chunk;
+      if (got < L) { const take = c.subarray(0, L - got); parts.push(take); got += take.length; c = c.subarray(take.length); }
+      if (!c.length) continue;
+      size += c.length;
+      if (size > 2 ** 31) throw refuse(413, "the export is over 2 GB");
+      hash.update(c);
+      if (!out.write(c)) await new Promise((r) => out.once("drain", r));
+    }
+    await new Promise((r, f) => out.end((e) => (e ? f(e) : r())));
+  } catch (e) { out.destroy(); try { unlinkSync(tmp); } catch {} throw e; }
+  if (got < L) { try { unlinkSync(tmp); } catch {} throw refuse(400, "the body is shorter than X-Log-Length"); }
+  const exportSha = size ? hash.digest("hex") : null, logBytes = Buffer.concat(parts);
+  if (exportSha) renameSync(tmp, fileOf(exportSha)); else unlinkSync(tmp);
   if (!Number.isInteger(exitCode)) throw refuse(400, "exit_code: an integer");
   const logSha = putFile(logBytes);
   record({ t: "log", hash: logSha });
@@ -448,19 +441,20 @@ async function postExport(req, job) {
   return { ok: true, export_sha256: exportSha, log_sha256: logSha };
 }
 
-/** The signer's result: { record (the record, or its exact text), signature (base58 or hex), log?, award_signature? }
- * (checker/sign.mjs also sends verdict_hash and checker, which are recomputed here, not trusted). The record must
- * be signed by the config's checker key, chain onto the last record, and be about this job. A result "error" puts the
- * job back in the queue (in 5 minutes; at most 5 times). */
+/** The signer's result (checker/common.mjs api() is the client): { record, verdict_hash, signature, checker,
+ * award_signature }, the record an object whose JSON is its signed bytes (or that text), the signature base58 (or
+ * hex). The record must be signed by the checker key the config makes effective now (checkerAt), chain onto the last
+ * record, and be about this job. A result "error" puts the job back in the queue (in 5 minutes; at most 5 times). */
 function postResult(job, body) {
   const text = typeof body?.record === "string" ? body.record : body?.record && typeof body.record === "object" ? JSON.stringify(body.record) : null;
   if (text == null || text.length > 1 << 20) throw refuse(400, "record: the signed record");
   let r; try { r = JSON.parse(text); } catch { throw refuse(400, "the record is not JSON"); }
   if (!r || typeof r !== "object") throw refuse(400, "the record is not an object");
-  const key = S.config?.checker || env.CHECKER_KEY;
+  const key = S.config ? M.checkerAt(S.config, now()) : env.CHECKER_KEY;
   if (!key) throw refuse(503, "the checker key is not known yet");
   const { hash, signed } = checkRecord(text, body.signature, key);
-  if (!signed) throw refuse(400, "the signature is not the checker key's over this record");
+  if (!signed || (body.checker != null && body.checker !== key)) throw refuse(400, "the signature is not the checker key's over this record");
+  if (body.verdict_hash != null && body.verdict_hash !== hash) throw refuse(400, "verdict_hash is not the record's hash");
   if (S.recordBy.has(hash)) return { ok: true, hash, duplicate: true };
   const last = S.records.at(-1);
   if (last && r.prev !== last.hash) throw refuse(409, `prev must be ${last.hash}`);
@@ -469,7 +463,6 @@ function postResult(job, body) {
     throw refuse(400, "the record is not about this job's bounty and index");
   if (r.kind === "check" && job.archive_sha256 && r.archive_sha256 !== job.archive_sha256) throw refuse(400, "the record names another archive");
   if (r.kind === "preflight" && r.statement_hash !== job.statement_hash) throw refuse(400, "the record is about another statement");
-  if (typeof body.log === "string") { const h = putFile(Buffer.from(body.log).subarray(0, 8 << 20)); record({ t: "log", hash: h }); }
   record({ t: "rec", r: { hash, text, signature: body.signature, signed: true, kind: r.kind, result: r.result ?? null, reason: r.reason ?? null,
     bounty: r.bounty ?? null, index: r.index ?? null, statement_hash: r.statement_hash ?? null, log_sha256: r.log_sha256 ?? null, kernel_print: r.kernel_print ?? null,
     subject: r.subject ?? null, flags: r.flags ?? null, build_hash: r.build_hash ?? null, checker_commit: r.checker_commit ?? null, award_signature: body.award_signature ?? null, at: now() } });
@@ -500,7 +493,7 @@ export function pageTransaction(base64, open) {
   const nk = len(), at = o;
   o += 32 * nk + 32;
   if (o > b.length) return false;
-  const key = (j) => (j < nk ? M.encode58(b.subarray(at + 32 * j, at + 32 * j + 32)) : null);
+  const key = (j) => (j < nk ? M.b58encode(b.subarray(at + 32 * j, at + 32 * j + 32)) : null);
   const ixs = [];
   for (let i = 0, n = len(); i < n; i++) {
     if (o >= b.length) return false;
@@ -516,7 +509,7 @@ export function pageTransaction(base64, open) {
   let moves = 0;
   for (const x of ixs) {
     if (x.program === MARKET || (TREASURY && x.program === TREASURY) || WALLET_PROGRAMS.includes(x.program)) continue;
-    if (x.program === M.SYSTEM && x.data.length === 52 && x.data.readUInt32LE(0) === 0 && posted.has(x.keys[1]) && M.encode58(x.data.subarray(20, 52)) === MARKET) continue;
+    if (x.program === M.SYSTEM && x.data.length === 52 && x.data.readUInt32LE(0) === 0 && posted.has(x.keys[1]) && M.b58encode(x.data.subarray(20, 52)) === MARKET) continue;
     if (x.program === M.SYSTEM && x.data.length === 12 && x.data.readUInt32LE(0) === 2 && (posted.has(x.keys[1]) || open.sol.has(x.keys[1]))) { moves++; continue; }
     if (x.program === M.TOKEN_2022 && x.data.length === 10 && x.data[0] === 12 && (posted.has(x.keys[2]) || open.vaults.has(x.keys[2]))) { moves++; continue; }
     if (x.program === M.ATA && ours && (x.data.length === 0 || (x.data.length === 1 && x.data[0] <= 1))) continue;
