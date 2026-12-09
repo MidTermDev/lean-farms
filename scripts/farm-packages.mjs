@@ -2,7 +2,8 @@
 // The reference farm's seven statements as statement packages, and the proof of each as a submission archive
 // (DESIGN.md §9.10): what anyone listing a farm would upload, made from the files in farm/ without changing a
 // definition.
-//   node scripts/farm-packages.mjs OUT [PROGRAM_ID]     → OUT/P1 … P7 (packages), OUT/P1-solution … (archives)
+//   node scripts/farm-packages.mjs OUT [PROGRAM_ID [CLUSTER]]   (CLUSTER: where the program is, devnet or mainnet-beta: bounty.json's)
+//     → OUT/P1 … P7 (packages), OUT/P1-solution … (archives)
 //
 // A package (the statement, by the sponsor):
 //   Bounty.lean                       def Bounty.Target : Prop := FarmSafety.Pn (FarmSafety.ofSource LeanFarms.entrypoint) LeanFarms.adapter
@@ -22,8 +23,9 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const [out, program = JSON.parse(readFileSync(join(root, 'devnet.json'), 'utf8')).programs.lean_farms] = process.argv.slice(2);
-if (!out) { console.error('usage: node scripts/farm-packages.mjs OUT [PROGRAM_ID]'); process.exit(2); }
+const [out, program = JSON.parse(readFileSync(join(root, 'devnet.json'), 'utf8')).programs.lean_farms, cluster = 'devnet'] = process.argv.slice(2);
+if (!['devnet', 'mainnet-beta'].includes(cluster)) { console.error('cluster: devnet or mainnet-beta'); process.exit(2); }
+if (!out) { console.error('usage: node scripts/farm-packages.mjs OUT [PROGRAM_ID [CLUSTER]]'); process.exit(2); }
 const rd = (...p) => readFileSync(join(root, ...p), 'utf8');
 const put = (f, data) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, data); };
 
@@ -112,7 +114,7 @@ for (const [slot, s] of Object.entries(slots)) {
   put(join(dir, 'Bounty/LeanFarms/Program.lean'), readFileSync(join(root, 'farm/LeanFarms/Program.lean')));
   put(join(dir, 'Bounty/LeanFarms/Adapter.lean'), adapterFile);
   put(join(dir, 'program.so'), readFileSync(join(root, 'farm/build/lean_farms.so')));
-  put(join(dir, 'bounty.json'), JSON.stringify({ version: 1, env: envName, cluster: 'devnet', program, verify: null, campaign: 'Farm Safety Standard v1.4' }) + '\n');
+  put(join(dir, 'bounty.json'), JSON.stringify({ version: 1, env: envName, cluster, program, verify: null, campaign: 'Farm Safety Standard v1.4' }) + '\n');
   put(join(dir, 'Bounty.lean'), `import Bounty.FarmSafety
 import Bounty.LeanFarms.Adapter
 
@@ -138,4 +140,4 @@ they assume and what they leave out is in farm/standard/README.md of https://git
   for (const f of closure(top)) put(join(sol, 'Solution', f), proofFiles[f]);
   put(join(sol, 'Solution.lean'), `import Bounty\nimport Solution.${top}\n\ntheorem Solution.target : Bounty.Target := LeanFarms.p${n}\n`);
 }
-console.log(`${Object.keys(slots).length} packages and their proofs in ${out} (program ${program})`);
+console.log(`${Object.keys(slots).length} packages and their proofs in ${out} (program ${program} on ${cluster})`);

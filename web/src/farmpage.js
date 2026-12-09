@@ -494,5 +494,7 @@ export function farmPage(x) {
     if (!cur || force || cur.wallet !== me()) await loadFarm(r.address, r.cluster);
     if (still()) renderFarm(r.address, r.cluster);
   }
-  return { show, explainError: (code) => F.FARM_ERRORS[code] || null, clusters };
+  /** The cluster(s) the page now shown is about, for the header: a farm's or the open form's own; the list's all. */
+  const shown = (arg) => { const r = parseRoute(arg, clusters()); return (r.view === "farm" ? (cur && !cur.missing && cur.address === r.address ? cur.cluster : r.cluster) : r.view === "open" ? r.cluster || clusters()[0]?.cluster : null) || clusters().map((k) => k.cluster).join(" · ") || null; };
+  return { show, shown, explainError: (code) => F.FARM_ERRORS[code] || null, clusters };
 }

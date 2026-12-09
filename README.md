@@ -29,8 +29,9 @@ frozen statement, and awards the first one that passes. The design, as built, is
 
 ## Devnet deployment
 
-**Devnet beta: the bounties run on devnet with test tokens, and checking is by invitation for now. Mainnet programs
-are only read (their accounts, through a public node); nothing here transacts on mainnet.**
+**Devnet beta: the bounties run on devnet with test tokens, and checking is by invitation for now. The directory
+only reads mainnet programs. The reference farm's mainnet page moves real funds: the transactions are the
+visitor's own, signed in their wallet; no service here holds a mainnet key.**
 
 | | |
 |---|---|
@@ -38,6 +39,7 @@ are only read (their accounts, through a public node); nothing here transacts on
 | API | https://lpm-api-production.up.railway.app (`/api/programs`, `/api/config`, `/api/bounties`, `/api/verdicts`, `/health`) |
 | Cluster | Solana devnet; programs, configs, the test $LEAN mint and the pool are in [devnet.json](devnet.json) |
 | Checker key | `EASWoU2JNbjh8PBjzU98WkBfaisLCoiXD6JCxAiykk7w` |
+| Reference farm on mainnet | program `3njEVuKyErGktSvog5Z8UAa9ivCaCStKPmSRPx9oVw4x` (frozen: no upgrade authority; the same build as devnet's). Real funds; under review; proven of the Lean source, the proof of the deployed bytes in progress: [DESIGN.md §9.14](DESIGN.md) |
 | Reference farm | program `39VjbTbcV2BHxkvPRyJJDcTSADiZ2ehhgVqy8Ruc9vKM` (a candidate; no upgrade authority; takes SPL Token and, with metadata and group extensions only, Token-2022), demo farm `JBCmQsRSeNFewSNagzpv87c3wivAwdqCtGmBHNy5yUMJ`, app at https://farms.leanclient.app/#farm; the earlier programs `8nsfjAc2…` and `GYHtKD4f…` are superseded and still usable to claim and exit |
 
 Anyone can list a program (the form on the front page, or

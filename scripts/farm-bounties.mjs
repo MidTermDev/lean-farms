@@ -6,7 +6,7 @@
 // chain. It can be run again: what is done is kept in DIR/state.json.
 //   node scripts/farm-packages.mjs DIR && node scripts/farm-bounties.mjs DIR
 // API, RPC, KEYS (default ~/.config/lean-proof-market/devnet: seed-sponsor.json, seed-prover.json), REWARD (lamports
-// of each bounty, default 0.01 SOL), SLOTS (default P1 … P7). Devnet only.
+// of each bounty, default 0.01 SOL), PROGRAM (the program the bounties name; default devnet.json's lean_farms), SLOTS (default P1 … P7). Devnet only.
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -22,7 +22,10 @@ if (dev.cluster !== 'devnet') throw new Error('devnet only');
 const API = E.API || 'https://lpm-api-production.up.railway.app', rpc = rpcClient(E.RPC || dev.rpc);
 const keys = E.KEYS || `${homedir()}/.config/lean-proof-market/devnet`;
 const sponsor = signer(join(keys, 'seed-sponsor.json')), prover = signer(join(keys, 'seed-prover.json'));
-const market = dev.programs.market, config = dev.market_config, program = dev.programs.lean_farms;
+const market = dev.programs.market, config = dev.market_config;
+// the program the statements are about: PROGRAM, or the devnet farm program; it may be on mainnet (the packages'
+// bounty.json says which cluster): the bounties are devnet's either way, and nothing is ever sent to mainnet
+const program = E.PROGRAM || dev.programs.lean_farms;
 const REWARD = BigInt(E.REWARD || 10_000_000), slots = (E.SLOTS || 'P1,P2,P3,P4,P5,P6,P7').split(',');
 const stateFile = join(dir, 'state.json'), state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : {};
 const save = () => writeFileSync(stateFile, JSON.stringify(state, null, 1) + '\n');

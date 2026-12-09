@@ -1798,6 +1798,33 @@ new devnet id; the Token-2022 reward mint with `spl-token` and the farm with `sc
 the earlier id appended to `FARM_PROGRAM_SUPERSEDED`; `make farm-fixtures` and the mirror in `farm.js`; pin the
 standard; `scripts/farm-packages.mjs`, `scripts/farm-bounties.mjs`; `web/test/farm-live.mjs`.
 
+### 9.14 The reference farm on mainnet (2026-12-09)
+
+**Real funds. The program is frozen and under review; its properties are proven of the Lean source, the proof of
+the deployed bytes is in progress.** Deployed by the owner; nothing in this repository, and no service of it,
+holds a mainnet key or sends a mainnet transaction of its own: the relay passes on what a visitor's wallet signed,
+and only the farm program's transactions (§9.11).
+
+| | |
+|---|---|
+| Program | `3njEVuKyErGktSvog5Z8UAa9ivCaCStKPmSRPx9oVw4x` (mainnet), deployed `--final` at slot 479,540,332, no upgrade authority; its 16,000 bytes are `farm/build/lean_farms.so`, sha256 `9b844c16d713dc1b64837b416ee44c30c23f87d5027df24155f454fe57425d1c` (the build of §9.13) |
+| Backend | `FARM_PROGRAM_MAINNET` set to it, `FARM_TOKEN2022=devnet,mainnet-beta`; `MAINNET_RPC_URL` is the owner's to set (until then the public node, which may refuse scans and limits requests) |
+| Intended first farm | lSOL (`LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib`: SPL Token, 9 decimals, no freeze authority, a mint authority: its stake pool) staked for $LEAN (`B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111`: Token-2022, 6 decimals, metadata pointer and token metadata only, no mint and no freeze authority). Both are named on the program's page, with these facts read from the chain |
+
+**The statements.** The seven v1.4 source-level statements for the mainnet program are the devnet ones with
+`bounty.json` saying `cluster: "mainnet-beta"` and this program (`node scripts/farm-packages.mjs OUT <program>
+mainnet-beta`; `PROGRAM=<program> node scripts/farm-bounties.mjs OUT`): uploaded by the seed sponsor, preflighted
+by the checker with the build compared against the program **on mainnet** (`chain_match: match`, read through the
+public node), posted as devnet bounties naming the mainnet program, proven by the seed prover, judged by the live
+checker. The directory attaches them to the mainnet row and compares the build with mainnet's chain itself.
+
+**Checked from outside, read only** (`web/test/mainnet-readonly.mjs`: no wallet, a `sendTransaction` would be
+stopped and counted): the banner; `#farm` with mainnet's section first and a plain message while no farm is open
+(or when the node refuses the scan); the mainnet open form reading the two real mints, flagging lSOL's mint
+authority, showing the budget, the rate and the times, the "real funds" wording and what the program does not
+protect from; PYUSD (a real Token-2022 mint with a transfer fee, a hook and a permanent delegate) refused as stake
+and as reward; the program's page; at 1440 and 390 px.
+
 ---
 
 ## Appendix A. Facts checked for this design (2026-12-08)

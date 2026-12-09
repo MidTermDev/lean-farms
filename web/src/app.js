@@ -941,7 +941,10 @@ function route() {
   if (v === "bounty" && cur?.b.address !== arg) { cur = null; renderBounty(); }
   if (v === "program" && curProg?.key !== arg) { curProg = null; renderProgram(); }
   if (v === "dir") renderDir();
-  const done = v === "farm" ? FARM.show(arg, "nav").catch((e) => { $("farm").innerHTML = `<a class="back" href="#">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; }) : refreshView();
+  // the header names the cluster of what is shown: the market's, or on a farm page that farm's
+  const chip = () => { if (viewOf()[0] === v) $("cluster").textContent = (v === "farm" && FARM.shown(arg)) || C.cluster; };
+  chip();
+  const done = v === "farm" ? FARM.show(arg, "nav").then(chip).catch((e) => { $("farm").innerHTML = `<a class="back" href="#">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; }) : refreshView();
   if (v === "dir" && arg) { const go = () => $(arg)?.scrollIntoView({ block: "start" }); go(); done.then(go); }
 }
 addEventListener("hashchange", () => { if (viewOf()[0] !== "dir" || !viewOf()[1]) scrollTo(0, 0); route(); });

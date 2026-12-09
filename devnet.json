@@ -15,8 +15,8 @@
   "treasury": "build/treasury.so",
   "lean_amm": "tests/programs/lean_amm.so",
   "lean_farms": "farm/build/lean_farms.so",
-  "lean_farms_v1": "(sha256 47271d70…: farm/build/lean_farms.so at commit 0f5a001)",
-  "lean_farms_v2": "(sha256 50b7f31c…: farm/build/lean_farms.so at commit 908488e)"
+  "lean_farms_v1": "(sha256 47271d70\u2026: farm/build/lean_farms.so at commit 0f5a001)",
+  "lean_farms_v2": "(sha256 50b7f31c\u2026: farm/build/lean_farms.so at commit 908488e)"
  },
  "market_config": "GWdY798feiFuXCmGT4YUQffEoNjvZzrHtPEyRdtYw4qs",
  "treasury_config": "G58N9r1aAZ1AWPPFdGGL85aAaqmAgWLazMHnrGwEG65",
@@ -86,5 +86,11 @@
   "demo_rate": "10000",
   "demo_start": "531285013",
   "demo_end": "536325013"
+ },
+ "mainnet": {
+  "note": "read only from here: nothing in this repository transacts on mainnet",
+  "lean_farms": "3njEVuKyErGktSvog5Z8UAa9ivCaCStKPmSRPx9oVw4x",
+  "deployed_slot": 479540332,
+  "build": "farm/build/lean_farms.so (sha256 9b844c16d713dc1b64837b416ee44c30c23f87d5027df24155f454fe57425d1c)"
  }
 }
