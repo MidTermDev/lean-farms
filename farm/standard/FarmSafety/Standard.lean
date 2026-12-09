@@ -1,13 +1,13 @@
 import FarmSafety.Chain
 
 /-!
-# Farm Safety Standard v1.1: the slots
+# Farm Safety Standard v1.3: the slots
 
 Each slot `Pn sem A` is a statement about a whole program `sem` (`ofBuild` of a build's instruction words, or
 `ofSource` of a Lean source) and an adapter `A`. Every slot speaks of EVERY step of the program: any instruction
 data, any accounts, any signers, from any chain that can come about (`Reach`). The slots about custody speak of
-EVERY token account the program holds (`Held`: an SPL Token account whose token owner is an address derived from
-the program), whether or not the adapter names it. `P6` says the program moves nothing else: no step changes
+EVERY token account the program holds (`Held`: a token account, of SPL Token or of Token-2022, whose token owner
+is an address derived from the program), whether or not the adapter names it. `P6` says the program moves nothing else: no step changes
 the lamports, the owner or the length of any account. `P7` says how rewards reach positions: through one figure
 per farm, in proportion to stake.
 
@@ -170,11 +170,13 @@ def P5 (sem : Sem) (A : Adapter) : Prop :=
 /-- **P6, nothing else is moved.** In every step of the program, on any input: no account's lamports change, no
 account's owner changes, and no account's data length changes.
 
-The model assumes nothing of a call to any program but SPL Token's `TransferChecked` (not of the System program,
-not of Token-2022, not of any other instruction of SPL Token): such a call may change the lamports of every
-account it is given writable. So a program that makes one with a writable account cannot have this slot, and a
-program that has it moves value in one way only: `TransferChecked` between SPL Token accounts. It holds no SOL it
-can move, and nothing in Token-2022. -/
+The model assumes nothing of a call to any program but `TransferChecked` of SPL Token, and of Token-2022 on a
+mint whose extensions are all on the standard's allow-list (`Mint2022Ok`). Not of the System program, not of any
+other instruction of a token program, and not of a Token-2022 transfer of any other mint (one with a transfer
+fee, a hook, a permanent delegate, or any extension outside the list): such a call may change the lamports of
+every account it is given writable. So a program that makes one with a writable account cannot have this slot,
+and a program that has it moves value in one way only: `TransferChecked` between token accounts, of mints that
+move exactly what is asked. It holds no SOL it can move, and no token of a mint outside the list. -/
 def P6 (sem : Sem) (_A : Adapter) : Prop :=
   ∀ (pid : Key) (c c' : Chain) (sg : Key → Prop) (slot : UInt64), Reach sem pid c → Step sem pid sg slot c c' →
     ∀ k, (c' k).lamports = (c k).lamports ∧ (c' k).owner = (c k).owner ∧ (c' k).len = (c k).len
@@ -221,9 +223,11 @@ def SameButRewards (A : Adapter) (pid : Key) (c c₂ : Chain) : Prop :=
 
 /-- The machine `s` holds an exit of the position `p` to the token account `d`, as the adapter lays the
 instruction out: the instruction data; the position, its farm, its owner (who signed), the farm's stake vault, the
-vault's mint (an initialized mint), the vault's token owner as authority, the token program; `d` an initialized,
-unfrozen, non-native token account of the vault's mint that can hold the stake more; the vault unfrozen and
-non-native; farm, position, vault and `d` writable. -/
+vault's mint, the vault's token owner as authority, the vault's token program; `d` an initialized, unfrozen,
+non-native token account of the vault's program and mint, without extensions that could refuse a transfer
+(`Plain`), that can hold the stake more; the vault unfrozen, non-native and `Plain`; the mint an initialized mint of
+the vault's program, under Token-2022 laid out as a mint and with allowed extensions only; farm, position, vault
+and `d` writable. -/
 structure ExitCall (A : Adapter) (pid : Key) (c : Chain) (s : SvmState) (p d : Key) : Prop where
   full : ∀ i < A.exitCount, Full s i
   roles : A.xFarm < A.exitCount ∧ A.xPos < A.exitCount ∧ A.xOwner < A.exitCount ∧ A.xDest < A.exitCount ∧
@@ -237,16 +241,25 @@ structure ExitCall (A : Adapter) (pid : Key) (c : Chain) (s : SvmState) (p d : K
   dest : keyAt s (entry s A.xDest) = d
   mint : keyAt s (entry s A.xMint) = tokenMint (c (stakeVault A c (farmOf A c p)))
   auth : keyAt s (entry s A.xAuth) = tokenOwner (c (stakeVault A c (farmOf A c p)))
-  token : keyAt s (entry s A.xToken) = tokenProgramId
+  token : keyAt s (entry s A.xToken) = (c (stakeVault A c (farmOf A c p))).owner
   writable : s.readU8 (entry s A.xFarm + 2) ≠ 0 ∧ s.readU8 (entry s A.xPos + 2) ≠ 0 ∧
     s.readU8 (entry s A.xVault + 2) ≠ 0 ∧ s.readU8 (entry s A.xDest + 2) ≠ 0
-  destToken : IsToken (c d) ∧ (c d).u8 108 = 1 ∧ (c d).u32 109 = 0 ∧
+  destToken : (c d).owner = (c (stakeVault A c (farmOf A c p))).owner ∧
+    Plain ((c d).owner = token2022ProgramId) (c d).data (c d).len ∧ (c d).u8 108 = 1 ∧ (c d).u32 109 = 0 ∧
     tokenMint (c d) = tokenMint (c (stakeVault A c (farmOf A c p))) ∧
     tokenAmount (c d) + stakeOf A c p < 2 ^ 64
-  vaultLive : (c (stakeVault A c (farmOf A c p))).u8 108 = 1 ∧ (c (stakeVault A c (farmOf A c p))).u32 109 = 0
-  mintLive : (c (tokenMint (c (stakeVault A c (farmOf A c p))))).owner = tokenProgramId ∧
-    (c (tokenMint (c (stakeVault A c (farmOf A c p))))).len = 82 ∧
-    (c (tokenMint (c (stakeVault A c (farmOf A c p))))).u8 45 = 1
+  vaultLive : Plain ((c (stakeVault A c (farmOf A c p))).owner = token2022ProgramId)
+      (c (stakeVault A c (farmOf A c p))).data (c (stakeVault A c (farmOf A c p))).len ∧
+    (c (stakeVault A c (farmOf A c p))).u8 108 = 1 ∧ (c (stakeVault A c (farmOf A c p))).u32 109 = 0
+  mintLive : (c (tokenMint (c (stakeVault A c (farmOf A c p))))).owner = (c (stakeVault A c (farmOf A c p))).owner ∧
+    (c (tokenMint (c (stakeVault A c (farmOf A c p))))).u8 45 = 1 ∧
+    (((c (stakeVault A c (farmOf A c p))).owner = tokenProgramId ∧
+        (c (tokenMint (c (stakeVault A c (farmOf A c p))))).len = 82) ∨
+     ((c (stakeVault A c (farmOf A c p))).owner = token2022ProgramId ∧
+        MintLayout2022 (c (tokenMint (c (stakeVault A c (farmOf A c p))))).data
+          (c (tokenMint (c (stakeVault A c (farmOf A c p))))).len ∧
+        Mint2022Ok (c (tokenMint (c (stakeVault A c (farmOf A c p))))).data
+          (c (tokenMint (c (stakeVault A c (farmOf A c p))))).len))
 
 /-- **P4, exit.** Take any chain that can come about, and replace the reward state of every farm and every
 position by anything at all. On any machine that holds an exit of a position, signed by its owner, to a token
@@ -255,13 +268,15 @@ account that can receive the stake, with a token program that does not refuse a 
 holds the whole stake more.
 
 So the principal comes back whatever the reward state is: no value of it, reachable or not, can make an exit
-fail. This slot asks that a run exists; of a build that needs termination, which the kit's refinement does not
-give: it is proven of sources only. -/
+fail. The machine is one the program's runs are claimed of (`sem.on`: any machine for a source; for a build, one
+that has the build loaded and whose call handler answers from what a call contains), and the chains are the ones
+that program itself reaches. This slot asks that a run exists; of a build that needs the build to reach an exit,
+which the kit's refinement does not give (`P4.of_build` says what is needed). -/
 def P4 (sem : Sem) (A : Adapter) : Prop :=
   ∀ (pid : Key) (c : Chain), Reach sem pid c → ∀ c₂, SameButRewards A pid c c₂ →
-    ∀ (s : SvmState) (p d : Key), Machine s pid → Loads c₂ s → TransferCheckedLive s.cpiHandler (Signed s) pid →
-      ExitCall A pid c₂ s p d →
-      ∃ s', sem s s' ∧ ∀ c', Stores c₂ s s' c' →
+    ∀ (s : SvmState) (p d : Key), Machine s pid → sem.on s → Loads c₂ s →
+      TransferCheckedLive s.cpiHandler (Signed s) pid → ExitCall A pid c₂ s p d →
+      ∃ s', sem.run s s' ∧ ∀ c', Stores c₂ s s' c' →
         stakeOf A c' p = 0 ∧ tokenAmount (c' d) = tokenAmount (c₂ d) + stakeOf A c₂ p
 
 /-! ## Slots transfer from a source to its build -/
@@ -292,5 +307,35 @@ theorem P7.of_build (h : P7 (ofSource src) A) : P7 (ofBuild p) A :=
   ⟨h.1, fun pid c c' sg slot hr hs => h.2 pid c c' sg slot (hr.of_build href hne) (hs.of_build href hne)⟩
 
 end
+
+/-- **P4 from a source to its build.** Besides P4 of the source, three things about the build, for a class `Q` of
+inputs that holds every exit call of the adapter (`hQ`):
+
+* `hreach`: every chain the build reaches the source reaches (`Reach.of_build` gives it from the refinement of the
+  whole build, exit code 0, and a source that never fails with code 0: what the other slots need anyway);
+* `hterm`: on every input of the class the build's run reaches an exit, with whatever code. This is the forward
+  result, which no refinement gives;
+* `href`: on the class the build refines its source, failure exits included (the build's exit code is the
+  source's, which P4 of the source shows is success).
+
+Without `hreach` what follows is P4 over the chains the source reaches only, which says nothing of a build that
+reaches a chain its source does not: that is not the slot. -/
+theorem P4.of_build {p : Spec.Prog} {src : Ptr → SolanaM Unit} {A : Adapter} {Q : SvmState → Prop}
+    (hreach : ∀ pid c, Reach (ofBuild p) pid c → Reach (ofSource src) pid c)
+    (hQ : ∀ pid c s q d, Machine s pid → ExitCall A pid c s q d → Q s)
+    (hterm : ∀ s, Spec.Loaded p s → Spec.InputLaidOut s → Spec.CpiSeesContents s.cpiHandler → Q s →
+      ∃ fuel r e, Spec.run p fuel (Spec.start p s) = some (.exit r e))
+    (href : Spec.RefinesOn (fun e => Spec.InputLaidOut e ∧ Spec.CpiSeesContents e.cpiHandler ∧ Q e) p src)
+    (h : P4 (ofSource src) A) : P4 (ofBuild p) A := by
+  intro pid c hr c₂ hsame s q d hm hon hload hlive hcall
+  obtain ⟨hld, hsees⟩ := hon
+  obtain ⟨t, hsrc, hpost⟩ := h pid c (hreach pid c hr) c₂ hsame s q d hm trivial hload hlive hcall
+  have hq := hQ pid c₂ s q d hm hcall
+  obtain ⟨fuel, r, e, hrun⟩ := hterm s hld hm.laid hsees hq
+  obtain ⟨hcode, hmem⟩ := href s e fuel r hld ⟨hm.laid, hsees, hq⟩ hrun
+  have hsrc' : src Spec.inputStart s = .ok () t := hsrc
+  simp only [SolanaM.runEntry, hsrc'] at hcode hmem
+  subst hcode
+  exact ⟨e, ⟨fuel, hrun⟩, fun c' hst => hpost c' (hst.of_agree hm.laid hmem)⟩
 
 end FarmSafety

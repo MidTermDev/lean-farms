@@ -53,6 +53,7 @@ theorem nz_of_ok {α : Type} {m : SolanaM α} (h : ∀ s, ∃ a s', m s = .ok a 
   intro s c s' e; obtain ⟨a, t, e'⟩ := h s; rw [e'] at e; cases e
 
 theorem nz_rawLoadU8 (p : Ptr) : NZ (rawLoadU8 p) := nz_of_ok fun _ => ⟨_, _, rfl⟩
+theorem nz_rawLoadU16 (p : Ptr) : NZ (rawLoadU16 p) := nz_of_ok fun _ => ⟨_, _, rfl⟩
 theorem nz_rawLoadU32 (p : Ptr) : NZ (rawLoadU32 p) := nz_of_ok fun _ => ⟨_, _, rfl⟩
 theorem nz_rawLoadU64 (p : Ptr) : NZ (rawLoadU64 p) := nz_of_ok fun _ => ⟨_, _, rfl⟩
 theorem nz_rawStoreU8 (p : Ptr) (v : UInt8) : NZ (rawStoreU8 p v) := nz_of_ok fun _ => ⟨_, _, rfl⟩
@@ -68,6 +69,7 @@ theorem nz_getClock (p : UInt64) : NZ (getClock p) := by
 
 theorem nz_loadU8 (p o : UInt64) : NZ (loadU8 p o) := nz_rawLoadU8 _
 theorem nz_storeU8 (p o : UInt64) (v : UInt8) : NZ (storeU8 p o v) := nz_rawStoreU8 _ _
+theorem nz_loadU16 (p o : UInt64) : NZ (loadU16 p o) := nz_rawLoadU16 _
 theorem nz_loadU32 (p o : UInt64) : NZ (loadU32 p o) := nz_rawLoadU32 _
 theorem nz_storeU32 (p o : UInt64) (v : UInt32) : NZ (storeU32 p o v) := nz_rawStoreU32 _ _
 theorem nz_loadU64 (p o : UInt64) : NZ (loadU64 p o) := nz_rawLoadU64 _
@@ -77,6 +79,26 @@ theorem nz_stackAlloc (n : UInt64) : NZ (stackAlloc n) := nz_rawStackAlloc _
 theorem nz_numAccounts (p : Ptr) : NZ (Input.numAccounts p) := nz_rawLoadU64 _
 theorem nz_skipAccounts (c r : UInt64) : NZ (Input.skipAccounts c r) :=
   nz_of_ok fun s => ⟨_, _, Spec.skipAccounts_eq' s c r⟩
+
+/-- The scan of a mint's extensions fails only with the program's own error 7, whatever the fuel. -/
+theorem nz_mintExts (d : Ptr) (len : UInt64) :
+    ∀ (n : Nat) (off fuel : UInt64), fuel.toNat = n → NZ (mintExts d len off fuel) := by
+  intro n
+  induction n with
+  | zero =>
+    intro off fuel hf
+    have e : fuel = 0 := UInt64.toNat_inj.mp hf
+    rw [mintExts]; simp only [e, dite_true]
+    exact nz_fail (by decide)
+  | succ n ih =>
+    intro off fuel hf
+    have hne : fuel ≠ 0 := fun e => by rw [e] at hf; cases hf
+    have hf' : (fuel - 1).toNat = n := by
+      rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by show (1 : UInt64).toNat ≤ _; simp; omega))]
+      simp; omega
+    rw [mintExts]; simp only [hne, dite_false]
+    refine nz_ite (nz_pure _) (nz_bind (nz_loadU16 _ _) fun t => nz_ite (nz_pure _) ?_)
+    exact nz_bind (nz_require (by decide)) fun _ => nz_bind (nz_loadU16 _ _) fun l => ih _ _ hf'
 
 -- (so that `intro` in `nz_basic` does not unfold it)
 attribute [irreducible] NZ
@@ -116,9 +138,10 @@ macro_rules
       | with_reducible apply nz_mulDiv64
       | with_reducible apply nz_mulDiv64Ceil
       | with_reducible apply nz_copyKey
-      | with_reducible apply nz_checkTokenProg
-      | with_reducible apply nz_transferTokens
-      | with_reducible apply nz_transferTokensSigned
+      | with_reducible apply nz_tokenKind
+      | with_reducible apply nz_checkToken
+      | with_reducible apply nz_transfer
+      | with_reducible apply nz_transferSigned
       | with_reducible apply nz_checkFarm
       | with_reducible apply nz_checkPosAccount
       | with_reducible apply nz_checkPos
@@ -162,20 +185,22 @@ theorem nz_checkedSub64 (a b : UInt64) {e : UInt64} (he : e ≠ 0) : NZ (checked
 theorem nz_mulDiv64 (a b c : UInt64) : NZ (mulDiv64 a b c) := by unfold mulDiv64; nz_basic
 theorem nz_mulDiv64Ceil (a b c : UInt64) : NZ (mulDiv64Ceil a b c) := by unfold mulDiv64Ceil; nz_basic
 theorem nz_copyKey (a b : Ptr) : NZ (copyKey a b) := by unfold copyKey; nz_basic
-theorem nz_checkTokenProg (a : AccountView) : NZ (checkTokenProg a) := by unfold checkTokenProg; nz_basic
 -- the two transfers: lean-svm's shared, private call ends in `SolanaM.require (rc == 0) rc`
-theorem nz_transferTokens (a b c d e : AccountView) (amt : UInt64) (dec : UInt8) :
-    NZ (transferTokens a b c d e amt dec) := by unfold transferTokens tokenTransferChecked; nz_basic
-theorem nz_transferTokensSigned (a b c d e : AccountView) (amt : UInt64) (dec : UInt8) (t : UInt32) (k : Ptr)
-    (bump : UInt8) : NZ (transferTokensSigned a b c d e amt dec t k bump) := by
-  unfold transferTokensSigned tokenTransferCheckedSigned; nz_basic
+theorem nz_transfer (a b c d e : AccountView) (amt : UInt64) (dec : UInt8) :
+    NZ (tokenTransferChecked a b c d e amt dec) := by unfold tokenTransferChecked; nz_basic
+theorem nz_transferSigned (a b c d e : AccountView) (amt : UInt64) (dec : UInt8) (t : UInt32) (k : Ptr)
+    (bump : UInt8) : NZ (tokenTransferCheckedSigned a b c d e amt dec t k bump) := by
+  unfold tokenTransferCheckedSigned; nz_basic
 
 /-! ## The program -/
 
+theorem nz_tokenKind (p : Ptr) : NZ (tokenKind p) := by unfold tokenKind; nz_basic
+theorem nz_checkToken (a b : AccountView) : NZ (checkToken a b) := by
+  unfold checkToken; nz_basic; exact nz_mintExts _ _ 8 166 8 rfl
 theorem nz_checkFarm (a : AccountView) (p : Ptr) : NZ (checkFarm a p) := by unfold checkFarm; nz_basic
 theorem nz_checkPosAccount (a : AccountView) (p : Ptr) : NZ (checkPosAccount a p) := by unfold checkPosAccount; nz_basic
 theorem nz_checkPos (a b c : AccountView) (p : Ptr) : NZ (checkPos a b c p) := by unfold checkPos; nz_basic
-theorem nz_checkVault (a b : AccountView) (k : Ptr) : NZ (checkVault a b k) := by unfold checkVault; nz_basic
+theorem nz_checkVault (a b : AccountView) : NZ (checkVault a b) := by unfold checkVault; nz_basic
 theorem nz_checkTokenAccount (a : AccountView) : NZ (checkTokenAccount a) := by unfold checkTokenAccount; nz_basic
 theorem nz_clockSlot : NZ clockSlot := by unfold clockSlot; nz_basic
 theorem nz_accrue (a b c d e f g h : UInt64) : NZ (accrue a b c d e f g h) := by unfold accrue; nz_basic

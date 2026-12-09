@@ -141,24 +141,24 @@ variable {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
 theorem exit_touch {f p u t v A : Key} (hi : Inv pid c) (h : ExitStep pid sg c c' f p u t v A) :
     Touch pid c c' f p t v ∧ Sealed pid (c v) := by
   have hv : Sealed pid (c v) := by rw [h.vault]; exact (hi.farm f h.farm).svHeld
-  exact ⟨touch_of h.farm.2.1 h.farm' h.pos.2.1 (h.pos'.2.1.trans h.pos.2.1) h.tokLen hv.1.2.1 (Or.inr h.move) h.rest, hv⟩
+  exact ⟨touch_of h.farm.2.1 h.farm' h.pos.2.1 (h.pos'.2.1.trans h.pos.2.1) h.tokLen hv.1.le (Or.inr h.move) h.rest, hv⟩
 
 theorem claim_touch {f p u t v A : Key} (hi : Inv pid c) (h : ClaimStep pid sg slot c c' f p u t v A) :
     Touch pid c c' f p t v ∧ Sealed pid (c v) := by
   have hv : Sealed pid (c v) := by rw [h.vault]; exact (hi.farm f h.farm).rvHeld
-  exact ⟨touch_of h.farm.2.1 h.farm' h.pos.2.1 (h.pos'.2.1.trans h.pos.2.1) h.tokLen hv.1.2.1 (Or.inr h.move) h.rest, hv⟩
+  exact ⟨touch_of h.farm.2.1 h.farm' h.pos.2.1 (h.pos'.2.1.trans h.pos.2.1) h.tokLen hv.1.le (Or.inr h.move) h.rest, hv⟩
 
 theorem stake_touch {f p u t v : Key} {amt : Nat} (hi : Inv pid c) (h : StakeStep pid sg slot c c' f p u t v amt) :
     Touch pid c c' f p t v ∧ Sealed pid (c v) ∧ ¬ Held pid (c t) := by
   have hv : Sealed pid (c v) := by rw [h.vault]; exact (hi.farm f h.farm).svHeld
-  exact ⟨touch_of h.farm.2.1 h.farm' h.posAcc.2 h.pos'.1.2.1 h.tokLen hv.1.2.1 (Or.inl h.move) h.rest, hv,
-    fun hh => h.userKey ((h.move.owner (by rw [h.tokLen]; decide)) ▸ hh.2)⟩
+  exact ⟨touch_of h.farm.2.1 h.farm' h.posAcc.2 h.pos'.1.2.1 h.tokLen hv.1.le (Or.inl h.move) h.rest, hv,
+    fun hh => h.userKey ((h.move.owner (le72 h.tokLen)) ▸ hh.2)⟩
 
 theorem open_touch {f u t v sv A : Key} (h : OpenStep pid sg slot c c' f u t v sv A) :
     Touch pid c c' f f t v ∧ Sealed pid (c v) ∧ ¬ Held pid (c t) := by
   have hv : Sealed pid (c v) := held_of_vault h.rewardVault ⟨_, h.pda⟩
-  exact ⟨touch_open h.wasNew.2.1 h.farm'.1.2.1 h.tokLen hv.1.2.1 h.move h.rest, hv,
-    fun hh => h.funder.2 ((h.move.owner (by rw [h.tokLen]; decide)) ▸ hh.2)⟩
+  exact ⟨touch_open h.wasNew.2.1 h.farm'.1.2.1 h.tokLen hv.1.le h.move h.rest, hv,
+    fun hh => h.funder.2 ((h.move.owner (le72 h.tokLen)) ▸ hh.2)⟩
 
 /-- A token account the program holds stays one, in every step; and one without delegate and close authority
 stays without. -/
@@ -178,42 +178,42 @@ theorem step_held (hi : Inv pid c) (h : FarmStep pid sg slot c c') {k : Key} (hk
 theorem held_decrease (hi : Inv pid c) (h : FarmStep pid sg slot c c') {v0 : Key} (hh : Held pid (c v0))
     (hlt : tokenAmount (c' v0) < tokenAmount (c v0)) :
     (∃ f p u t A, ExitStep pid sg c c' f p u t v0 A) ∨ (∃ f p u t A, ClaimStep pid sg slot c c' f p u t v0 A) := by
-  have l165 : (c v0).len = 165 := hh.1.2.1
+  have l165 : 165 ≤ (c v0).len := hh.1.le
   cases h with
   | @openFarm f u t v sv A h =>
     obtain ⟨T, -, nt⟩ := open_touch h
     by_cases e1 : v0 = t
     · exact absurd (e1 ▸ hh) nt
     by_cases e2 : v0 = v
-    · have := h.move.gave (by rw [← e2, l165]; decide); rw [← e2] at this; omega
+    · have := h.move.gave (le72 (e2 ▸ l165)); rw [← e2] at this; omega
     · have := T.amount v0 e1 e2 l165; omega
   | @stake f p u t v amt h =>
     obtain ⟨T, -, nt⟩ := stake_touch hi h
     by_cases e1 : v0 = t
     · exact absurd (e1 ▸ hh) nt
     by_cases e2 : v0 = v
-    · have := h.move.gave (by rw [← e2, l165]; decide); rw [← e2] at this; omega
+    · have := h.move.gave (le72 (e2 ▸ l165)); rw [← e2] at this; omega
     · have := T.amount v0 e1 e2 l165; omega
   | @claim f p u t v A h =>
     obtain ⟨T, -⟩ := claim_touch hi h
     by_cases e2 : v0 = v
     · exact Or.inr ⟨f, p, u, t, A, e2 ▸ h⟩
     by_cases e1 : v0 = t
-    · have := h.move.gave (by rw [← e1, l165]; decide); rw [← e1] at this; omega
+    · have := h.move.gave (le72 (e1 ▸ l165)); rw [← e1] at this; omega
     · have := T.amount v0 e1 e2 l165; omega
   | @exit f p u t v A h =>
     obtain ⟨T, -⟩ := exit_touch hi h
     by_cases e2 : v0 = v
     · exact Or.inl ⟨f, p, u, t, A, e2 ▸ h⟩
     by_cases e1 : v0 = t
-    · have := h.move.gave (by rw [← e1, l165]; decide); rw [← e1] at this; omega
+    · have := h.move.gave (le72 (e1 ▸ l165)); rw [← e1] at this; omega
     · have := T.amount v0 e1 e2 l165; omega
 
 /-- Any other token account loses tokens only as the source of a Stake or of an Open. -/
 theorem other_decrease (hi : Inv pid c) (h : FarmStep pid sg slot c c') {t0 : Key} (ht : IsToken (c t0))
     (hn : ¬ Held pid (c t0)) (hlt : tokenAmount (c' t0) < tokenAmount (c t0)) :
     (∃ f p u v amt, StakeStep pid sg slot c c' f p u t0 v amt) ∨ (∃ f u v sv A, OpenStep pid sg slot c c' f u t0 v sv A) := by
-  have l165 : (c t0).len = 165 := ht.2.1
+  have l165 : 165 ≤ (c t0).len := ht.le
   cases h with
   | @openFarm f u t v sv A h =>
     obtain ⟨T, hv, -⟩ := open_touch h
@@ -234,14 +234,14 @@ theorem other_decrease (hi : Inv pid c) (h : FarmStep pid sg slot c c') {t0 : Ke
     by_cases e2 : t0 = v
     · exact absurd (e2 ▸ hv.held) hn
     by_cases e1 : t0 = t
-    · have := h.move.gave (by rw [← e1, l165]; decide); rw [← e1] at this; omega
+    · have := h.move.gave (le72 (e1 ▸ l165)); rw [← e1] at this; omega
     · have := T.amount t0 e1 e2 l165; omega
   | @exit f p u t v A h =>
     obtain ⟨T, hv⟩ := exit_touch hi h
     by_cases e2 : t0 = v
     · exact absurd (e2 ▸ hv.held) hn
     by_cases e1 : t0 = t
-    · have := h.move.gave (by rw [← e1, l165]; decide); rw [← e1] at this; omega
+    · have := h.move.gave (le72 (e1 ▸ l165)); rw [← e1] at this; omega
     · have := T.amount t0 e1 e2 l165; omega
 
 end
@@ -287,7 +287,7 @@ theorem p2 : P2 (ofSource entrypoint) adapter := by
       have d2 : ¬ (c' ((c' p).key 8)).key 48 = v := by
         rw [k8, h.posFarm, h.farm'.fkey lf' 48, h.vault]; exact fun e => If.vaultsNe e.symm
       have z : ((c' p).u64 72).toNat = 0 := by rw [h.amount']; rfl
-      obtain ⟨-, bal'⟩ := h.move.took (by rw [hv.1.2.1]; decide)
+      obtain ⟨-, bal'⟩ := h.move.took (le72 hv.1.le)
       refine ⟨p, isPos_iff.mpr ⟨h.pos, by rw [h.posFarm]; exact h.farm⟩, by
         show sg ((c p).key 40); rw [h.posOwner]; exact h.signed, ?_⟩
       show _ + ((if (c' ((c' p).key 8)).key 16 = v then ((c' p).u64 72).toNat else 0) +
@@ -312,7 +312,7 @@ theorem p2 : P2 (ofSource entrypoint) adapter := by
         have e1 : qRew (c' p) = 0 := by unfold qRew; rw [h.rewards']; rfl
         have e2 : qMark (c' p) = (sched (c f) slot).2.1 := h.mark'
         rw [e1, e2, earnedSpec_self]
-      obtain ⟨hle, bal'⟩ := h.move.took (by rw [hv.1.2.1]; decide)
+      obtain ⟨hle, bal'⟩ := h.move.took (le72 hv.1.le)
       refine ⟨p, isPos_iff.mpr ⟨h.pos, by rw [h.posFarm]; exact h.farm⟩, by
         show sg ((c p).key 40); rw [h.posOwner]; exact h.signed, ?_⟩
       show _ + ((if (c' ((c' p).key 8)).key 16 = v then ((c' p).u64 72).toNat else 0) +
@@ -326,8 +326,8 @@ theorem p2 : P2 (ofSource entrypoint) adapter := by
     · -- a Stake: what leaves the user's account arrives in the stake vault and is added to the position
       obtain ⟨T, hv, -⟩ := stake_touch hi h
       have lf' : (c' f).len = 152 := h.farm'.2.1.trans h.farm.2.1
-      obtain ⟨hle, bal'⟩ := h.move.took (by rw [h.tokLen]; decide)
-      have gave := h.move.gave (by rw [hv.1.2.1]; decide)
+      obtain ⟨hle, bal'⟩ := h.move.took (le72 h.tokLen)
+      have gave := h.move.gave (le72 hv.1.le)
       have hF' : FarmAcc pid (c' f) := (farmAcc_iff h.farm').mpr h.farm
       refine ⟨v, (T.held v hv).1, by rw [gave, bal']; omega, Or.inl ⟨p, isPos_iff.mpr ⟨h.pos'.1, by
         rw [h.pos'.2.1]; exact hF'⟩, by show sg ((c' p).key 40); rw [h.pos'.2.2]; exact h.signed, by
@@ -345,8 +345,8 @@ theorem p2 : P2 (ofSource entrypoint) adapter := by
         rw [h.amount', e, bal']; omega
     · -- an Open: what leaves the funder's account is the new farm's budget, in its reward vault
       obtain ⟨T, hv, -⟩ := open_touch h
-      obtain ⟨hle, bal'⟩ := h.move.took (by rw [h.tokLen]; decide)
-      have gave := h.move.gave (by rw [hv.1.2.1]; decide)
+      obtain ⟨hle, bal'⟩ := h.move.took (le72 h.tokLen)
+      have gave := h.move.gave (le72 hv.1.le)
       have notF : ¬ FarmAcc pid (c f) := fun hf => farmMagic_ne (hf.2.2.symm.trans h.wasNew.2.2)
       exact ⟨v, (T.held v hv).1, by rw [gave, bal']; omega,
         Or.inr ⟨f, notF, h.farm'.1, h.farm'.2.2, by rw [bal']; omega⟩⟩
@@ -437,7 +437,7 @@ theorem p5 : P5 (ofSource entrypoint) adapter := by
           have z : adapter.paid (c' f) = 0 := by show ((c' f).u64 144).toNat = 0; rw [h.zero'.2.2.2]; rfl
           have rv : rewardVault adapter c' f = v := h.farm'.2.2
           rw [rv]
-          exact ⟨z, (T.held v hv).1, h.move.gave (by rw [hv.1.2.1]; decide)⟩
+          exact ⟨z, (T.held v hv).1, h.move.gave (le72 hv.1.le)⟩
         · exact absurd ((T.farmAcc f0 e).mp hf0) hn0
       | @stake f p u t v amt h => exact (old (stake_touch hi h).1 ((farmAcc_iff h.farm').mpr h.farm) h.farm).elim
       | @claim f p u t v A h => exact (old (claim_touch hi h).1 ((farmAcc_iff h.farm').mpr h.farm) h.farm).elim
@@ -462,14 +462,14 @@ theorem p5 : P5 (ofSource entrypoint) adapter := by
         · rw [e]; unfold aPaid; rw [h.farm'.f64 (h.farm'.2.1.trans h.farm.2.1) 144]; exact Nat.le_refl _
         · exact same (exit_touch hi h).1 e
     · rcases held_decrease hi hstep hv hlt with ⟨f, p, u, t, A, h⟩ | ⟨f, p, u, t, A, h⟩
-      · obtain ⟨hle, bal'⟩ := h.move.took (by rw [hv.1.2.1]; decide)
+      · obtain ⟨hle, bal'⟩ := h.move.took (le72 hv.1.le)
         have z : ((c' p).u64 72).toNat = 0 := by rw [h.amount']; rfl
         refine ⟨p, isPos_iff.mpr ⟨h.pos, by rw [h.posFarm]; exact h.farm⟩, Or.inl ⟨?_, ?_⟩⟩
         · show (c ((c p).key 8)).key 16 = v
           rw [h.posFarm]; exact h.vault.symm
         · show ((c p).u64 72).toNat = ((c' p).u64 72).toNat + _
           rw [z, bal']; omega
-      · obtain ⟨hle, bal'⟩ := h.move.took (by rw [hv.1.2.1]; decide)
+      · obtain ⟨hle, bal'⟩ := h.move.took (le72 hv.1.le)
         refine ⟨p, isPos_iff.mpr ⟨h.pos, by rw [h.posFarm]; exact h.farm⟩, Or.inr ⟨?_, ?_⟩⟩
         · show (c ((c p).key 8)).key 48 = v
           rw [h.posFarm]; exact h.vault.symm
@@ -622,8 +622,8 @@ macro "indata" : tactic => `(tactic| (
 /-- **P6, nothing else is moved.** No step of the farm changes any account's lamports, owner or data length. -/
 theorem p6 : P6 (ofSource entrypoint) adapter := by
   intro pid c c' sg slot _ hs k
-  obtain ⟨s, s', hm, -, -, hload, hrun, hstore, hlam⟩ := hs
-  obtain ⟨a0, a1, a2, a3, a4, a5, a6, a7, ix, progId, hparse, hout⟩ := entrypoint_ok hm.token hrun
+  obtain ⟨s, s', hm, -, -, hload, -, hrun, hstore, hlam⟩ := hs
+  obtain ⟨a0, a1, a2, a3, a4, a5, a6, a7, ix, progId, hparse, hout⟩ := entrypoint_ok hm.token hm.token2022 hrun
   obtain ⟨hF, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, -, -, rfl⟩ := parse8_entries hparse
   have hl := hm.laid
   have hsp : s.stackSp.toNat ≤ 0x400000000 := by rw [hm.stack]; decide

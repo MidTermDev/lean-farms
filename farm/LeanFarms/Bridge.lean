@@ -129,6 +129,15 @@ theorem tokenProgram_key_iff {s : SvmState} {p : UInt64} :
   rw [← hk, ← hb]
   exact key_eq_iff
 
+/-- The Token-2022 program's id, as the four words lean-svm compares with, is `token2022ProgramId`. -/
+theorem token2022_key_iff {s : SvmState} {p : UInt64} :
+    Kit.key s p = token2022Key ↔ bytesAt s.mem p 32 = token2022ProgramId := by
+  let t : SvmState := { mem := fun a => token2022ProgramId.data[a.toNat]! }
+  have hk : Kit.key t 0 = token2022Key := by decide
+  have hb : bytesAt t.mem 0 32 = token2022ProgramId := by decide
+  rw [← hk, ← hb]
+  exact key_eq_iff
+
 /-! ## Reading an account -/
 
 theorem _root_.FarmSafety.Account.Same.symm {a b : Account} (h : a.Same b) : b.Same a :=
@@ -226,7 +235,7 @@ theorem layout_of_machine {s : SvmState} {pid : Key} (hm : Machine s pid) (hf : 
   have g := fun i (hi : i < 8) => entry_gap hl (hf i hi)
   have r7 := entry_region hl (i := 7) (by omega)
   have l := fun i (hi : i < 8) => entry_len hl (hf i hi)
-  refine ⟨by rw [hm.stack]; decide, by rw [hm.stack, entry_zero]; decide, ?_, ?_, ?_, ?_, ?_, ?_, ?_, r7.2, ?_, ?_, ?_⟩
+  refine ⟨by rw [hm.stack]; decide, by rw [hm.stack, entry_zero]; decide, ?_, ?_, ?_, ?_, ?_, ?_, ?_, r7.2, ?_, ?_, ?_, ?_⟩
   · have : (entry s 0).toNat + _ + 10336 ≤ (entry s 1).toNat := g 0 (by decide)
     omega
   · have : (entry s 1).toNat + _ + 10336 ≤ (entry s 2).toNat := g 1 (by decide)
@@ -244,6 +253,7 @@ theorem layout_of_machine {s : SvmState} {pid : Key} (hm : Machine s pid) (hf : 
   · exact UInt64.le_iff_toNat_le.mpr (l 2 (by decide))
   · exact UInt64.le_iff_toNat_le.mpr (l 3 (by decide))
   · exact UInt64.le_iff_toNat_le.mpr (l 4 (by decide))
+  · exact UInt64.le_iff_toNat_le.mpr (l 5 (by decide))
 
 /-- What `parseStrict8` returns on the runtime's input: the first eight entries, all accounts in full, the
 instruction data, and where the program id is. -/

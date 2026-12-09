@@ -9,7 +9,7 @@ then exactly one of Open, Stake, Claim and Exit on those accounts: there is no o
 
 namespace LeanFarms
 
-open LeanSVM Kit LeanSVM.CPI LeanSVM.Math
+open LeanSVM Kit LeanSVM.CPI LeanSVM.Math FarmSafety
 
 /-- What a successful run did, after parsing. -/
 def Outcome (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr) (s s' : SvmState) :
@@ -20,7 +20,8 @@ def Outcome (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) (ix : LeanSVM.ByteSlice) (pr
   (s.readU8 ix.ptr = 3 ∧ ix.len = 1 ∧ ExitDone a0 a1 a2 a3 a4 a5 a6 progId s s')
 
 theorem entrypoint_ok {input : Ptr} {s s' : SvmState} {u : Unit}
-    (hT : TransferCheckedSpec s.cpiHandler tokenProgramKey) (h : entrypoint input s = .ok u s') :
+    (hT : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferChecked2022Spec s.cpiHandler)
+    (h : entrypoint input s = .ok u s') :
     ∃ a0 a1 a2 a3 a4 a5 a6 a7 ix progId,
       Input.parseStrict8 input Err.invalidAccountData s = .ok (a0, a1, a2, a3, a4, a5, a6, a7, ix, progId) s ∧
       (Layout s a0 a1 a2 a3 a4 a5 a6 a7 → Outcome a0 a1 a2 a3 a4 a5 a6 a7 ix progId s s') := by
@@ -37,20 +38,20 @@ theorem entrypoint_ok {input : Ptr} {s s' : SvmState} {u : Unit}
   split at h
   · rename_i hop
     obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hlen, hs⟩ := require_ok h1; rw [hs] at h
-    exact Or.inl ⟨by simpa using hop, by simpa using hlen, open_ok hT hl h⟩
+    exact Or.inl ⟨by simpa using hop, by simpa using hlen, open_ok hT hT2 hl h⟩
   · split at h
     · rename_i hop
       obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hlen, hs⟩ := require_ok h1; rw [hs] at h
       replace h := load64_ok h
-      exact Or.inr (Or.inl ⟨by simpa using hop, by simpa using hlen, stake_ok hT hl h⟩)
+      exact Or.inr (Or.inl ⟨by simpa using hop, by simpa using hlen, stake_ok hT hT2 hl h⟩)
     · split at h
       · rename_i hop
         obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hlen, hs⟩ := require_ok h1; rw [hs] at h
-        exact Or.inr (Or.inr (Or.inl ⟨by simpa using hop, by simpa using hlen, claim_ok hT hl h⟩))
+        exact Or.inr (Or.inr (Or.inl ⟨by simpa using hop, by simpa using hlen, claim_ok hT hT2 hl h⟩))
       · split at h
         · rename_i hop
           obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hlen, hs⟩ := require_ok h1; rw [hs] at h
-          exact Or.inr (Or.inr (Or.inr ⟨by simpa using hop, by simpa using hlen, exit_ok hT hl h⟩))
+          exact Or.inr (Or.inr (Or.inr ⟨by simpa using hop, by simpa using hlen, exit_ok hT hT2 hl h⟩))
         · cases h
 
 end LeanFarms

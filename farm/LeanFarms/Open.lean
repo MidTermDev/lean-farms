@@ -6,7 +6,7 @@ import LeanFarms.Source
 
 namespace LeanFarms
 
-open LeanSVM Kit LeanSVM.CPI LeanSVM.Math
+open LeanSVM Kit LeanSVM.CPI LeanSVM.Math FarmSafety
 
 /-! ## Open -/
 
@@ -15,8 +15,8 @@ def budgetOf (s : SvmState) (ixPtr : Ptr) : Nat :=
   (s.readU64 (ixPtr + 2)).toNat * ((s.readU64 (ixPtr + 18)).toNat - (s.readU64 (ixPtr + 10)).toNat)
 
 /-- A successful Open. The farm account signed, is the program's, of a farm's size, and was not opened before; the
-funder signed; the authority did not sign; the token program is SPL Token; both vaults are plain SPL Token accounts
-owned by the authority, and they are two accounts; the schedule starts no earlier than the clock's slot and ends
+funder signed; the authority did not sign; the token program and the reward mint are ones `checkToken` accepts;
+both vaults are plain token accounts owned by the authority, and they are two accounts; the schedule starts no earlier than the clock's slot and ends
 later; the budget `rate * (end - start)` is not zero and fits in 64 bits. The record now holds the vaults, the
 schedule, the scale `⌊(2^64 - 1) / budget⌋` and an empty state. Exactly the budget moved from the funder's token
 account to the reward vault, by a transfer the funder signed. And the program signed a transfer (of nothing) for the
@@ -30,11 +30,11 @@ structure OpenDone (farm funder funderTok rewardVault rewardMint auth tokProg st
   farmLen : s.readU64 (farm + 80) = farmSize
   farmNew : s.readU64 (farm + 88) = 0
   funderSigned : s.readU8 (funder + 1) ≠ 0
-  tokLen : s.readU64 (funderTok + 80) = 165
+  tokLen : 165 ≤ s.readU64 (funderTok + 80)
   authUnsigned : s.readU8 (auth + 1) = 0
-  tokenProgram : key s (tokProg + 8) = tokenProgramKey
-  stakeVaultOk : VaultOk s stakeVault auth (tokProg + 8)
-  rewardVaultOk : VaultOk s rewardVault auth (tokProg + 8)
+  tokenOk : TokOk s tokProg rewardMint
+  stakeVaultOk : VaultOk s stakeVault auth
+  rewardVaultOk : VaultOk s rewardVault auth
   distinct : key s (stakeVault + 8) ≠ key s (rewardVault + 8)
   schedule : s.slot.toNat ≤ (s.readU64 (ixPtr + 10)).toNat ∧
     (s.readU64 (ixPtr + 10)).toNat < (s.readU64 (ixPtr + 18)).toNat
@@ -88,10 +88,11 @@ theorem open_readbackB (tA : SvmState) (farm v6 v7 v8 v9 : UInt64) (hf : farm.to
 set_option maxHeartbeats 16000000 in
 theorem open_ok {farm funder funderTok rewardVault rewardMint auth tokProg stakeVault : AccountView}
     {progId ixPtr : Ptr} {s s' : SvmState} {u : Unit} (hT : TransferCheckedSpec s.cpiHandler tokenProgramKey)
+    (hT2 : TransferChecked2022Spec s.cpiHandler)
     (hl : Layout s farm funder funderTok rewardVault rewardMint auth tokProg stakeVault)
     (h : openFarm farm funder funderTok rewardVault rewardMint auth tokProg stakeVault progId ixPtr s = .ok u s') :
     OpenDone farm funder funderTok rewardVault rewardMint auth tokProg stakeVault progId ixPtr s s' := by
-  obtain ⟨hsp, h0, h01, h12, h23, h34, h45, h56, h67, hi, len2, len3, -⟩ := hl
+  obtain ⟨hsp, h0, h01, h12, h23, h34, h45, h56, h67, hi, len2, len3, len4, -⟩ := hl
   unfold openFarm loadU64 loadU8 storeU64 AccountView.readDataU8 AccountView.readDataU64 AccountView.dataLen
     AccountView.dataPtr AccountView.keyPtr at h
   simp only [ABI.accDataOffset, ABI.accKeyOffset, ABI.accDataLenOffset, fBump, fStakeVault, fRewardVault, fRate,
@@ -111,7 +112,7 @@ theorem open_ok {farm funder funderTok rewardVault rewardMint auth tokProg stake
     SvmStep.ok.injEq] at h1
   obtain ⟨rfl, rfl⟩ := h1
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨c7, hs⟩ := require_ok h1; rw [hs] at h
-  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨c8, hs⟩ := checkTokenProg_ok h1; rw [hs] at h
+  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨c8, hs⟩ := checkToken_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨c9, hs⟩ := checkVault_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨c10, hs⟩ := checkVault_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨c11, hs⟩ := requireDistinct_ok h1; rw [hs] at h
@@ -172,22 +173,28 @@ theorem open_ok {farm funder funderTok rewardVault rewardMint auth tokProg stake
   have spge := sc.sp_ge; have sple := sc.sp_le
   -- the funding transfer
   have hb := bind_ok h; clear h; obtain ⟨_, sA, hA, h⟩ := hb
-  obtain ⟨hmvA, hfA, hspA, hhA⟩ := transfer_frame hT hh (by rw [hts]; omega) (by rw [hts]; omega) hf
+  obtain ⟨hmvA, hfA, hspA, hhA⟩ := transfer_frame hT hT2 c8 hh (by rw [hts]; omega) (by rw [hts]; omega) hf
     ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
     (by omega) ⟨len2, len3⟩
-    (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges) hA
+    (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges)
+    (by unfold Clear; ranges) (UInt64.le_iff_toNat_le.mp len4) (by ranges) hA
   have hfsA := hf.trans hfA
   have hspA' : sA.stackSp.toNat ≤ s.stackSp.toNat := by rw [hts] at hspA; omega
   -- the signed transfer of nothing
   have e2 : (funderTok + 80).toNat = funderTok.toNat + 80 := by addr
   have e3 : (rewardVault + 80).toNat = rewardVault.toNat + 80 := by addr
-  obtain ⟨hmvB, hfB, hpda, -, -⟩ := transferSigned_frame (s := sA) (t := sA) (ws := []) (hhA ▸ hT) rfl
+  have e4 : (rewardMint + 80).toNat = rewardMint.toNat + 80 := by addr
+  have c8A : TokOk sA tokProg rewardMint := TokOk.frame hfsA hspA' ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
+    (by unfold Clear; ranges) (by unfold Clear; ranges) (UInt64.le_iff_toNat_le.mp len4) (by ranges) c8
+  obtain ⟨hmvB, hfB, hpda, -, -⟩ := transferSigned_frame (s := sA) (t := sA) (ws := []) (hhA ▸ hT) (hhA ▸ hT2) c8A rfl
     (by rw [hts] at hspA; omega) (Nat.le_refl _) (Frame.refl sA _)
     ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
     ⟨by addr, by addr⟩ (by omega)
     (by rw [hfsA.read64 (by omega) (by omega) (by ranges), hfsA.read64 (by omega) (by omega) (by ranges)]
         exact ⟨len3, len2⟩)
     (fun _ hw => nomatch hw) (fun _ hw => nomatch hw) (fun _ hw => nomatch hw) (fun _ hw => nomatch hw)
+    (fun _ hw => nomatch hw) (fun _ hw => nomatch hw)
+    (by rw [hfsA.read64 (by omega) (by omega) (by ranges)]; exact UInt64.le_iff_toNat_le.mp len4)
     (fun _ hw => nomatch hw) h
   have hfB' : Frame sA s' s.stackSp [(rewardVault + 152, 8), (funderTok + 152, 8)] :=
     hfB.weaken hspA' (fun _ hw => hw)

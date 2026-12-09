@@ -17,13 +17,10 @@ puts the pieces together, for any program:
 Then on such an input the build reaches an exit, with the source's code, which is 0 because the source succeeds, and
 leaves the accounts as the source does: `P4Build`.
 
-`P4Build p A` is the standard's `P4 (ofBuild p) A` with one more hypothesis: the machine's call handler answers
-from what a call contains (`Spec.CpiSeesContents`). `ofBuild` claims a run only of such machines (it is the
-assumption under which the kit relates a build to its source), so `P4 (ofBuild p) A` as the standard writes it
-would ask to prove that assumption of every machine, which is false; with the hypothesis added it is the same
-statement. `reach` is how the chains P4 speaks of are obtained: `P4Build` takes it as a parameter, so that it can be
-stated for the chains the source reaches (`Reach (ofSource src)`) or, where the whole build is proven to refine its
-source, for the chains the build reaches.
+`P4Build reach p A` is the standard's `P4 (ofBuild p) A` (v1.2) with the chains it speaks of as a parameter: over
+the chains the build reaches it is the slot itself (`P4Build.slot`); over the chains the source reaches
+(`Reach (ofSource src)`) it is what follows without the refinement of the whole build, and is not the slot. The
+standard's `P4.of_build` is the same argument with the step from one to the other (`hreach`) as a premise.
 -/
 
 namespace FarmSafety
@@ -42,64 +39,40 @@ theorem halts_run {is : Array Insn} {m : Mach} {o : Out} (h : Halts is m o) : �
     | exit r e => rw [hs]
     | fault pc => rw [hs]
 
-/-- The chain a run leaves is the same for two final machines that agree from the input region up. -/
-theorem Stores.of_agree {c c' : Chain} {s s' t : SvmState} (hlaid : InputLaidOut s)
-    (hmem : ∀ a, a ≥ inputStart → t.mem a = s'.mem a) (hst : Stores c s s' c') : Stores c s t c' := by
-  refine ⟨fun i hi => ?_, hst.2⟩
-  obtain ⟨hmax, h1, h2, h3⟩ := hst.1 i hi
-  have hreg := (hlaid.2 i (Nat.le_of_lt hi.1)).1
-  have hlo : 0x400000000 ≤ (entry s i).toNat := hreg.1
-  have hhi : (entry s i).toNat + 2 ^ 24 < 2 ^ 64 := hreg.2
-  have eqm : ∀ x : UInt64, (entry s i).toNat ≤ x.toNat → t.mem x = s'.mem x := fun x hx =>
-    hmem x (UInt64.le_iff_toNat_le.mpr (by show (0x400000000 : UInt64).toNat ≤ x.toNat; simp; omega))
-  have eb : bytesAt t.mem (entry s i + 40) 32 = bytesAt s'.mem (entry s i + 40) 32 :=
-    bytesAt_congr fun j hj => eqm _ (by
-      rw [UInt64.toNat_add, UInt64.toNat_add, UInt64.toNat_ofNat']; simp; omega)
-  have er : t.readU64 (entry s i + 80) = s'.readU64 (entry s i + 80) := readU64_congr fun k hk => eqm _ (by
-    have := UInt64.lt_iff_toNat_lt.mp hk
-    rw [UInt64.toNat_add, UInt64.toNat_add]; simp at this ⊢; omega)
-  refine ⟨by rw [er]; exact hmax, ?_, ?_, fun j hj => ?_⟩
-  · rw [h1]; exact eb.symm
-  · rw [h2]; exact er.symm
-  · rw [h3 j hj]
-    have hj' : j.toNat < 10485760 := by
-      have := UInt64.lt_iff_toNat_lt.mp hj
-      rw [h2] at this
-      exact Nat.lt_of_lt_of_le this hmax
-    exact (eqm _ (by rw [UInt64.toNat_add, UInt64.toNat_add]; simp; omega)).symm
-
 /-- On every laid-out input of the class `Q`, the build's run reaches an `exit`. -/
 def ExitsOn (Q : SvmState → Prop) (p : Prog) : Prop :=
   ∀ env, InputLaidOut env → Q env → Exits p.insns (start p env)
 
-/-- **P4 for a build**, over the chains `reach` gives: the standard's P4 with `ofBuild p` as the program and the
-hypothesis that the machine's handler is one `ofBuild` speaks of (see the module doc). -/
+/-- **P4 for a build**, over the chains `reach` gives: the standard's P4 with `ofBuild p` as the program (see the
+module doc). -/
 def P4Build (reach : Key → Chain → Prop) (p : Prog) (A : Adapter) : Prop :=
   ∀ (pid : Key) (c : Chain), reach pid c → ∀ c₂, SameButRewards A pid c c₂ →
-    ∀ (s : SvmState) (q d : Key), Machine s pid → Loads c₂ s → TransferCheckedLive s.cpiHandler (Signed s) pid →
-      CpiSeesContents s.cpiHandler → ExitCall A pid c₂ s q d →
-      ∃ s', ofBuild p s s' ∧ ∀ c', Stores c₂ s s' c' →
+    ∀ (s : SvmState) (q d : Key), Machine s pid → (ofBuild p).on s → Loads c₂ s →
+      TransferCheckedLive s.cpiHandler (Signed s) pid → ExitCall A pid c₂ s q d →
+      ∃ s', (ofBuild p).run s s' ∧ ∀ c', Stores c₂ s s' c' →
         stakeOf A c' q = 0 ∧ tokenAmount (c' d) = tokenAmount (c₂ d) + stakeOf A c₂ q
+
+/-- Over the chains the build reaches, it is slot P4 of the build. -/
+theorem P4Build.slot {p : Prog} {A : Adapter} : P4Build (Reach (ofBuild p)) p A ↔ P4 (ofBuild p) A := Iff.rfl
 
 /-- P4 of a source, a build that reaches an exit on the inputs holding an exit call and refines the source there:
 P4 of the build, over the chains the source reaches. -/
 theorem P4Build.of_source {p : Prog} {src : Ptr → SolanaM Unit} {A : Adapter} {Q : SvmState → Prop}
-    (hro : p.ro.size = 0)
     (hQ : ∀ pid c s q d, Machine s pid → ExitCall A pid c s q d → Q s)
     (hterm : ExitsOn Q p)
     (href : RefinesOn (fun e => InputLaidOut e ∧ CpiSeesContents e.cpiHandler ∧ Q e) p src)
     (h4 : P4 (ofSource src) A) : P4Build (Reach (ofSource src)) p A := by
-  intro pid c hr c₂ hsame s q d hm hload hlive hsees hcall
-  obtain ⟨t, hsrc, hpost⟩ := h4 pid c hr c₂ hsame s q d hm hload hlive hcall
+  intro pid c hr c₂ hsame s q d hm hon hload hlive hcall
+  obtain ⟨hld, hsees⟩ := hon
+  obtain ⟨t, hsrc, hpost⟩ := h4 pid c hr c₂ hsame s q d hm trivial hload hlive hcall
   have hq := hQ pid c₂ s q d hm hcall
-  have hld : Loaded p s := ⟨fun i hi => by rw [hro] at hi; exact absurd hi (Nat.not_lt_zero _), hm.stack⟩
   obtain ⟨r, e, hh⟩ := hterm s hm.laid hq
   obtain ⟨fuel, hrun⟩ := halts_run hh
   obtain ⟨hcode, hmem⟩ := href s e fuel r hld ⟨hm.laid, hsees, hq⟩ hrun
   have hsrc' : src inputStart s = .ok () t := hsrc
   simp only [SolanaM.runEntry, hsrc'] at hcode hmem
   subst hcode
-  exact ⟨e, ⟨hld, hsees, fuel, hrun⟩, fun c' hst => hpost c' (hst.of_agree hm.laid hmem)⟩
+  exact ⟨e, ⟨fuel, hrun⟩, fun c' hst => hpost c' (hst.of_agree hm.laid hmem)⟩
 
 /-- The same over the chains the build reaches, where every chain the build reaches the source reaches (which a
 refinement of the whole build gives: `Reach.of_build`). -/

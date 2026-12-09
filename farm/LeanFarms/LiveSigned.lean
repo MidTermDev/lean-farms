@@ -18,21 +18,27 @@ macro "rdS1" : tactic => `(tactic| repeat (first
 
 set_option maxHeartbeats 8000000 in
 set_option linter.unusedSimpArgs false in
-/-- The signed transfer goes through: lean-svm's `transferTokensSigned`, made on a machine whose token program does
-not refuse a transfer meeting its checks, with accounts that meet them and an authority the seeds
-`[tag, key at keySeed, bump]` derive, succeeds. -/
+/-- The signed transfer goes through: lean-svm's `tokenTransferCheckedSigned`, made on a machine whose token
+programs do not refuse a transfer meeting their checks, to the token program `prog` (SPL Token or Token-2022), with
+accounts that meet the checks and an authority the seeds `[tag, key at keySeed, bump]` derive, succeeds. -/
 theorem transferSigned_runs {tp source mint dest pda : AccountView} {amt : UInt64} {dec : UInt8} {tag : UInt32}
     {keySeed : Ptr} {bump : UInt8} {t : SvmState} {signed : Key → Prop} {pid : Key}
     (hL : TransferCheckedLive t.cpiHandler signed pid)
     (hsp : 448 < t.stackSp.toNat)
     (htp : AboveStack t.stackSp tp) (hsrc : AboveStack t.stackSp source) (hmint : AboveStack t.stackSp mint)
     (hdst : AboveStack t.stackSp dest) (hpda : AboveStack t.stackSp pda) (hks : AboveStack t.stackSp keySeed)
-    (hprog : Kit.key t (tp + 8) = tokenProgramKey)
-    (srcTok : bytesAt t.mem (source + 40) 32 = tokenProgramId ∧ t.readU64 (source + 80) = 165 ∧
+    {prog : Key} (hpg : IsTokenProgram prog) (hprog : bytesAt t.mem (tp + 8) 32 = prog)
+    (srcTok : bytesAt t.mem (source + 40) 32 = prog ∧
+      Plain (prog = token2022ProgramId) (fun j => t.mem (source + 88 + j)) (t.readU64 (source + 80)) ∧
       t.mem (source + 196) = 1 ∧ t.readU32 (source + 197) = 0)
-    (dstTok : bytesAt t.mem (dest + 40) 32 = tokenProgramId ∧ t.readU64 (dest + 80) = 165 ∧
+    (dstTok : bytesAt t.mem (dest + 40) 32 = prog ∧
+      Plain (prog = token2022ProgramId) (fun j => t.mem (dest + 88 + j)) (t.readU64 (dest + 80)) ∧
       t.mem (dest + 196) = 1 ∧ t.readU32 (dest + 197) = 0)
-    (mintOk : bytesAt t.mem (mint + 40) 32 = tokenProgramId ∧ t.readU64 (mint + 80) = 82 ∧ t.mem (mint + 133) = 1)
+    (hml : (t.readU64 (mint + 80)).toNat ≤ 10485760)
+    (mintOk : bytesAt t.mem (mint + 40) 32 = prog ∧ t.mem (mint + 133) = 1 ∧
+      ((prog = tokenProgramId ∧ t.readU64 (mint + 80) = 82) ∨
+       (prog = token2022ProgramId ∧ MintLayout2022 (fun j => t.mem (mint + 88 + j)) (t.readU64 (mint + 80)) ∧
+         Mint2022Ok (fun j => t.mem (mint + 88 + j)) (t.readU64 (mint + 80)))))
     (hsm : bytesAt t.mem (source + 88) 32 = bytesAt t.mem (mint + 8) 32)
     (hdm : bytesAt t.mem (dest + 88) 32 = bytesAt t.mem (mint + 8) 32)
     (hdec : t.mem (mint + 132) = dec)
@@ -43,12 +49,10 @@ theorem transferSigned_runs {tp source mint dest pda : AccountView} {amt : UInt6
     (hov : (t.readU64 (dest + 152)).toNat + amt.toNat < 2 ^ 64)
     (hderive : createProgramAddress [tagBytes tag, bytesAt t.mem keySeed 32, ⟨#[bump]⟩] pid =
       some (bytesAt t.mem (pda + 8) 32)) :
-    ∃ s', transferTokensSigned tp source mint dest pda amt dec tag keySeed bump t = .ok () s' := by
-  suffices H : ∀ r, transferTokensSigned tp source mint dest pda amt dec tag keySeed bump t = r →
+    ∃ s', tokenTransferCheckedSigned tp source mint dest pda amt dec tag keySeed bump t = .ok () s' := by
+  suffices H : ∀ r, tokenTransferCheckedSigned tp source mint dest pda amt dec tag keySeed bump t = r →
       ∃ s', r = .ok () s' from H _ rfl
   intro r h
-  unfold transferTokensSigned at h
-  replace h := bind_run (checkTokenProg_run hprog) h
   rw [tokenTransferCheckedSigned_eq] at h
   unfold stackAlloc storeU64 storeU32 storeU8 at h
   simp only [UInt64.add_assoc, UInt64.reduceAdd] at h
@@ -100,15 +104,19 @@ theorem transferSigned_runs {tp source mint dest pda : AccountView} {amt : UInt6
   rw [hsl] at h
   obtain ⟨S1mS, S1mD⟩ : S1.mem (source + 2) = t.mem (source + 2) ∧ S1.mem (dest + 2) = t.mem (dest + 2) :=
     ⟨frS1.mem (above _ hsrc 2 (by decide)).1 nil, frS1.mem (above _ hdst 2 (by decide)).1 nil⟩
-  have lenS : S1.readU64 (source + 80) = 165 := by
-    rw [frS1.read64 (above _ hsrc 80 (by decide)).1 (by have := (above _ hsrc 80 (by decide)).2; omega) nil]
-    exact srcTok.2.1
-  have lenD : S1.readU64 (dest + 80) = 165 := by
-    rw [frS1.read64 (above _ hdst 80 (by decide)).1 (by have := (above _ hdst 80 (by decide)).2; omega) nil]
-    exact dstTok.2.1
-  have lenM : S1.readU64 (mint + 80) = 82 := by
-    rw [frS1.read64 (above _ hmint 80 (by decide)).1 (by have := (above _ hmint 80 (by decide)).2; omega) nil]
-    exact mintOk.2.1
+  have lenS : S1.readU64 (source + 80) = t.readU64 (source + 80) :=
+    frS1.read64 (above _ hsrc 80 (by decide)).1 (by have := (above _ hsrc 80 (by decide)).2; omega) nil
+  have lenD : S1.readU64 (dest + 80) = t.readU64 (dest + 80) :=
+    frS1.read64 (above _ hdst 80 (by decide)).1 (by have := (above _ hdst 80 (by decide)).2; omega) nil
+  have lenM : S1.readU64 (mint + 80) = t.readU64 (mint + 80) :=
+    frS1.read64 (above _ hmint 80 (by decide)).1 (by have := (above _ hmint 80 (by decide)).2; omega) nil
+  -- the data of an account, read in `T`, is its data in `t`
+  have dataT : ∀ (a : UInt64), AboveStack t.stackSp a → ∀ j : UInt64, j.toNat ≤ 10485760 →
+      t.mem (a + 88 + j) = T.mem (a + 88 + j) := fun a ha j hj => by
+    obtain ⟨h1, h2⟩ := ha
+    have ex : (a + 88 + j).toNat = a.toNat + 88 + j.toNat := by
+      rw [UInt64.toNat_add, UInt64.toNat_add]; simp; omega
+    exact (fr _ (by omega) nil).symm
   -- bytes of the accounts, read in `T`
   have by32 : ∀ (a : UInt64), AboveStack t.stackSp a → ∀ c : UInt64, c.toNat ≤ 2 ^ 19 →
       bytesAt T.mem (a + c) 32 = bytesAt t.mem (a + c) 32 := fun a ha c hc =>
@@ -169,9 +177,9 @@ theorem transferSigned_runs {tp source mint dest pda : AccountView} {amt : UInt6
   -- the token program accepts the call
   have hrc : (T.cpiHandler T.mem (decodeCpiInvocation T.mem B (B + 104) 4 (b + 88) 1)).1 = 0 := by
     rw [hTh, hhS]
-    refine hL T.mem _ _ _ _ _ ?_ ?_ ?_ hinfos ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
-    · show Kit.key T (T.readU64 B) = _
-      rw [f0, fr.key (above tp htp 8 (by decide)).1 (by have := (above tp htp 8 (by decide)).2; omega) nil]
+    refine hL T.mem _ _ _ _ _ prog hpg ?_ ?_ ?_ hinfos ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    · show bytesAt T.mem (T.readU64 B) 32 = _
+      rw [f0, by32 tp htp 8 (by decide)]
       exact hprog
     · show T.readU64 (B + 32) = 10
       exact f32
@@ -187,25 +195,40 @@ theorem transferSigned_runs {tp source mint dest pda : AccountView} {amt : UInt6
       rw [S1mS]; simpa using hwS
     · show (S1.mem (dest + 2) != 0) = true
       rw [S1mD]; simpa using hwD
-    · refine ⟨?_, lenS, ?_, ?_⟩
+    · refine ⟨?_, ?_, ?_, ?_⟩
       · show bytesAt T.mem (source + 40) 32 = _
         rw [by32 source hsrc 40 (by decide)]; exact srcTok.1
+      · show Plain _ (fun j => T.mem (source + 88 + j)) (S1.readU64 (source + 80))
+        rw [lenS]
+        exact Plain.congr (fun j hj => dataT source hsrc j (by
+          have := UInt64.lt_iff_toNat_lt.mp hj; have := Plain.le srcTok.2.1; omega)) srcTok.2.1
       · show T.mem (source + 88 + 108) = 1
         rw [e, m1b source hsrc _ (by decide)]; exact srcTok.2.2.1
       · show T.readU32 (source + 88 + 109) = 0
         rw [e, w32 source hsrc _ (by decide)]; exact srcTok.2.2.2
-    · refine ⟨?_, lenD, ?_, ?_⟩
+    · refine ⟨?_, ?_, ?_, ?_⟩
       · show bytesAt T.mem (dest + 40) 32 = _
         rw [by32 dest hdst 40 (by decide)]; exact dstTok.1
+      · show Plain _ (fun j => T.mem (dest + 88 + j)) (S1.readU64 (dest + 80))
+        rw [lenD]
+        exact Plain.congr (fun j hj => dataT dest hdst j (by
+          have := UInt64.lt_iff_toNat_lt.mp hj; have := Plain.le dstTok.2.1; omega)) dstTok.2.1
       · show T.mem (dest + 88 + 108) = 1
         rw [e, m1b dest hdst _ (by decide)]; exact dstTok.2.2.1
       · show T.readU32 (dest + 88 + 109) = 0
         rw [e, w32 dest hdst _ (by decide)]; exact dstTok.2.2.2
-    · refine ⟨?_, lenM, ?_⟩
+    · refine ⟨?_, ?_, ?_⟩
       · show bytesAt T.mem (mint + 40) 32 = _
         rw [by32 mint hmint 40 (by decide)]; exact mintOk.1
       · show T.mem (mint + 88 + 45) = 1
-        rw [e, m1b mint hmint _ (by decide)]; exact mintOk.2.2
+        rw [e, m1b mint hmint _ (by decide)]; exact mintOk.2.1
+      · show (prog = tokenProgramId ∧ S1.readU64 (mint + 80) = 82) ∨
+          (prog = token2022ProgramId ∧ MintLayout2022 (fun j => T.mem (mint + 88 + j)) (S1.readU64 (mint + 80)) ∧
+            Mint2022Ok (fun j => T.mem (mint + 88 + j)) (S1.readU64 (mint + 80)))
+        rw [lenM]
+        have cg : ∀ j : UInt64, j < t.readU64 (mint + 80) → t.mem (mint + 88 + j) = T.mem (mint + 88 + j) :=
+          fun j hj => dataT mint hmint j (by have := UInt64.lt_iff_toNat_lt.mp hj; omega)
+        exact mintOk.2.2.elim Or.inl (fun h2 => Or.inr ⟨h2.1, MintLayout2022.congr cg h2.2.1, Mint2022Ok.congr cg h2.2.2⟩)
     · show bytesAt T.mem (source + 88) 32 = bytesAt T.mem (mint + 8) 32
       rw [by32 source hsrc 88 (by decide), by32 mint hmint 8 (by decide)]; exact hsm
     · show bytesAt T.mem (dest + 88) 32 = bytesAt T.mem (mint + 8) 32

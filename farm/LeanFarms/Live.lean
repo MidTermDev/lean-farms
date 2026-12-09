@@ -145,16 +145,4 @@ theorem cpiExecTC_run {tp source mint dest auth : AccountView} {accs amt sig : U
   all_goals simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off,
     m_w8_off, mem_writeU8_self]
 
-/-- lean-svm's check of the token program passes on the SPL Token id. -/
-theorem checkTokenProg_run {tp : AccountView} {t : SvmState} (h : Kit.key t (tp + 8) = tokenProgramKey) :
-    checkTokenProg tp t = .ok () t := by
-  unfold Kit.key tokenProgramKey at h
-  simp only [Prod.mk.injEq] at h
-  obtain ⟨h0, h1, h2, h3⟩ := h
-  simp only [UInt64.add_assoc, UInt64.reduceAdd] at h1 h2 h3
-  unfold checkTokenProg loadU64 AccountView.keyPtr
-  simp only [bind_apply, rawLoadU64_apply, require_apply, ABI.accKeyOffset, UInt64.add_assoc, UInt64.reduceAdd,
-    UInt64.add_zero, h0, h1, h2, h3]
-  simp
-
 end LeanFarms

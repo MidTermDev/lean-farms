@@ -1,8 +1,13 @@
 # The compiled program: what is proven of it, and what is not
 
-The theorems in `LeanFarms/` are about the Lean source. This file is about `build/lean_farms.so`
-(sha256 `47271d70694f10cd45aadad0b8fdd8e07c9d6c1f57d62c09efd74db59fada996`, 16,568 bytes, 2,029 instructions; the
-program was not changed by this work).
+**This file is about the build before Token-2022 was added**, sha256
+`47271d70694f10cd45aadad0b8fdd8e07c9d6c1f57d62c09efd74db59fada996` (16,568 bytes, 2,029 instructions). The program
+has since changed (every instruction checks the token program and the mint's extensions; a vault may be a
+Token-2022 account): the present `build/lean_farms.so` is another file, `Proof/Built/` does not describe it
+(`make check-built` fails), and `Proof/Farm/` does not build against the present source and standard (v1.3).
+**Nothing below is proven of the present build.** What follows records what was done and how, for doing it again.
+
+The theorems in `LeanFarms/` are about the Lean source.
 
 ## Summary
 
@@ -12,7 +17,8 @@ Exit, and the pieces around it:
 | | statement | status |
 |---|---|---|
 | `Spec.Farm.exit_exits` | on every input laid out as the runtime lays it out whose instruction data begins with 3, the build's run reaches an `exit` instruction with an empty call stack (no fault, no endless loop), whatever the token program answers | **proven** (kernel, standard axioms) |
-| `Spec.Farm.lean_farms_p4_of_exit_refines` | slot P4 of the build (`FarmSafety.P4Build`, over the chains the source reaches) **if** the build refines its source on Exit inputs | proven as an implication; **its hypothesis is not proven** |
+| `Spec.Farm.lean_farms_p4_of_exit_refines` | P4 of the build's runs over the chains the *source* reaches (`FarmSafety.P4Build`; not the slot) **if** the build refines its source on Exit inputs | proven as an implication; **its hypothesis is not proven** |
+| `Spec.Farm.lean_farms_p4_of_refines` | slot P4 of the build (the standard's `P4 (ofBuild lean_farms)`, v1.2, over the chains the build reaches) **if** the whole build refines its source | proven as an implication (the standard's `P4.of_build` with `exit_exits`); **its hypothesis is not proven** |
 | the build refines its source on Exit inputs (`attempts/Exit.lean`) | the kit's `RefinesOn`, for inputs whose tag is not 0, 1 or 2 | **not proven**: the tactic closes 30 of 32 exits (kernel not run on them), the two through the token call it does not within 40 GB |
 | the build refines its source on Open, Stake, Claim inputs | | **not attempted** |
 | P1, P2, P3, P5, P6, P7 of the build | `FarmSafety.Pn.of_build` | **not proven** (need the whole refinement) |
@@ -72,11 +78,13 @@ source on Exit inputs, failure exits included (so that the build's code is the s
 is 0 on an input holding an exit call). `Proof/Farm/Forward.lean` proves that this is all that is missing
 (`P4Build.of_source`), and `lean_farms_p4_of_exit_refines` instantiates it.
 
-`P4Build` is the standard's `P4 (ofBuild p) A` with one more hypothesis, `CpiSeesContents s.cpiHandler`. The
-standard's `ofBuild` claims a run only of machines with that property, so `P4 (ofBuild p) A` as the standard
-writes it would require proving it of every machine, which is false: as stated, P4 cannot hold of any build. The
-standard should state P4 for builds with that hypothesis (or drop the conjunct from `ofBuild` and put it in
-`Machine`).
+The standard (v1.2) states P4 so that it can hold of a build: a program is the machines its runs are claimed of
+(`on`: for a build, loaded and with a handler that answers from what a call contains) and what a run does (`run`),
+and P4 assumes the first and concludes the second. In v1.1 both were one conjunction, which P4 had to prove of
+every machine: no build could have it. `P4Build reach p A` here is that P4 with the chains as a parameter: over the
+chains the build reaches it is the slot (`P4Build.slot`), over the chains the source reaches it is what the Exit
+refinement alone gives. The standard's `P4.of_build` adds the step between the two (every chain the build reaches
+the source reaches, from the refinement of the whole build), and `lean_farms_p4_of_refines` instantiates it.
 
 ## The refinement on Exit inputs: where it stands (`attempts/`)
 
@@ -125,7 +133,7 @@ or prove the transfer helper (`cpiExecTransferChecked`, instructions 364 to 444)
 * The call leaves, as above.
 
 With the four per-tag refinements and `LeanFarms.entrypoint_nz`, `FarmSafety.Pn.of_build` give P1, P2, P3, P5, P6
-and P7 of the build, and `P4Build.mono` with `Reach.of_build` gives P4 over the chains the build reaches. Only the
+and P7 of the build, and `lean_farms_p4_of_refines` gives slot P4 (over the chains the build reaches). Only the
 successful exits matter for those six (`Step.of_build` uses the refinement at exit code 0 only); P4 needs the
 failure exits of Exit as well.
 
