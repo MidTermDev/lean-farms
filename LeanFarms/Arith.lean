@@ -8,14 +8,13 @@ released: every rounding is down for the stakers and up for the vault.
 
 namespace LeanFarms
 
-/-- The schedule brought up to slot `now`: the new `(last, acc, carry)`. -/
+/-- The schedule brought up to slot `now`: the new `(last, acc, carry)`. `acc` is the reward per staked unit in
+units of `1 / scale`; `carry` is reward released and not yet in `acc`: the program keeps none (its `scale` is
+`2^64 - 1` and it passes 0), what `acc`'s rounding leaves stays in the vault. -/
 def accrueSpec (rate endSlot scale last acc carry total now : Nat) : Nat × Nat × Nat :=
   if min now endSlot ≤ last then (last, acc, carry)
   else if total = 0 then (min now endSlot, acc, carry)
-  else
-    (min now endSlot, acc + (carry + rate * (min now endSlot - last)) * scale / total,
-      carry + rate * (min now endSlot - last) -
-        ((carry + rate * (min now endSlot - last)) * scale / total * total + scale - 1) / scale)
+  else (min now endSlot, acc + (carry + rate * (min now endSlot - last)) * scale / total, 0)
 
 /-- `⌈x / S⌉ ≤ r` when `x ≤ r * S`. -/
 theorem ceil_le {x S r : Nat} (hS : 0 < S) (h : x ≤ r * S) : (x + S - 1) / S ≤ r := by
@@ -64,14 +63,9 @@ theorem accrueSpec_budget {rate endSlot scale last acc carry total now w : Nat} 
       generalize hr : carry + rate * (min now endSlot - last) = r
       generalize hinc : r * scale / total = inc
       have h1 : inc * total ≤ r * scale := by rw [← hinc]; exact Nat.div_mul_le_self _ _
-      have hused : (inc * total + scale - 1) / scale ≤ r := ceil_le hS h1
-      have h2 : inc * total ≤ (inc * total + scale - 1) / scale * scale := le_ceil_mul _ hS
-      generalize (inc * total + scale - 1) / scale = used at hused h2
       have h3 : inc * w ≤ inc * total := Nat.mul_le_mul_left _ hw
       have e1 : acc + inc - acc = inc := by omega
-      rw [e1, Nat.mul_sub, ← Nat.mul_add, hr]
-      have h4 : scale * used ≤ scale * r := Nat.mul_le_mul_left _ hused
-      have h5 : used * scale = scale * used := Nat.mul_comm _ _
+      rw [e1, Nat.mul_zero, Nat.add_zero, ← Nat.mul_add, hr, Nat.mul_comm scale r]
       omega
 
 /-- With somebody staked, `acc`'s rise alone is covered too (the case `w = 1`); with nobody, nothing rises. -/
@@ -154,5 +148,72 @@ theorem claims_accrue {rate endSlot scale start last acc carry total now paid : 
     rw [← Nat.mul_add]; congr 1; omega
   rw [e, Nat.mul_add, Nat.mul_add] at *
   omega
+
+/-! ## The pace of rewards
+
+With the program's scale `S = 2^64 - 1`, bringing the schedule up by a release of `r` reward units among `total`
+staked units, and settling a position of `a ≤ S` units, gives that position at least its share `⌊a * r / total⌋`
+less one unit, and at most its share plus one. -/
+
+/-- A settlement after `acc` rose by `⌊r * S / total⌋` credits at least the share by stake, less one unit. -/
+theorem earned_pace_lower {a r total S D : Nat} (hS : 0 < S) (ht : 0 < total) (ha : a ≤ S) :
+    a * r / total ≤ a * (D + r * S / total) / S - a * D / S + 1 := by
+  generalize hI : r * S / total = I
+  have h1 : r * S < I * total + total := by rw [← hI]; exact Nat.lt_div_mul_add ht
+  generalize hq : a * I / S = q
+  have h3 : a * I < q * S + S := by rw [← hq]; exact Nat.lt_div_mul_add hS
+  have h2 : a * r / total < q + 2 := by
+    rw [Nat.div_lt_iff_lt_mul ht]
+    refine Nat.lt_of_mul_lt_mul_right (a := S) ?_
+    have A : a * (r * S) ≤ a * (I * total + total) := Nat.mul_le_mul_left a (Nat.le_of_lt h1)
+    have B : a * I * total < (q * S + S) * total := (Nat.mul_lt_mul_right ht).mpr h3
+    have C : a * total ≤ S * total := Nat.mul_le_mul_right total ha
+    have e1 : a * (r * S) = a * r * S := by rw [Nat.mul_assoc]
+    have e2 : a * (I * total + total) = a * I * total + a * total := by rw [Nat.mul_add, Nat.mul_assoc]
+    have e3 : (q * S + S) * total = q * S * total + S * total := Nat.add_mul _ _ _
+    have e4 : (q + 2) * total * S = q * S * total + 2 * (S * total) := by
+      rw [Nat.add_mul, Nat.add_mul, Nat.mul_right_comm q total S, Nat.mul_assoc 2 total S, Nat.mul_comm total S]
+    omega
+  have h9 : a * D / S + q ≤ a * (D + I) / S := by
+    rw [Nat.le_div_iff_mul_le hS, Nat.add_mul, Nat.mul_add, ← hq]
+    exact Nat.add_le_add (Nat.div_mul_le_self _ _) (Nat.div_mul_le_self _ _)
+  omega
+
+/-- And at most the share by stake, plus one unit. -/
+theorem earned_pace_upper {a r total S D : Nat} (hS : 0 < S) (ht : 0 < total) :
+    a * (D + r * S / total) / S - a * D / S ≤ a * r / total + 1 := by
+  generalize hI : r * S / total = I
+  have h1 : I * total ≤ r * S := by rw [← hI]; exact Nat.div_mul_le_self _ _
+  -- a * I / S ≤ a * r / total
+  have h2 : a * I / S ≤ a * r / total := by
+    rw [Nat.le_div_iff_mul_le ht]
+    have h3 : a * I / S * S ≤ a * I := Nat.div_mul_le_self _ _
+    have A : a * I / S * S * total ≤ a * I * total := Nat.mul_le_mul_right total h3
+    have B : a * (I * total) ≤ a * (r * S) := Nat.mul_le_mul_left a h1
+    have e1 : a * I / S * total * S = a * I / S * S * total := Nat.mul_right_comm _ _ _
+    have e2 : a * (I * total) = a * I * total := by rw [Nat.mul_assoc]
+    have e3 : a * (r * S) = a * r * S := by rw [Nat.mul_assoc]
+    exact Nat.le_of_mul_le_mul_right (by omega : a * I / S * total * S ≤ a * r * S) hS
+  have h4 : a * (D + I) / S ≤ a * D / S + a * I / S + 1 := by
+    have x1 := Nat.lt_div_mul_add (a := a * D) hS
+    have x2 := Nat.lt_div_mul_add (a := a * I) hS
+    have : a * (D + I) / S < a * D / S + a * I / S + 1 + 1 := by
+      rw [Nat.div_lt_iff_lt_mul hS, Nat.mul_add, Nat.add_mul, Nat.add_mul, Nat.add_mul]; omega
+    omega
+  generalize a * r / total = g at h2 ⊢
+  generalize a * I / S = h at h2 h4
+  omega
+
+/-- `⌊r * S / T⌋`, as the program computes it: from the quotient and the remainder of `r` by `T`. -/
+theorem mul_div_split (r S : Nat) {T : Nat} (hT : 0 < T) : r * S / T = r / T * S + r % T * S / T := by
+  have h := Nat.div_add_mod r T
+  have e : r * S = T * (r / T * S) + r % T * S := by
+    conv => lhs; rw [← h]
+    rw [Nat.add_mul, Nat.mul_assoc]
+  rw [e, Nat.mul_add_div hT]
+
+/-- `⌊a * (x * S + y) / S⌋`, as the program computes it: whole units and fraction apart. -/
+theorem earned_split (a x y : Nat) {S : Nat} (hS : 0 < S) : a * (x * S + y) / S = a * x + a * y / S := by
+  rw [Nat.mul_add, ← Nat.mul_assoc, Nat.add_comm, Nat.add_mul_div_right _ _ hS, Nat.add_comm]
 
 end LeanFarms

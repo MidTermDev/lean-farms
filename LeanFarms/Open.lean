@@ -18,7 +18,7 @@ def budgetOf (s : SvmState) (ixPtr : Ptr) : Nat :=
 funder signed; the authority did not sign; the token program and the reward mint are ones `checkToken` accepts;
 both vaults are plain token accounts owned by the authority, and they are two accounts; the schedule starts no earlier than the clock's slot and ends
 later; the budget `rate * (end - start)` is not zero and fits in 64 bits. The record now holds the vaults, the
-schedule, the scale `⌊(2^64 - 1) / budget⌋` and an empty state. Exactly the budget moved from the funder's token
+schedule and an empty state. Exactly the budget moved from the funder's token
 account to the reward vault, by a transfer the funder signed. And the program signed a transfer (of nothing) for the
 authority with the seeds `["farm", farm key, bump]`: under Agave's signer rule the authority is the address those
 seeds derive. Nothing else changed. -/
@@ -31,6 +31,7 @@ structure OpenDone (farm funder funderTok rewardVault rewardMint auth tokProg st
   farmNew : s.readU64 (farm + 88) = 0
   funderSigned : s.readU8 (funder + 1) ≠ 0
   tokLen : 165 ≤ s.readU64 (funderTok + 80)
+  tokOwner : key s (funder + 8) = key s (funderTok + 120)
   authUnsigned : s.readU8 (auth + 1) = 0
   tokenOk : TokOk s tokProg rewardMint
   stakeVaultOk : VaultOk s stakeVault auth
@@ -46,7 +47,7 @@ structure OpenDone (farm funder funderTok rewardVault rewardMint auth tokProg st
   rate' : s'.readU64 (farm + 168) = s.readU64 (ixPtr + 2)
   start' : s'.readU64 (farm + 176) = s.readU64 (ixPtr + 10)
   end' : s'.readU64 (farm + 184) = s.readU64 (ixPtr + 18)
-  scale' : (s'.readU64 (farm + 192)).toNat = (2 ^ 64 - 1) / budgetOf s ixPtr
+  spare' : s'.readU64 (farm + 192) = 0
   last' : s'.readU64 (farm + 200) = s.readU64 (ixPtr + 10)
   acc' : s'.readU64 (farm + 208) = 0
   carry' : s'.readU64 (farm + 216) = 0
@@ -96,7 +97,7 @@ theorem open_ok {farm funder funderTok rewardVault rewardMint auth tokProg stake
   unfold openFarm loadU64 loadU8 storeU64 AccountView.readDataU8 AccountView.readDataU64 AccountView.dataLen
     AccountView.dataPtr AccountView.keyPtr at h
   simp only [ABI.accDataOffset, ABI.accKeyOffset, ABI.accDataLenOffset, fBump, fStakeVault, fRewardVault, fRate,
-    fStart, fEnd, fScale, fLast, fAcc, fCarry, fTotal, fPaid, UInt64.reduceAdd, UInt64.add_assoc, UInt64.add_zero]
+    fStart, fEnd, fSpare, fLast, fAcc, fAccW, fTotal, fPaid, UInt64.reduceAdd, UInt64.add_assoc, UInt64.add_zero]
     at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨c1, hs⟩ := requireSigner_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨c2, hs⟩ := requireWritable_ok h1; rw [hs] at h
@@ -107,6 +108,7 @@ theorem open_ok {farm funder funderTok rewardVault rewardMint auth tokProg stake
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨c5, hs⟩ := require_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨c6, hs⟩ := requireSigner_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨htl, hs⟩ := checkTokenAccount_ok h1; rw [hs] at h
+  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hown, hs⟩ := requireKey_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb
   simp only [AccountView.isSigner, ABI.accIsSignerOffset, bind_apply, rawLoadU8_apply, pure_apply,
     SvmStep.ok.injEq] at h1
@@ -147,7 +149,7 @@ theorem open_ok {farm funder funderTok rewardVault rewardMint auth tokProg stake
   store; store; store; store; store
   generalize htA : (((((t3.writeU64 (farm + 168) (s.readU64 (ixPtr + 2))).writeU64 (farm + 176)
     (s.readU64 (ixPtr + 10))).writeU64 (farm + 184) (s.readU64 (ixPtr + 18))).writeU64 (farm + 192)
-    (0xFFFFFFFFFFFFFFFF / b)).writeU64 (farm + 200) (s.readU64 (ixPtr + 10))) = tA at h
+    (0)).writeU64 (farm + 200) (s.readU64 (ixPtr + 10))) = tA at h
   store; store; store; store
   generalize ht : ((((tA.writeU64 (farm + 208) 0).writeU64 (farm + 216) 0).writeU64 (farm + 224) 0).writeU64
     (farm + 232) 0) = t at h
@@ -212,12 +214,12 @@ theorem open_ok {farm funder funderTok rewardVault rewardMint auth tokProg stake
     rw [← ht1]
     refine ⟨?_, ?_⟩ <;> rdback
   have rb : t.readU64 (farm + 168) = s.readU64 (ixPtr + 2) ∧ t.readU64 (farm + 176) = s.readU64 (ixPtr + 10) ∧
-      t.readU64 (farm + 184) = s.readU64 (ixPtr + 18) ∧ t.readU64 (farm + 192) = 0xFFFFFFFFFFFFFFFF / b ∧
+      t.readU64 (farm + 184) = s.readU64 (ixPtr + 18) ∧ t.readU64 (farm + 192) = 0 ∧
       t.readU64 (farm + 200) = s.readU64 (ixPtr + 10) ∧ t.readU64 (farm + 208) = 0 ∧ t.readU64 (farm + 216) = 0 ∧
       t.readU64 (farm + 224) = 0 ∧ t.readU64 (farm + 232) = 0 := by
     have hfi : farm.toNat + 2 ^ 24 < 2 ^ 64 := by omega
     have hA : tA.readU64 (farm + 168) = s.readU64 (ixPtr + 2) ∧ tA.readU64 (farm + 176) = s.readU64 (ixPtr + 10) ∧
-        tA.readU64 (farm + 184) = s.readU64 (ixPtr + 18) ∧ tA.readU64 (farm + 192) = 0xFFFFFFFFFFFFFFFF / b ∧
+        tA.readU64 (farm + 184) = s.readU64 (ixPtr + 18) ∧ tA.readU64 (farm + 192) = 0 ∧
         tA.readU64 (farm + 200) = s.readU64 (ixPtr + 10) := open_readbackA _ _ _ _ _ _ _ hfi htA
     have hB := open_readbackB _ _ _ _ _ _ hfi ht
     exact ⟨hB.1 ▸ hA.1, hB.2.1 ▸ hA.2.1, hB.2.2.1 ▸ hA.2.2.1, hB.2.2.2.1 ▸ hA.2.2.2.1, hB.2.2.2.2.1 ▸ hA.2.2.2.2,
@@ -227,7 +229,7 @@ theorem open_ok {farm funder funderTok rewardVault rewardMint auth tokProg stake
       p.toNat + 32 ≤ farm.toNat + 168 → key s' p = key t3 p := fun p h1 h2 h3 =>
     ((hfB'.key h1 (by omega) (by ranges)).trans (hfA.key h1 (by omega) (by ranges))).trans
       (hf3t.key h1 (by omega) (by ranges))
-  refine ⟨c1, c2, c3, by simpa using c4, by simpa using c5, c6, htl, by simpa using c7, c8, c9, c10, c11,
+  refine ⟨c1, c2, c3, by simpa using c4, by simpa using c5, c6, htl, hown, by simpa using c7, c8, c9, c10, c11,
     ⟨hstart, hend⟩, ⟨by rw [← hbud]; omega, by rw [← hbud]; exact b.toNat_lt⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     ?_, ?_, ?_, ⟨b, hbud, ?_⟩, fun cs pid hAg hns => ?_, hfsA.trans hfB'⟩
   · rw [rt _ (by addr) (by addr) (by addr) (by addr), r3 _ (by addr) (by addr) (by addr),
@@ -242,7 +244,7 @@ theorem open_ok {farm funder funderTok rewardVault rewardMint auth tokProg stake
   · rw [rt _ (by addr) (by addr) (by addr) (by addr), q1]
   · rw [rt _ (by addr) (by addr) (by addr) (by addr), q2]
   · rw [rt _ (by addr) (by addr) (by addr) (by addr), q3]
-  · rw [rt _ (by addr) (by addr) (by addr) (by addr), q4, UInt64.toNat_div, hbud]; rfl
+  · rw [rt _ (by addr) (by addr) (by addr) (by addr), q4]
   · rw [rt _ (by addr) (by addr) (by addr) (by addr), q5]
   · rw [rt _ (by addr) (by addr) (by addr) (by addr), q6]
   · rw [rt _ (by addr) (by addr) (by addr) (by addr), q7]

@@ -1,7 +1,7 @@
 import FarmSafety.Chain
 
 /-!
-# Farm Safety Standard v1.3: the slots
+# Farm Safety Standard v1.4: the slots
 
 Each slot `Pn sem A` is a statement about a whole program `sem` (`ofBuild` of a build's instruction words, or
 `ofSource` of a Lean source) and an adapter `A`. Every slot speaks of EVERY step of the program: any instruction

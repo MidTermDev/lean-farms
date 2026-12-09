@@ -62,6 +62,7 @@ theorem machine_example : Machine emptyMachine (programId emptyMachine) := by
 def Accepts (signed : Key → Prop) (pid : Key) (mem : Mem) (inv : CpiInvocation) (src mint dst auth : CpiAccountInfo) :
     Prop :=
   IsTokenProgram (bytesAt mem inv.progKeyPtr 32) ∧ inv.dataLen = 10 ∧ mem inv.dataPtr = 12 ∧
+  InInput src ∧ InInput mint ∧ InInput dst ∧ InInput auth ∧
   (decodeMetas mem inv.metasPtr inv.metasLen.toNat).map (fun m => (bytesAt mem m.keyPtr 32, m.isWritable, m.isSigner)) =
     [(bytesAt mem src.keyPtr 32, true, false), (bytesAt mem mint.keyPtr 32, false, false),
       (bytesAt mem dst.keyPtr 32, true, false), (bytesAt mem auth.keyPtr 32, false, true)] ∧
@@ -102,7 +103,7 @@ theorem model_done (signed : Key → Prop) (pid : Key) {mem : Mem} {inv : CpiInv
     split at h0
     · rename_i hacc
       rw [if_pos hacc]
-      obtain ⟨-, -, -, -, w1, w2, t1, t2, -, m1, m2, hdec, hown, -, hle, hov, -⟩ := hacc
+      obtain ⟨-, -, -, -, -, -, -, -, w1, w2, t1, t2, -, m1, m2, hdec, hown, -, hle, hov, -⟩ := hacc
       exact ⟨m1, m2, hown, hdec, w1, w2, UInt64.le_iff_toNat_le.mpr (Plain.le t1.2.1).1,
         UInt64.le_iff_toNat_le.mpr (Plain.le t2.2.1).1, hle, hov, rfl⟩
     · exact absurd (h0 : (1 : UInt64) = 0) one_ne
@@ -121,7 +122,7 @@ theorem model_signers (signed : Key → Prop) (pid : Key) : AgaveSigners (tokenM
   · rename_i src mint dst auth _
     split at h0
     · rename_i hacc
-      obtain ⟨-, -, -, hmetas, -, -, -, -, -, -, -, -, -, -, -, -, hsig⟩ := hacc
+      obtain ⟨-, -, -, -, -, -, -, hmetas, -, -, -, -, -, -, -, -, -, -, -, -, hsig⟩ := hacc
       unfold signerKeys at hk
       obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hk
       obtain ⟨hm1, hm2⟩ := List.mem_filter.mp hm
@@ -136,12 +137,12 @@ theorem model_signers (signed : Key → Prop) (pid : Key) : AgaveSigners (tokenM
   · exact absurd (h0 : (1 : UInt64) = 0) one_ne
 
 theorem model_live (signed : Key → Prop) (pid : Key) : TransferCheckedLive (tokenModel signed pid) signed pid := by
-  intro mem inv src mint dst auth prog h1 hp h2 h3 hinfos h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17
+  intro mem inv src mint dst auth prog h1 hp h2 h3 hinfos i1 i2 i3 i4 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17
   subst hp
   unfold tokenModel
   rw [hinfos]
   simp only
-  rw [if_pos ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17⟩]
+  rw [if_pos ⟨h1, h2, h3, i1, i2, i3, i4, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17⟩]
 
 /-! ## The allow-list on real bytes -/
 

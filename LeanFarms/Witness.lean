@@ -53,6 +53,7 @@ def vOf {α : Type} [Inhabited α] : SvmStep α → α
 /-! ## A call of the token model, forwards -/
 
 instance (k : Key) : Decidable (IsTokenProgram k) := by unfold IsTokenProgram; infer_instance
+instance (i : CpiAccountInfo) : Decidable (InInput i) := by unfold InInput Spec.SerialInfo; infer_instance
 instance (p : Prop) [Decidable p] (d : UInt64 → UInt8) (l : UInt64) : Decidable (Plain p d l) := by
   unfold Plain; infer_instance
 instance (d : UInt64 → UInt8) (l : UInt64) : Decidable (Mint2022Ok d l) := by unfold Mint2022Ok; infer_instance
@@ -286,7 +287,7 @@ def openWrites (farm stakeVault rewardVault : AccountView) (bump : UInt8) (rate 
   rawStoreU64 (farm + 168) rate
   rawStoreU64 (farm + 176) start
   rawStoreU64 (farm + 184) endSlot
-  rawStoreU64 (farm + 192) (18446744073709551615 / (rate * (endSlot - start)))
+  rawStoreU64 (farm + 192) 0
   rawStoreU64 (farm + 200) start
   rawStoreU64 (farm + 208) 0
   rawStoreU64 (farm + 216) 0
@@ -303,7 +304,8 @@ theorem open_run {farm funder funderTok rewardVault rewardMint auth tokProg stak
     {progId ixPtr : Ptr} {s : SvmState} {bump dec : UInt8} {rate start endSlot : UInt64}
     (c1 : s.readU8 (farm + 1) ≠ 0) (c2 : s.readU8 (farm + 2) ≠ 0) (c3 : Kit.key s (farm + 40) = Kit.key s progId)
     (c4 : s.readU64 (farm + 80) = 152) (c5 : s.readU64 (farm + 88) = 0) (c6 : s.readU8 (funder + 1) ≠ 0)
-    (c7 : 165 ≤ s.readU64 (funderTok + 80)) (c8 : s.readU8 (auth + 1) = 0)
+    (c7 : 165 ≤ s.readU64 (funderTok + 80)) (c7' : Kit.key s (funder + 8) = Kit.key s (funderTok + 120))
+    (c8 : s.readU8 (auth + 1) = 0)
     (c9 : TokOk s tokProg rewardMint)
     (c10 : VaultOk s stakeVault auth) (c11 : VaultOk s rewardVault auth)
     (c12 : Kit.key s (stakeVault + 8) ≠ Kit.key s (rewardVault + 8))
@@ -322,7 +324,7 @@ theorem open_run {farm funder funderTok rewardVault rewardMint auth tokProg stak
   unfold openFarm loadU64 loadU8 storeU64 AccountView.readDataU8 AccountView.readDataU64 AccountView.dataLen
     AccountView.dataPtr AccountView.keyPtr at h
   simp only [ABI.accDataOffset, ABI.accKeyOffset, ABI.accDataLenOffset, fBump, fStakeVault, fRewardVault, fRate,
-    fStart, fEnd, fScale, fLast, fAcc, fCarry, fTotal, fPaid, UInt64.reduceAdd, UInt64.add_assoc, UInt64.add_zero]
+    fStart, fEnd, fSpare, fLast, fAcc, fAccW, fTotal, fPaid, UInt64.reduceAdd, UInt64.add_assoc, UInt64.add_zero]
     at h
   replace h := bind_run (requireSigner_run c1) h
   replace h := bind_run (requireWritable_run c2) h
@@ -333,6 +335,7 @@ theorem open_run {farm funder funderTok rewardVault rewardMint auth tokProg stak
   replace h := bind_run (require_run (by rw [c5]; rfl)) h
   replace h := bind_run (requireSigner_run c6) h
   replace h := bind_run (checkTokenAccount_run c7) h
+  replace h := bind_run (requireKey_run c7') h
   replace h := bind_run rfl h
   simp only [ABI.accIsSignerOffset] at h
   replace h := bind_run (require_run (by rw [c8]; rfl)) h
@@ -404,7 +407,7 @@ def funderTok0 : List UInt8 := [19, 75, 168, 135, 50, 178, 95, 230, 104, 110, 11
 def rewardVault0 : List UInt8 := [19, 75, 168, 135, 50, 178, 95, 230, 104, 110, 117, 22, 55, 57, 28, 147, 13, 52, 103, 131, 86, 115, 217, 119, 95, 191, 3, 243, 104, 31, 48, 154, 96, 2, 79, 121, 207, 26, 114, 131, 52, 46, 108, 200, 132, 237, 118, 44, 84, 11, 9, 27, 213, 88, 237, 188, 85, 161, 37, 125, 171, 233, 15, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 def rewardMint0 : List UInt8 := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 66, 15, 0, 0, 0, 0, 0, 6, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 def stakeVault0 : List UInt8 := [52, 212, 121, 65, 118, 12, 232, 203, 108, 112, 68, 190, 232, 131, 162, 118, 62, 47, 96, 229, 192, 245, 79, 165, 169, 70, 120, 5, 48, 197, 79, 194, 96, 2, 79, 121, 207, 26, 114, 131, 52, 46, 108, 200, 132, 237, 118, 44, 84, 11, 9, 27, 213, 88, 237, 188, 85, 161, 37, 125, 171, 233, 15, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-def farm1 : List UInt8 := [76, 70, 65, 82, 77, 48, 48, 49, 255, 0, 0, 0, 0, 0, 0, 0, 98, 214, 125, 148, 88, 40, 26, 192, 123, 3, 219, 46, 141, 27, 17, 62, 183, 143, 211, 178, 109, 250, 142, 19, 222, 10, 94, 231, 230, 42, 81, 35, 12, 25, 14, 156, 126, 159, 72, 24, 115, 166, 138, 188, 25, 140, 143, 236, 189, 194, 241, 37, 164, 227, 227, 82, 164, 206, 85, 16, 208, 111, 205, 211, 5, 0, 0, 0, 0, 0, 0, 0, 232, 3, 0, 0, 0, 0, 0, 0, 208, 7, 0, 0, 0, 0, 0, 0, 150, 33, 142, 117, 113, 27, 13, 0, 232, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+def farm1 : List UInt8 := [76, 70, 65, 82, 77, 48, 48, 49, 255, 0, 0, 0, 0, 0, 0, 0, 98, 214, 125, 148, 88, 40, 26, 192, 123, 3, 219, 46, 141, 27, 17, 62, 183, 143, 211, 178, 109, 250, 142, 19, 222, 10, 94, 231, 230, 42, 81, 35, 12, 25, 14, 156, 126, 159, 72, 24, 115, 166, 138, 188, 25, 140, 143, 236, 189, 194, 241, 37, 164, 227, 227, 82, 164, 206, 85, 16, 208, 111, 205, 211, 5, 0, 0, 0, 0, 0, 0, 0, 232, 3, 0, 0, 0, 0, 0, 0, 208, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 232, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 def funderTok1 : List UInt8 := [19, 75, 168, 135, 50, 178, 95, 230, 104, 110, 117, 22, 55, 57, 28, 147, 13, 52, 103, 131, 86, 115, 217, 119, 95, 191, 3, 243, 104, 31, 48, 154, 167, 53, 134, 254, 193, 76, 115, 67, 155, 219, 201, 190, 158, 185, 2, 51, 77, 198, 156, 61, 4, 214, 82, 125, 104, 192, 11, 253, 25, 72, 207, 137, 184, 46, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 def rewardVault1 : List UInt8 := [19, 75, 168, 135, 50, 178, 95, 230, 104, 110, 117, 22, 55, 57, 28, 147, 13, 52, 103, 131, 86, 115, 217, 119, 95, 191, 3, 243, 104, 31, 48, 154, 96, 2, 79, 121, 207, 26, 114, 131, 52, 46, 108, 200, 132, 237, 118, 44, 84, 11, 9, 27, 213, 88, 237, 188, 85, 161, 37, 125, 171, 233, 15, 9, 136, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 /-- The input, as the runtime serializes it: the count, the eight accounts (flags, key, owner, lamports, data
@@ -528,7 +531,7 @@ theorem open_s0 : entrypoint Spec.inputStart s0 =
   obtain ⟨e0, e1, e2, e3, e4, e5, e6, e7⟩ := ent
   rw [e0, e1, e2, e3, e4, e5, e6, e7, dptr, dlen]
   exact open_run (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) ⟨Or.inl (by decide +kernel), by decide +kernel⟩ (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) ⟨Or.inl (by decide +kernel), by decide +kernel⟩ (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel)
@@ -545,7 +548,7 @@ set_option maxHeartbeats 0 in
 /-- The token model accepts the first call: each of its seventeen checks, evaluated by Lean's kernel on the frame. -/
 theorem accepts1 : AcceptsCall sg pid (stOf f1) (vOf f1).1 (vOf f1).2.1 (vOf f1).2.2
     (if (vOf f1).2.2 == 0 then 0 else 1) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   all_goals decide +kernel
 
 theorem call1 : tokenTransferChecked a6 a2 a4 a3 a1 (5 * (2000 - 1000)) 6 sP = .ok () s2 :=
@@ -564,7 +567,7 @@ set_option maxHeartbeats 0 in
 /-- The token model accepts the second call; the last check is that the seeds passed derive the authority. -/
 theorem accepts2 : AcceptsCall sg pid (stOf f2) (vOf f2).1 (vOf f2).2.1 (vOf f2).2.2
     (if (vOf f2).2.2 == 0 then 0 else 1) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   all_goals decide +kernel
 
 theorem afterCall_handler (t : SvmState) (ix infos sp sl : UInt64) :

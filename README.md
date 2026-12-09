@@ -5,7 +5,7 @@ cannot do. It is meant as the first entry of the Lean Farms directory: a protoco
 
 * `LeanFarms/Program.lean`: the program (about 300 lines). It compiles to sBPF with
   [lean-svm](https://github.com/aeyakovenko/lean-svm) through [lean-solana-kit](https://github.com/MidTermDev/lean-solana-kit).
-* `standard/`: the Farm Safety Standard v1.3, seven statements (P1 to P7) any farm can be checked against, and
+* `standard/`: the Farm Safety Standard v1.4, seven statements (P1 to P7) any farm can be checked against, and
   `standard/README.md`, which says what they mean, what they assume and what they do not cover.
 * `LeanFarms/*.lean`: the proofs that this farm's source meets all seven.
 * `tests/`: the program run in LiteSVM against the real SPL Token, Token-2022 and associated-token programs, with
@@ -38,11 +38,13 @@ Things worth knowing before using it:
 * **Wrapped SOL vaults are refused.**
 * **Rewards released while nobody is staked belong to nobody.** They stay in the reward vault for ever, as does
   anything sent to a vault from outside and what rounding leaves. Every rounding is in the vault's favour.
-* **The budget fixes the precision.** The reward-per-staked-unit accumulator is a 64-bit fixed-point number whose
-  scale is the largest with `budget * scale < 2^64`. No reward computation of a farm can then overflow. Rewards
-  are handed out in steps of `total staked / scale` units, a fraction `total staked / 2^64` of the budget each;
-  what one step cannot hand out is carried to the next.
-* **A position is an account its staker creates** (96 bytes, owned by the program) and signs for when first used;
+* **Rewards accrue every slot, to every staker at once.** The reward per staked unit is kept to 1/(2^64 - 1) of a
+  reward unit, for every budget, every stake up to 2^64 - 1 and every length of schedule: there is no step to wait
+  for and none to time a stake around. Each update of the schedule and each settlement rounds down, by less than
+  one base unit of reward a position (`pace`, below). No reward computation of a farm in a state it can reach
+  should overflow (the per-unit figure is at most the budget, and what a position has earned is at most the
+  budget); that is an argument, not a theorem: only Exit's success is proven, and Exit does no reward arithmetic.
+* **A position is an account its staker creates** (104 bytes, owned by the program) and signs for when first used;
   a farm likewise (152 bytes). Their rent is not returned: there is no instruction to close them.
 * **The token's own powers remain.** A mint authority can inflate a token and a freeze authority can freeze a
   vault. The farm cannot rule that out; look at the mints.
@@ -68,7 +70,9 @@ Each of a farm's two tokens is a token of SPL Token or of Token-2022; a farm may
   an associated token account of Token-2022 is), whose token owner is the farm's authority, initialized, not
   frozen, not native, with no delegate and no close authority. Only its token owner can add an extension to a
   token account, set a delegate or close it, and the authority signs nothing but this program's transfers.
-* **Users' accounts.** Any token account (at least 165 bytes: none of the program's own records). An extension that
+* **Users' accounts.** Any token account (at least 165 bytes: none of the program's own records). The account a
+  Stake takes from, and the one an Open is funded from, must be the signer's own (its token-owner field is the
+  signer): a delegate of somebody else's account cannot stake or fund from it (error 8). An extension that
   makes the token program refuse a transfer blocks that user's instruction and nothing else: an Exit to an account
   that requires memos fails, and the same position exits to another account; a Stake from an account with a CPI
   guard fails.
@@ -76,7 +80,7 @@ Each of a farm's two tokens is a token of SPL Token or of Token-2022; a farm may
   refuses and nothing moves.
 
 Errors: 1 wrong vault, 2 wrong farm, 3 wrong owner, 4 bad schedule, 5 bad vault, 6 the authority signed, 7 a mint
-with an extension that is not allowed; the rest are Solana's (`IncorrectProgramId` for a token program that is
+with an extension that is not allowed, 8 the token account taken from is not the signer's own; the rest are Solana's (`IncorrectProgramId` for a token program that is
 neither, `InvalidAccountData` for a user's token account shorter than 165 bytes, and so on).
 
 ## Build and test
@@ -89,6 +93,21 @@ make test     # every instruction and refusal, and a random run checked against 
 make proofs   # check the standard and the farm's theorems; print the axioms each rests on
 make prove    # the bytecode step (PROVING.md): at present of the build before Token-2022, to be redone
 ```
+
+`make test` uses the token programs LiteSVM carries. The same suite runs against the builds deployed on mainnet,
+read from the chain into `tests/fixtures/mainnet/`:
+
+```
+MAINNET_ELF=tests/fixtures/mainnet cargo run --release --manifest-path tests/Cargo.toml
+```
+
+| program | file | bytes | sha256 |
+|---|---|---|---|
+| Token-2022 (`TokenzQd…`) | `token2022.so` | 611,056 | `3dde54d202caa2d10514fd58a154df5f26f07643f9f5fd0402ff08084f0cb954` |
+| SPL Token (`Tokenkeg…`, p-token) | `ptoken.so` | 108,600 | `8190d3f7ceb6cb7a7a8d8924bff89f9f611e15ce1f806f2b6237f3311a98f697` |
+
+So what the standard assumes of Token-2022 (`TransferChecked2022Spec`) was read from the source of spl-token-2022
+8.0.1 and checked by behaviour against that deployed build: every test passes against both.
 
 On a shared machine every Lean build runs through `scripts/run.sh`: niced, four threads, a hard memory cap.
 
@@ -107,6 +126,7 @@ Of the **source** (`LeanFarms.entrypoint`), by Lean's kernel, on Lean's three st
 | `p5` | `Safety` | `FarmSafety.P5`: a farm never pays or owes more than it was funded with, and the funding is a real deposit |
 | `p4` | `Exit` | `FarmSafety.P4`: an Exit signed by the position's owner succeeds and returns the whole stake, whatever the reward state holds |
 | `p6` | `Safety` | `FarmSafety.P6`: no step changes any account's lamports, owner or data length: the farm moves tokens (SPL Token, and Token-2022 mints on the allow-list) and nothing else |
+| `pace` | `Safety` | a property of this farm, not a slot: on an unchanged record, between two slots of the schedule, what a position is owed rises by at least `⌊amount * rate * (s2 - s1) / total⌋ - 1`: its share by stake of what the schedule released, less one base unit. With P1 (a step of others does not lower what one is owed) that is at most one unit lost a position an update |
 | `p7` | `Safety` | `FarmSafety.P7`: a position is owed its settled rewards plus its stake times the rise of the farm's one per-unit figure, rounded down; no step rewrites a position's record in its favour |
 
 `standard/README.md` lists what these assume: the model of the runtime's input, SPL Token's `TransferChecked` as
@@ -117,6 +137,18 @@ accounts, and for P4 that a token program does not refuse a valid transfer.
 `LeanFarms/Sanity.lean` evaluates the allow-list on real bytes: the mainnet mint account of $LEAN is allowed
 (`lean_mint_allowed`) and the program's own check accepts it (`lean_mint_checked`); a mint with a transfer fee is
 not allowed (`fee_mint_refused`).
+
+## What the program does not protect from
+
+* **A freeze authority** on either mint can freeze a vault or a user's account; a frozen stake vault stops every
+  Exit. ($LEAN and lSOL have none.)
+* **The stake token's mint authority** can mint itself stake tokens, stake them and take most of the rewards
+  (lSOL's is its stake pool).
+* **A change of Token-2022.** The program on chain can be upgraded by its maintainers; what is argued and tested
+  here is the build above. A farm that stakes an SPL Token (as lSOL) does not need Token-2022 to exit.
+* **Exit forfeits rewards not claimed.** Send Claim and Exit together.
+* **Rewards released while nobody is staked** stay in the reward vault for ever.
+* **The binary.** Nothing is proven of `build/lean_farms.so`; it is tested.
 
 ## What is not proven
 

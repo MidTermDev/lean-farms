@@ -150,6 +150,8 @@ macro_rules
       | with_reducible apply nz_clockSlot
       | with_reducible apply nz_accrue
       | with_reducible apply nz_settle
+      | with_reducible apply nz_priorAmount
+      | with_reducible apply nz_priorRewards
       | with_reducible apply nz_openFarm
       | with_reducible apply nz_stakePos
       | with_reducible apply nz_stake
@@ -203,8 +205,20 @@ theorem nz_checkPos (a b c : AccountView) (p : Ptr) : NZ (checkPos a b c p) := b
 theorem nz_checkVault (a b : AccountView) : NZ (checkVault a b) := by unfold checkVault; nz_basic
 theorem nz_checkTokenAccount (a : AccountView) : NZ (checkTokenAccount a) := by unfold checkTokenAccount; nz_basic
 theorem nz_clockSlot : NZ clockSlot := by unfold clockSlot; nz_basic
-theorem nz_accrue (a b c d e f g h : UInt64) : NZ (accrue a b c d e f g h) := by unfold accrue; nz_basic
-theorem nz_settle (a b c d e : UInt64) : NZ (settle a b c d e) := by unfold settle; nz_basic
+theorem nz_accrue (d : Ptr) (now : UInt64) : NZ (accrue d now) := by
+  unfold accrue
+  refine nz_bind (nz_loadU64 _ _) fun _ => nz_bind (nz_loadU64 _ _) fun _ => nz_bind (nz_loadU64 _ _) fun _ =>
+    nz_bind (nz_loadU64 _ _) fun _ => nz_bind (nz_loadU64 _ _) fun _ => nz_bind (nz_loadU64 _ _) fun _ => ?_
+  dsimp only
+  refine nz_ite (nz_pure _) (nz_ite (nz_pure _) ?_)
+  refine nz_bind (nz_checkedMul64 _ _) fun _ => nz_bind (nz_mulDiv64 _ _ _) fun _ =>
+    nz_bind (nz_checkedAdd64 _ _) fun _ => ?_
+  exact nz_ite (nz_bind (nz_checkedAdd64 _ _) fun _ => nz_pure _) (nz_pure _)
+theorem nz_settle (p : Ptr) (a b : UInt64) : NZ (settle p a b) := by unfold settle; nz_basic
+theorem nz_priorAmount (n : UInt64) (p : Ptr) : NZ (priorAmount n p) := by
+  unfold priorAmount; exact nz_ite (nz_pure _) (nz_loadU64 _ _)
+theorem nz_priorRewards (n : UInt64) (p : Ptr) (a b : UInt64) : NZ (priorRewards n p a b) := by
+  unfold priorRewards; exact nz_ite (nz_pure _) (nz_settle _ _ _)
 theorem nz_openFarm (a b c d e f g h : AccountView) (p i : Ptr) : NZ (openFarm a b c d e f g h p i) := by
   unfold openFarm; nz_basic
 theorem nz_stakePos (a b c : AccountView) (p : Ptr) : NZ (stakePos a b c p) := by unfold stakePos; nz_basic
