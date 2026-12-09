@@ -51,13 +51,26 @@ export function instructionsOf(tx) {
   return { keys, list: out };
 }
 
+/** The indices the market's own Submits logged, in order: only lines written while the market is the running
+ * program (another program in the same transaction can log the same text). */
+function marketSubmitIndices(logs, market) {
+  const out = [], stack = [];
+  for (const l of logs || []) {
+    let x;
+    if ((x = /^Program (\w+) invoke \[\d+\]$/.exec(l))) stack.push(x[1]);
+    else if (/^Program \w+ (success|failed)/.test(l)) stack.pop();
+    else if (stack.at(-1) === market) out.push(...submitIndices([l]));
+  }
+  return out;
+}
+
 /** The market's and treasury's instructions in one transaction, decoded, plus the plain transfers it makes
  * (System transfer, Token-2022 transferChecked) for top-ups. Submit indices are paired with the Submits in order. */
 export function eventsOf(tx, sig, { market, treasury }) {
   if (!tx || tx.meta?.err) return [];
   const { keys, list } = instructionsOf(tx);
   const base = { sig, slot: tx.slot, time: tx.blockTime ?? null };
-  const indices = submitIndices(tx.meta?.logMessages);
+  const indices = marketSubmitIndices(tx.meta?.logMessages, market);
   const bal = (k) => { const i = keys.indexOf(k); return i < 0 ? null : { pre: BigInt(tx.meta.preBalances[i]), post: BigInt(tx.meta.postBalances[i]) }; };
   const tok = (k) => {
     const i = keys.indexOf(k), f = (l) => (l || []).find((x) => x.accountIndex === i);

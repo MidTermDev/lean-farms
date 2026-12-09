@@ -6,7 +6,11 @@
 // bounty funded and cancelled, an expiry refund and a cancel. Every balance is checked to the lamport and base unit,
 // from the transactions' own balance records. The payer of every transaction this script sends is DEPLOYER, so the
 // other accounts move only by what the programs do. The actors are fresh keys, swept back to DEPLOYER at the end.
-//   RPC, API (the backend), KEYS (role key files), DEPLOYER, REWARD (lamports of a SOL bounty; 1 SOL, devnet 0.1)
+// The checker builds by allow-list (DESIGN.md §3.11): the sponsors sign their statement uploads, the scenario
+// writes its sponsors and provers to ALLOW_FILE (the checker's LPM_ALLOW), and one prover left off the list shows
+// that its proof is stored and waits.
+//   RPC, API (the backend), KEYS (role key files), DEPLOYER, REWARD (lamports of a SOL bounty; 1 SOL, devnet 0.1),
+//   ALLOW_FILE
 import { readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -15,6 +19,8 @@ import * as M from '../web/src/market.js';
 import { rpcClient, buildTransaction, signer, checkRecord, sha256 } from '../server/chain.mjs';
 import { tar } from '../server/test/tar.mjs';
 import { verifyReceipt } from '../checker/common.mjs';
+import { readTar, checkPackage } from '../web/src/pkg.js';
+import { gunzipSync } from 'node:zlib';
 
 const E = process.env, repo = join(dirname(fileURLToPath(import.meta.url)), '..'), corpus = join(repo, 'checker/corpus');
 const rpc = rpcClient(E.RPC ?? 'https://api.devnet.solana.com'), API = E.API ?? 'http://127.0.0.1:18080';
@@ -72,7 +78,9 @@ async function until(what, f, seconds = 1800) {
   throw new Error(`timed out waiting for ${what}`);
 }
 const get = async (p) => (await fetch(API + p)).json();
-const postGz = async (p, body) => { const r = await fetch(API + p, { method: 'POST', headers: { 'content-type': 'application/gzip' }, body }); return { status: r.status, json: await r.json() }; };
+const postGz = async (p, body, headers = {}) => { const r = await fetch(API + p, { method: 'POST', headers: { 'content-type': 'application/gzip', ...headers }, body }); return { status: r.status, json: await r.json() }; };
+/** The headers of a statement upload signed by `k` (market.js uploadMessage). */
+const signedBy = (k, statementHash) => ({ 'x-wallet': k.publicKey, 'x-signature': M.b58encode(k.sign(M.uploadMessage(C.cluster, statementHash))) });
 
 // ---------------------------------------------------------------- packages and archives from the corpus
 const pkgOf = (name, list) => tar(list.map((p) => ({ path: p, data: readFileSync(join(corpus, 'statements', name, p)) })));
@@ -89,8 +97,10 @@ check('the fee vault is the treasury config; the treasury points at the market c
 const envHash = C.environments[0].env_hash;
 
 const actor = () => signer(randomBytes(32));
-const seeds = Object.fromEntries(['sponsor', 'sponsorL', 'p1', 'p2', 'p3', 'y1', 'y2', 'y3', 'y4'].map((n) => [n, randomBytes(32)]));
+const seeds = Object.fromEntries(['sponsor', 'sponsorL', 'p1', 'p2', 'p3', 'y1', 'y2', 'y3', 'y4', 'outsider'].map((n) => [n, randomBytes(32)]));
 const A = Object.fromEntries(Object.entries(seeds).map(([n, s]) => [n, signer(s)]));
+// the wallets the checker builds for: the sponsors and the provers, not the outsider
+if (E.ALLOW_FILE) writeFileSync(E.ALLOW_FILE, [A.sponsor, A.sponsorL, A.p1, A.p2, A.p3].map((k) => k.publicKey).join('\n') + '\n');
 // the actors' keys, so that a run that stops half way can be swept back (ACTORS: a file, mode 600)
 if (E.ACTORS) writeFileSync(E.ACTORS, JSON.stringify(Object.fromEntries(Object.entries(seeds).map(([n, s]) => [n, [...s]]))), { mode: 0o600 });
 const tadmin = key('treasury-admin'), admin = key('admin');
@@ -98,6 +108,7 @@ log('funding the actors and the service keys');
 await send('fund', [M.transfer({ from: payer.publicKey, to: A.sponsor.publicKey, lamports: 3n * REWARD + 30_000_000n }),
   M.transfer({ from: payer.publicKey, to: A.sponsorL.publicKey, lamports: 20_000_000n }),
   M.transfer({ from: payer.publicKey, to: A.p1.publicKey, lamports: REWARD / 10n + 1_000_000n }),
+  M.transfer({ from: payer.publicKey, to: A.outsider.publicKey, lamports: 1_000_000n }),
   ...(await Promise.all([['cranker', 50_000_000n], ['buyback', 20_000_000n], ['checker', 50_000_000n], ['treasury-admin', 20_000_000n]]
     .map(async ([n, min]) => [pub(n), min - await lamports(pub(n))]))).filter(([, d]) => d > 0n).map(([to, d]) => M.transfer({ from: payer.publicKey, to, lamports: d }))]);
 const ataL = M.ataAddress(A.sponsorL.publicKey, mint), ataY3 = M.ataAddress(A.y3.publicKey, mint);
@@ -106,10 +117,15 @@ await send('$LEAN for the $LEAN sponsor', [M.createAta({ payer: payer.publicKey,
 
 log('statements: upload, then wait for the preflight records');
 const S = {};
-for (const [n, gz] of Object.entries(PKG)) {
-  const r = await postGz('/api/statements', gz);
-  check(`statement ${n} uploaded`, r.status === 200, JSON.stringify(r.json));
-  S[n] = r.json;
+{
+  const first = await postGz('/api/statements', PKG.toy); // unsigned: stored, and it waits
+  if (C.checking === 'allow-list') check('an unsigned statement upload is stored and waits (no job)', first.json.job === null && /waiting for the checker/.test(first.json.waiting ?? ''), JSON.stringify(first.json));
+  for (const [n, gz] of Object.entries(PKG)) {
+    const hash = (await checkPackage(readTar(gunzipSync(gz)))).statementHash;
+    const r = await postGz('/api/statements', gz, signedBy(n === 'counter' ? A.sponsorL : A.sponsor, hash));
+    check(`statement ${n} uploaded, signed by its sponsor`, r.status === 200 && r.json.statement_hash === hash, JSON.stringify(r.json));
+    S[n] = r.json;
+  }
 }
 for (const n of Object.keys(PKG)) {
   const st = await until(`preflight of ${n}`, async () => { const s = await get(`/api/statements/${S[n].statement_hash}`); return s.preflight && s; });
@@ -162,6 +178,8 @@ async function submit(B, prover, payee, archive) {
 }
 const subs = [await submit(B3, A.p2, A.y4.publicKey, ARC.honestToy), await submit(B1, A.p1, A.y1.publicKey, ARC.sorry),
   await submit(B1, A.p2, A.y2.publicKey, ARC.honestToy), await submit(B2, A.p3, ataY3, ARC.honestCounter)];
+// a wallet that is not on the allow-list commits an honest proof to B1 too (index 2), naming a listed wallet as payee
+const out = await submit(B1, A.outsider, A.p1.publicKey, ARC.honestToy);
 {
   const bad = await postGz(`/api/submissions/${B1.address}/0/archive`, ARC.honestToy);
   check('an archive that is not the committed one is refused at upload', bad.status === 400, JSON.stringify(bad.json));
@@ -169,6 +187,12 @@ const subs = [await submit(B3, A.p2, A.y4.publicKey, ARC.honestToy), await submi
 for (const s of subs) {
   const r = await until('the backend to see the Submit', async () => { const x = await postGz(`/api/submissions/${s.B.address}/${s.index}/archive`, s.archive); return x.status === 404 ? null : x; }, 120);
   check(`reveal ${s.B.name.split(' ')[0]} #${s.index}: receipt signed by the backend's key`, r.status === 200 && verifyReceipt(r.json, C.receipt_key) && r.json.receipt.archive_sha256 === sha256(s.archive).toString('hex'), JSON.stringify(r.json));
+}
+
+if (C.checking === 'allow-list') {
+  const r = await until('the backend to see the outsider\'s Submit', async () => { const x = await postGz(`/api/submissions/${B1.address}/${out.index}/archive`, out.archive); return x.status === 404 ? null : x; }, 120);
+  const s = (await get(`/api/bounties/${B1.address}`)).submission_list[out.index];
+  check('a proof committed by a wallet that is not on the allow-list: stored with a receipt, shown as waiting', r.status === 200 && verifyReceipt(r.json, C.receipt_key) && /waiting for the checker/.test(r.json.waiting ?? '') && s.status === 'waiting', JSON.stringify(r.json));
 }
 
 // B3: the checker awards it; the admin vetoes inside the window
@@ -241,6 +265,10 @@ let bought;
 
 // the backend's view, and the record chain
 await sleep(8000);
+if (C.checking === 'allow-list') {
+  const s = (await get(`/api/bounties/${B1.address}`)).submission_list[out.index];
+  check('the outsider\'s proof was never built: no verdict, still waiting', s.verdict === null && s.status === 'waiting', JSON.stringify(s));
+}
 const views = await Promise.all([B1, B2, B3, B5].map((B) => get(`/api/bounties/${B.address}`)));
 check('the backend shows B1 and B2 released, B3 refunded, B5 cancelled', views.map((v) => v.closed?.how).join() === 'released,released,refunded,cancelled', views.map((v) => v.closed?.how).join());
 const recs = (await get('/api/verdicts?after=' + '0'.repeat(64) + '&limit=500')).records;

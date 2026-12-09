@@ -22,7 +22,7 @@ export async function boot({ port = 18000 + Math.floor(Math.random() * 900), rev
   writeFileSync(envs, JSON.stringify([{ name: "lean-4.36.0-kit-0.2.0", digest: `sha256:${ENV_HASH}`, contents: "Lean 4.36.0; lean-solana-kit v0.2.0 (Kit, Spec); lean-svm 0b534f9" }]));
   const child = spawn(process.execPath, [path.join(here, "..", "index.mjs")], {
     env: { PATH: process.env.PATH, PORT: String(port), RPC_URL: rpc.url, CLUSTER: "devnet", MARKET_PROGRAM: W.market, MARKET_CONFIG: W.config, TREASURY_PROGRAM: W.treasury,
-      TREASURY_CONFIG: W.tconfig, REVEAL_WINDOW: String(reveal), DATA_DIR: data, CHECKER_TOKEN: TOKEN, POLL_MS: "400", ENVS_FILE: envs, ...env },
+      TREASURY_CONFIG: W.tconfig, REVEAL_WINDOW: String(reveal), DATA_DIR: data, CHECKER_TOKEN: TOKEN, POLL_MS: "400", ENVS_FILE: envs, ALLOW_LIST: "open", ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const out = [];

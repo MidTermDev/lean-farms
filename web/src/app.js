@@ -33,8 +33,8 @@ async function rawRpc(method, params) {
   if (j.error) throw new Error(j.error.message);
   return j.result;
 }
-async function postGzip(path, bytes) {
-  const r = await fetch(API + path, { method: "POST", headers: { "Content-Type": "application/gzip" }, body: bytes, signal: AbortSignal.timeout(180000) });
+async function postGzip(path, bytes, headers = {}) {
+  const r = await fetch(API + path, { method: "POST", headers: { "Content-Type": "application/gzip", ...headers }, body: bytes, signal: AbortSignal.timeout(180000) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `the backend answered ${r.status}`);
   return j;
@@ -140,7 +140,28 @@ function onWallet() {
   c.classList.toggle("on", !!user);
   c.innerHTML = user ? `<span class="dot"></span>${short(user.toBase58())}` : "Connect";
   c.title = user ? "Disconnect" : "";
+  loadInvited().then(() => { if (viewOf()[0] === "post") renderPost(); });
   route();
+}
+
+/** Is the connected wallet one the checker builds for? (true when checking is open to all; null when unknown) */
+let invited = null;
+async function loadInvited() {
+  invited = null;
+  if (C.checking !== "allow-list") { invited = true; return; }
+  if (!user) return;
+  try { invited = !!(await getJson(`/api/allowed?wallet=${user.toBase58()}`)).allowed; } catch {}
+}
+const WAITING = () => C.waiting_note || "waiting for the checker";
+/** The headers that tie a statement upload to the connected wallet: its signature (signMessage) over
+ * market.js uploadMessage. Null if there is no wallet, it cannot sign messages, or the user declines. */
+async function uploadSignature(statementHash) {
+  const f = wallet?.features["solana:signMessage"];
+  if (!user || !f) return null;
+  try {
+    const [out] = await f.signMessage({ account, message: M.uploadMessage(C.cluster, statementHash) });
+    return { "X-Wallet": user.toBase58(), "X-Signature": M.b58encode(out.signature) };
+  } catch { return null; }
 }
 
 const toIx = (m) => new TransactionInstruction({ programId: new PublicKey(m.programId), keys: m.keys.map((k) => ({ pubkey: new PublicKey(k.pubkey), isSigner: k.isSigner, isWritable: k.isWritable })), data: Buffer.from(m.data) });
@@ -299,7 +320,7 @@ function renderBounty() {
   const subRows = subs.map((s) => {
     const mine = me && (s.prover === me || s.payee === me), canReveal = s.status === "committed" && s.reveal_by > now();
     return `<tr><td class="num">#${s.index}</td><td>${acctLink(s.payee)}${mine ? ' <span class="chip">you</span>' : ""}</td><td class="hide-s">${rel(s.time)}</td>
-      <td>${pill(s.status)}${s.status === "committed" ? `<br><small class="note">reveal ${clock(s.reveal_by)}</small>` : ""}${s.verdict?.reason ? `<br><small class="note">${esc(s.verdict.reason)}</small>` : ""}</td>
+      <td>${pill(s.status)}${s.status === "committed" ? `<br><small class="note">reveal ${clock(s.reveal_by)}</small>` : ""}${s.waiting ? `<br><small class="note">${esc(s.waiting)}</small>` : ""}${s.verdict?.reason ? `<br><small class="note">${esc(s.verdict.reason)}</small>` : ""}</td>
       <td>${s.verdict ? `<button class="linkbtn" data-record="${s.verdict.hash}">record</button>${s.verdict.log_sha256 ? ` · <a href="${API}/api/logs/${s.verdict.log_sha256}" target="_blank" rel="noopener">log</a>` : ""}` : ""}
         ${canReveal && (mine || myPending.some((p) => p.index === s.index)) ? `<button class="smallbtn" data-reveal="${s.index}">Upload archive</button>` : ""}
         ${s.archive_sha256 && b.state === "closed" ? ` · <a href="${API}/api/archives/${s.archive_sha256}">archive</a>` : ""} ${txLink(s.sig)}</td></tr>`;
@@ -325,11 +346,11 @@ function renderBounty() {
             <h3 style="margin-top:6px"><span class="tag">preflight</span>Flags</h3>${flagList(pf.flags)}
             <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="note">Sanity theorems:</span>${["satisfiable", "discriminates"].map((k) => `<span class="chip" style="${pf.sanity?.[k] ? "background:color-mix(in srgb,var(--ok) 16%,var(--paper));color:var(--ok-ink)" : ""}">${k} ${pf.sanity?.[k] ? "✓" : "–"}</span>`).join("")}
             <button class="linkbtn note" data-record="${b.preflight?.hash || st?.preflight?.hash}">the signed preflight record</button></div>`
-            : `<div class="msg warn">${st ? "Waiting for the checker's preflight." : "This statement's package was not uploaded to this backend: only its hash is known."}</div>`}
+            : `<div class="msg warn">${st ? (st.waiting ? `Not preflighted yet: ${esc(st.waiting)}.` : "Waiting for the checker's preflight.") : "This statement's package was not uploaded to this backend: only its hash is known."}</div>`}
         </div>
         <div class="card panel"><h3><span class="tag">proofs</span>Submissions</h3>
           ${subs.length ? `<table class="t"><thead><tr><th>#</th><th>payee</th><th class="hide-s">committed</th><th>status</th><th></th></tr></thead><tbody>${subRows}</tbody></table>` : `<p class="note">No submission yet.</p>`}
-          <p class="note">The lowest index that passes wins, once every lower index is rejected or lapsed. A commitment not revealed within ${span(b.reveal_window || C.reveal_window || 0)} lapses.</p>
+          <p class="note">The lowest index that passes wins, once every lower index is rejected or lapsed. A commitment not revealed within ${span(b.reveal_window || C.reveal_window || 0)} lapses.${C.checking === "allow-list" ? " During the devnet beta the checker builds proofs from invited wallets only; a proof from any other wallet is stored and waits, and the indices after it wait with it." : ""}</p>
         </div>
         <div class="card panel"><h3><span class="tag">history</span>Timeline</h3>
           <ul class="tline">${events.map((e) => `<li><time>${e.t ? date(e.t) : "–"}</time><span>${e.html} ${e.sig ? txLink(e.sig) : ""}${e.rec ? `<button class="linkbtn note" data-record="${e.rec}">record</button>` : ""}</span></li>`).join("")}</ul>
@@ -408,6 +429,7 @@ function openSubmit(b, index = null) {
   $("arcInfo").innerHTML = ""; $("subInfo").innerHTML = ""; $("arcFile").value = "";
   $("payeeField").hidden = index != null;
   $("payee").value = user ? (b.kind === "lean" ? ataOf(user, C.lean_mint).toBase58() : user.toBase58()) : "";
+  if (user && invited === false) $("subInfo").innerHTML = `<div class="msg warn">This wallet is not invited to the devnet beta's checker: your proof will be committed and stored, then it waits (${esc(WAITING())}).</div>`;
   subStep(0);
   renderSubmit();
   $("submitDialog").showModal();
@@ -465,7 +487,8 @@ $("subGo").onclick = () => runButton($("subGo"), async () => {
     try {
       const r = await postGzip(`/api/submissions/${b.address}/${index}/archive`, f.bytes);
       subStep(4);
-      $("subInfo").innerHTML = `<div class="msg ok">Revealed as #${index} at ${date(r.receipt.uploaded)}. The checker builds it next; its verdict appears on the bounty page.</div>`;
+      $("subInfo").innerHTML = r.waiting ? `<div class="msg warn">Revealed as #${index} at ${date(r.receipt.uploaded)} and stored: ${esc(r.waiting)}.</div>`
+        : `<div class="msg ok">Revealed as #${index} at ${date(r.receipt.uploaded)}. The checker builds it next; its verdict appears on the bounty page.</div>`;
       $("subGo").hidden = true;
       setTimeout(() => { $("subGo").hidden = false; }, 4000);
       break;
@@ -479,10 +502,10 @@ $("subGo").onclick = () => runButton($("subGo"), async () => {
 
 // ------------------------------------------------------------------ post
 
-const post = { file: null, pkg: null, statement: null, pf: null, token: "sol", polling: 0 };
+const post = { file: null, pkg: null, statement: null, pf: null, waiting: null, signed: false, token: "sol", polling: 0 };
 function postStep(n) { [...$("postSteps").children].forEach((li, i) => { li.className = i < n ? "done" : i === n ? "now" : ""; }); }
 dropZone($("pkgDrop"), $("pkgFile"), async (file) => {
-  Object.assign(post, { file: null, pkg: null, statement: null, pf: null });
+  Object.assign(post, { file: null, pkg: null, statement: null, pf: null, waiting: null, signed: false });
   $("pfInfo").innerHTML = ""; $("terms").hidden = true;
   try {
     const f = await readFile(file, LIMITS.package);
@@ -493,27 +516,41 @@ dropZone($("pkgDrop"), $("pkgFile"), async (file) => {
     $("pkgInfo").innerHTML = `<div class="msg ok">${pkg.files.length} files · statement <code>${shortHash(pkg.statementHash)}</code> · ${pkg.buildHash ? "pins <b>program.so</b>: a bytecode statement" : "no program.so: a model-level statement"}</div>
       <div class="filelist">${pkg.files.map((x) => `<div><span>${esc(x.path)}</span><span>${x.data.length} B</span></div>`).join("")}</div>`;
     postStep(1);
-    $("pfInfo").innerHTML = `<div class="msg"><span class="spin"></span>Uploading the package…</div>`;
-    const r = await postGzip("/api/statements", f.bytes);
-    post.statement = r.statement_hash;
-    pollPreflight(++post.polling);
+    await uploadPackage();
   } catch (e) { $("pkgInfo").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; }
   renderPost();
 });
+/** Uploads the chosen package, signed by the connected wallet when it can sign a message (that signature is what
+ * ties the package to a wallet for the checker's allow-list), then follows its preflight. */
+async function uploadPackage() {
+  const f = post.file;
+  $("pfInfo").innerHTML = `<div class="msg"><span class="spin"></span>${user && wallet?.features["solana:signMessage"] ? "Sign the upload in your wallet (a message, not a transaction)…" : "Uploading the package…"}</div>`;
+  const headers = await uploadSignature(post.pkg.statementHash);
+  const r = await postGzip("/api/statements", f.bytes, headers || {});
+  post.statement = r.statement_hash; post.signed = !!headers; post.waiting = r.waiting || null;
+  pollPreflight(++post.polling);
+}
 async function pollPreflight(n) {
   while (n === post.polling && post.statement) {
     try {
       const s = await getJson(`/api/statements/${post.statement}`);
-      if (s.preflight) { post.pf = { ...JSON.parse(s.preflight.record), hash: s.preflight.hash, subject: s.subject }; break; }
-      $("pfInfo").innerHTML = `<div class="msg"><span class="spin"></span>Waiting for the checker's preflight (${esc(s.job_state || "queued")}). It builds the statement, has both kernels check it, and probes it for 120 s each way: usually a few minutes.</div>`;
+      if (s.preflight) { post.pf = { ...JSON.parse(s.preflight.record), hash: s.preflight.hash, subject: s.subject }; post.waiting = null; break; }
+      post.waiting = s.waiting || null;
+      if (s.waiting) {
+        $("pfInfo").innerHTML = `<div class="msg warn"><b>Stored, not preflighted:</b> ${esc(s.waiting)}. ${post.signed ? "Your wallet signed this upload, and it is not on the checker's list yet." : "The checker preflights a package only when an invited wallet has signed its upload."}
+          You can still post the bounty: its statement will show as waiting, and proofs for it wait too.${!post.signed && user && wallet?.features["solana:signMessage"] ? ' <button class="smallbtn" id="pkgSign" type="button">Sign the upload</button>' : ""}</div>`;
+        if ($("pkgSign")) $("pkgSign").onclick = () => uploadPackage().catch((e) => { $("pfInfo").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; });
+        $("terms").hidden = false;
+        renderPost();
+      } else $("pfInfo").innerHTML = `<div class="msg"><span class="spin"></span>Waiting for the checker's preflight (${esc(s.job_state || "queued")}). It builds the statement, has both kernels check it, and probes it for 120 s each way: usually a few minutes.</div>`;
     } catch (e) { $("pfInfo").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; }
-    await sleep(4000);
+    await sleep(post.waiting ? 15000 : 4000);
   }
   renderPost();
 }
 function postBlock() {
   const pf = post.pf;
-  if (!pf) return "the preflight";
+  if (!pf) return post.waiting ? null : "the preflight"; // a waiting statement can be posted without a preflight
   if (pf.result === "refused") return "refused";
   if (pf.subject === "bytecode" && pf.chain_match === "differs") return "chain";
   return null;
@@ -580,6 +617,7 @@ async function renderMine() {
 async function renderChecker() {
   const e0 = C.environments || [];
   $("ckFacts").innerHTML = `<div><span>Checker key</span><b>${acctLink(C.checker)}</b></div><div><span>Code</span><b><code>${esc(C.checker_commit || "–")}</code></b></div>
+    ${C.checking === "allow-list" ? `<div><span>Checking</span><b>by invitation<br><small class="note">Devnet beta: uploads from other wallets are stored and wait${user ? `; this wallet is ${invited ? "invited" : invited === false ? "not invited" : "…"}` : ""}.</small></b></div>` : ""}
     <div><span>Reveal window</span><b>${span(C.reveal_window || 0)}</b></div><div><span>Grace / veto</span><b>${C.grace != null ? `${span(C.grace)} / ${span(C.delay)}` : "–"}</b></div>
     <div><span>Records</span><b>${C.records ?? "–"}</b></div>${e0.map((e) => `<div><span>Environment</span><b><code>${esc(e.name)}</code><br><small class="note"><code>${shortHash(e.env_hash)}</code></small></b></div>`).join("")}`;
   $("watchCmd").textContent = `node scripts/watch.mjs --rpc <your RPC URL> --api ${API || location.origin} --market ${C.market_program} --config ${C.config} --once`;
@@ -666,6 +704,7 @@ $("tExpiry").value = new Date(Date.now() + 30 * 86400000 - new Date().getTimezon
 (async () => {
   try { C = { ...C, ...(await getJson("/api/config")) }; } catch (e) { toast("The backend did not answer", e.message, "bad"); }
   $("cluster").textContent = C.cluster;
+  loadInvited();
   route();
   setTimeout(async () => {
     const w = usable().find((x) => x.name === store.get("lpm.wallet", ""));

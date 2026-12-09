@@ -6,19 +6,28 @@
 //           POST /api/statements (a .tar.gz, Content-Type application/gzip)   GET /api/statements/:hash
 //           POST /api/submissions/:bounty/:index/archive (a .tar.gz)          GET /api/verdicts?bounty=&after=
 //           GET  /api/verdicts/:hash  /api/logs/:hash  /api/archives/:sha256  /api/treasury   POST /api/rpc
+//           GET  /api/allowed?wallet=
 // Internal (Authorization: Bearer CHECKER_TOKEN): GET /internal/jobs?role=build|sign&limit=  GET /internal/files/:sha256
-//           POST /internal/jobs/:id/export   POST /internal/jobs/:id/result
+//           POST /internal/jobs/:id/export   POST /internal/jobs/:id/result   PUT /internal/allow
+//
+// The allow-list (DESIGN.md §3.11): every upload is stored, but a job for the checker is made, and handed out, only
+// when the wallets behind it are on the list: a statement package's by a signature over its statement hash (headers
+// X-Wallet and X-Signature on the upload), a submission's by the signer of its Submit transaction. Anything else
+// shows as waiting. The list comes from the checker (PUT /internal/allow, kept on the volume; none until it is
+// told), or from ALLOW_LIST (addresses separated by commas; "open": no restriction).
 //
 // Environment: PORT, RPC_URL, CLUSTER (devnet | mainnet-beta), MARKET_PROGRAM, MARKET_CONFIG, TREASURY_PROGRAM,
-// TREASURY_CONFIG, REVEAL_WINDOW (s), DATA_DIR, CHECKER_TOKEN, RECEIPT_KEY (a 64-hex seed or a keypair file; else an
-// ephemeral key), ALLOWED_ORIGINS, LISTING_MIN_SOL, LISTING_MIN_LEAN, ENVS_FILE, POLL_MS, CRANK_KEY, BUYBACK_KEY,
-// RELEASE_EVERY, BUYBACK_EVERY (the cranks' periods, s).
+// TREASURY_CONFIG, REVEAL_WINDOW (s), DATA_DIR, CHECKER_TOKEN, RECEIPT_KEY (a 64-hex seed or a keypair file; else a
+// key made on first start and kept in DATA_DIR/receipt.seed), ALLOWED_ORIGINS, ALLOW_LIST, LISTING_MIN_SOL,
+// LISTING_MIN_LEAN, ENVS_FILE, POLL_MS, CRANK_KEY, BUYBACK_KEY, RELEASE_EVERY, BUYBACK_EVERY (the cranks' periods, s;
+// the cranks can also run apart from the backend: scripts/crank.mjs).
 
 import http from "node:http";
 import { randomBytes, timingSafeEqual, createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, existsSync, writeFileSync, renameSync, createWriteStream, createReadStream, statSync, unlinkSync } from "node:fs";
+import path from "node:path";
 import { gunzipSync } from "node:zlib";
-import { rpcClient, eventsOf, signer, checkRecord, signedBytes, sha256 } from "./chain.mjs";
+import { rpcClient, eventsOf, signer, checkRecord, signedBytes, sha256, verify58 } from "./chain.mjs";
 import * as M from "../web/src/market.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "../web/src/pkg.js";
 import { startCranks } from "./crank.mjs";
@@ -32,17 +41,24 @@ const MARKET = env.MARKET_PROGRAM || "", CONFIG = env.MARKET_CONFIG || "";
 const TREASURY = env.TREASURY_PROGRAM || "", TCONFIG = env.TREASURY_CONFIG || "";
 const R = Number(env.REVEAL_WINDOW || (CLUSTER === "devnet" ? 600 : 7200));
 const DATA = env.DATA_DIR || "./data";
-const ORIGINS = (env.ALLOWED_ORIGINS || "https://proofs.leanclient.app").split(",");
+const ORIGINS = (env.ALLOWED_ORIGINS || "https://proofs.leanclient.app").split(",").map((o) => o.trim()).filter(Boolean);
 const LISTING = { sol: BigInt(env.LISTING_MIN_SOL || 100_000_000), lean: BigInt(env.LISTING_MIN_LEAN || 10_000_000_000) };
 const POLL_MS = Number(env.POLL_MS || 10000);
 const TOKEN = env.CHECKER_TOKEN || "";
-const receiptKey = env.RECEIPT_KEY ? signer(/^[0-9a-f]{64}$/i.test(env.RECEIPT_KEY) ? Buffer.from(env.RECEIPT_KEY, "hex") : env.RECEIPT_KEY) : signer(randomBytes(32));
+mkdirSync(`${DATA}/files`, { recursive: true });
+// the key that signs upload receipts: given, or made here once and kept on the volume (so receipts outlive a restart)
+const receiptKey = env.RECEIPT_KEY ? signer(/^[0-9a-f]{64}$/i.test(env.RECEIPT_KEY) ? Buffer.from(env.RECEIPT_KEY, "hex") : env.RECEIPT_KEY) : (() => {
+  const f = path.join(DATA, "receipt.seed");
+  if (!existsSync(f)) writeFileSync(f, randomBytes(32).toString("hex"), { mode: 0o600, flag: "wx" });
+  return signer(Buffer.from(readFileSync(f, "utf8").trim(), "hex"));
+})();
+const WAITING = "waiting for the checker (devnet beta: checking is by invitation)";
+const ALLOW_FIXED = env.ALLOW_LIST != null && env.ALLOW_LIST !== "";
 const ENVS = (() => {
   for (const f of [env.ENVS_FILE, new URL("../checker/envs.json", import.meta.url).pathname]) if (f && existsSync(f)) try { return JSON.parse(readFileSync(f, "utf8")); } catch {}
   return [{ name: "lean-4.36.0-kit-0.2.0", digest: null, contents: "Lean 4.36.0, lean-solana-kit v0.2.0 (Kit, Spec), lean-svm 0b534f9" }];
 })().map((e) => ({ ...e, env_hash: e.env_hash || (e.digest ? String(e.digest).replace(/^sha256:/, "") : null) }));
 if (!MARKET || !CONFIG) console.log("MARKET_PROGRAM and MARKET_CONFIG are not set: nothing is indexed");
-mkdirSync(`${DATA}/files`, { recursive: true });
 
 const now = () => Math.floor(Date.now() / 1000);
 const refuse = (status, message) => Object.assign(new Error(message), { status, visitor: true });
@@ -55,6 +71,8 @@ const S = {
   subs: new Map(), // "bounty:index" → { bounty, index, prover, payee, commitment, sig, slot, time, upload, award }
   statements: new Map(), // statement_hash → { files, meta, buildHash, packageSha256, title, uploaded, preflight }
   jobs: new Map(), records: [], recordBy: new Map(), logs: new Set(), seen: new Set(), cursors: {}, treasuryEvents: [],
+  // the allow-list: null means no restriction; a Set, only its wallets (empty until the checker tells, or ALLOW_LIST)
+  allow: env.ALLOW_LIST === "open" ? null : new Set(ALLOW_FIXED ? env.ALLOW_LIST.split(",").map((a) => a.trim()).filter(M.isKey) : []),
 };
 const LOG = `${DATA}/state.jsonl`;
 const persist = (entry) => appendFileSync(LOG, JSON.stringify(entry, (_, v) => (typeof v === "bigint" ? v.toString() : v)) + "\n");
@@ -70,6 +88,7 @@ function apply(x) {
       let s = S.subs.get(x.key);
       if (!s) S.subs.set(x.key, (s = { ...x.sub }));
       if (x.upload !== undefined) s.upload = x.upload;
+      if (x.job) s.upload = { ...s.upload, job: x.job };
       if (x.lapseJob) s.lapseJob = x.lapseJob;
       return;
     }
@@ -81,6 +100,7 @@ function apply(x) {
       return;
     }
     case "log": S.logs.add(x.hash); return;
+    case "allow": if (!ALLOW_FIXED) S.allow = new Set(x.wallets); return;
   }
 }
 
@@ -184,6 +204,7 @@ async function indexOnce() {
   if (TREASURY && TCONFIG) await indexTreasury();
   S.indexedAt = now();
   queueLapses();
+  queueAllowed();
 }
 
 async function indexTreasury() {
@@ -210,8 +231,11 @@ async function lookNow(addr) {
   return l.running;
 }
 
+/** One pass at a time; after a pass that failed (the node's rate limit, mostly) the next waits, doubling up to two minutes. */
+let failures = 0, notBefore = 0;
 function keepIndexing() {
-  if (!indexing) indexing = indexOnce().catch((e) => console.log("indexing:", e.message)).finally(() => { indexing = null; });
+  if (indexing || Date.now() < notBefore) return indexing;
+  indexing = indexOnce().then(() => { failures = 0; }, (e) => { notBefore = Date.now() + Math.min(120000, POLL_MS * 2 ** ++failures); console.log("indexing:", e.message); }).finally(() => { indexing = null; });
   return indexing;
 }
 
@@ -249,14 +273,16 @@ function subStatus(s, b) {
   if (s.upload) {
     const j = S.jobs.get(s.upload.job);
     if (v?.result === "error") return "retrying";
-    return !j || j.state === "queued" ? (j?.role === "sign" ? "built" : "revealed") : j.role === "build" ? "building" : "checking";
+    if (!j) return "waiting"; // stored, no job: a wallet behind it is not on the allow-list (WAITING)
+    return j.state === "queued" ? (j.role === "sign" ? "built" : "revealed") : j.role === "build" ? "building" : "checking";
   }
   return s.time != null && now() >= s.time + R ? "lapsed" : "committed";
 }
 function subView(s, b) {
   const v = verdictsOf(b.address, s.index).at(-1);
+  const status = subStatus(s, b);
   return { index: s.index, prover: s.prover, payee: s.payee, commitment: s.commitment, sig: s.sig, slot: s.slot, time: s.time,
-    reveal_by: s.time != null ? s.time + R : null, status: subStatus(s, b),
+    reveal_by: s.time != null ? s.time + R : null, status, waiting: status === "waiting" ? WAITING : null,
     archive_sha256: s.upload?.archive_sha256 ?? null, uploaded: s.upload?.uploaded ?? null, files: s.upload?.files ?? null,
     verdict: v ? { hash: v.hash, result: v.result, reason: v.reason, log_sha256: v.log_sha256 } : null };
 }
@@ -268,7 +294,8 @@ function statementView(hash) {
   if (!st) return null;
   const pf = st.preflight ? S.recordBy.get(st.preflight) : null;
   return { title: st.title, campaign: st.meta?.campaign ?? null, env: st.meta?.env ?? null, cluster: st.meta?.cluster ?? null, verify: st.meta?.verify ?? null,
-    subject: subjectOf(st, pf), flags: pf?.flags ?? null, preflight: pf ? pf.hash : null, preflight_result: pf?.result ?? null };
+    subject: subjectOf(st, pf), flags: pf?.flags ?? null, preflight: pf ? pf.hash : null, preflight_result: pf?.result ?? null,
+    waiting: !pf && !st.job ? WAITING : null };
 }
 function bountyView(b, full = false) {
   const a = b.account || {}, p = b.post || {};
@@ -301,6 +328,7 @@ function configView() {
   return { cluster: CLUSTER, market_program: MARKET, config: CONFIG, treasury_program: TREASURY || null, treasury_config: TCONFIG || null,
     admin: c?.admin ?? null, checker: c ? M.checkerAt(c, now()) : null, next_checker: c?.nextChecker ?? null, next_from: c?.nextFrom || null, fee_vault: c?.feeVault ?? null, lean_mint: c?.leanMint ?? null, lean_decimals: c?.leanDecimals ?? 6,
     delay: c?.delay ?? null, grace: c?.grace ?? null, reveal_window: R, environments: ENVS, listing_min: { sol: LISTING.sol.toString(), lean: LISTING.lean.toString() },
+    checking: S.allow === null ? "open" : "allow-list", waiting_note: S.allow === null ? null : WAITING,
     receipt_key: receiptKey.publicKey, checker_commit: S.records.at(-1)?.checker_commit ?? null, indexed_through: S.indexedAt, records: S.records.length };
 }
 
@@ -327,20 +355,74 @@ function newJob(fields) {
 const updateJob = (job, change) => record({ t: "job", job: { ...job, ...change } });
 const envHashOf = (name) => ENVS.find((e) => e.name === name)?.env_hash ?? null;
 
-async function postStatement(bytes) {
+// ---- the allow-list: who an upload is from, and the one place jobs for built code are made ----
+
+const allowed = (wallet) => S.allow === null || (!!wallet && S.allow.has(wallet));
+/** What a wallet signs to upload a statement package (market.js uploadMessage; the checker verifies the same
+ * signature itself, checker/common.mjs). */
+const uploadMessage = (statementHash) => M.uploadMessage(CLUSTER, statementHash);
+/** The listed wallets that signed a statement's upload, with their signatures (all its signers when open). */
+const vouchers = (st) => Object.entries(st?.auth || {}).filter(([w]) => allowed(w)).map(([wallet, signature]) => ({ wallet, signature }));
+const statementAllowed = (st) => !!st && (S.allow === null || vouchers(st).length > 0);
+const submissionAllowed = (s) => allowed(s.prover) && statementAllowed(S.statements.get(statementOf(s.bounty)));
+function statementOf(addr) { const b = S.bounties.get(addr); return b?.account?.statementHash ?? b?.post?.statementHash ?? null; }
+/** May this job be handed to the checker now? (The list can shrink after a job was made.) A lapse job builds nothing. */
+function jobAllowed(j) {
+  if (j.lapsed) return true;
+  if (j.type === "preflight") return statementAllowed(S.statements.get(j.statement_hash));
+  const s = S.subs.get(`${j.bounty}:${j.index}`);
+  return !!s && submissionAllowed(s);
+}
+/** Jobs for the stored uploads that have none and whose wallets are on the list: after an upload, after each pass
+ * of the indexer, and when the list changes. Preflight and check jobs are made nowhere else. */
+function queueAllowed() {
+  for (const [hash, st] of S.statements) {
+    if (st.job || !statementAllowed(st)) continue;
+    const job = newJob({ type: "preflight", role: "sign", statement_hash: hash, env: st.meta.env, env_hash: envHashOf(st.meta.env), package_sha256: st.packageSha256 });
+    record({ t: "stmt", s: { statementHash: hash, job: job.id } });
+  }
+  for (const [key, s] of S.subs) {
+    if (!s.upload || s.upload.job || !submissionAllowed(s)) continue;
+    const b = S.bounties.get(s.bounty), a = b?.account || {}, p = b?.post || {};
+    const job = newJob({ type: "check", role: "build", bounty: s.bounty, index: s.index, statement_hash: a.statementHash ?? p.statementHash, env_hash: a.envHash ?? p.envHash,
+      archive_sha256: s.upload.archive_sha256, upload_receipt: s.upload.receipt });
+    record({ t: "up", key, sub: s, job: job.id });
+  }
+}
+function setAllow(wallets) {
+  if (!Array.isArray(wallets) || wallets.length > 10000 || !wallets.every(M.isKey)) throw refuse(400, "wallets: at most 10,000 addresses");
+  if (ALLOW_FIXED) return { ok: true, fixed: true, wallets: S.allow ? S.allow.size : null };
+  const list = [...new Set(wallets)].sort();
+  if (list.join() !== [...S.allow].sort().join()) { record({ t: "allow", wallets: list }); console.log(`allow-list: ${list.length} wallets`); queueAllowed(); }
+  return { ok: true, wallets: S.allow.size };
+}
+
+async function postStatement(bytes, wallet = null, signature = null) {
   const pkg = await checkPackage(tarOf(bytes, LIMITS.package)).catch((e) => { throw e.visitor ? e : refuse(400, e.message); });
   if (!ENVS.some((e) => e.name === pkg.meta.env)) throw refuse(400, `bounty.json: unknown environment "${pkg.meta.env}" (known: ${ENVS.map((e) => e.name).join(", ")})`);
   if (pkg.meta.cluster !== CLUSTER) throw refuse(400, `bounty.json: this market runs on ${CLUSTER}`);
+  if (wallet != null || signature != null) {
+    let sig = null; try { sig = M.b58decode(String(signature)); } catch {}
+    if (!M.isKey(wallet) || sig?.length !== 64 || !verify58(wallet, uploadMessage(pkg.statementHash), sig)) throw refuse(400, "X-Signature is not X-Wallet's signature over this package's upload message");
+  }
   const old = S.statements.get(pkg.statementHash);
-  if (old?.job) return { statement_hash: pkg.statementHash, job: old.job, build_hash: old.buildHash, meta: old.meta };
-  const packageSha256 = putFile(bytes);
-  for (const f of pkg.files) putFile(f.data);
-  const readme = new TextDecoder().decode(pkg.files.find((f) => f.path === "README.md").data);
-  const title = (readme.match(/^#+\s*(.+)$/m)?.[1] || readme.split("\n").find((l) => l.trim()) || "").trim().slice(0, 140);
-  const job = newJob({ type: "preflight", role: "sign", statement_hash: pkg.statementHash, env: pkg.meta.env, env_hash: envHashOf(pkg.meta.env), package_sha256: packageSha256 });
-  record({ t: "stmt", s: { statementHash: pkg.statementHash, files: pkg.files.map((f) => ({ path: f.path, sha256: f.sha256, size: f.data.length })), meta: pkg.meta,
-    buildHash: pkg.buildHash, packageSha256, title, uploaded: now(), job: job.id, preflight: null } });
-  return { statement_hash: pkg.statementHash, job: job.id, build_hash: pkg.buildHash, meta: pkg.meta };
+  if (!old) {
+    const packageSha256 = putFile(bytes);
+    for (const f of pkg.files) putFile(f.data);
+    const readme = new TextDecoder().decode(pkg.files.find((f) => f.path === "README.md").data);
+    const title = (readme.match(/^#+\s*(.+)$/m)?.[1] || readme.split("\n").find((l) => l.trim()) || "").trim().slice(0, 140);
+    record({ t: "stmt", s: { statementHash: pkg.statementHash, files: pkg.files.map((f) => ({ path: f.path, sha256: f.sha256, size: f.data.length })), meta: pkg.meta,
+      buildHash: pkg.buildHash, packageSha256, title, uploaded: now(), job: null, preflight: null, auth: {} } });
+  }
+  // who signed the upload: at most 16 wallets kept, a listed one taking the place of one that is not
+  const auth = { ...S.statements.get(pkg.statementHash).auth };
+  if (wallet && !auth[wallet]) {
+    const out = Object.keys(auth).length < 16 ? null : allowed(wallet) ? Object.keys(auth).find((w) => !allowed(w)) : undefined;
+    if (out !== undefined) { if (out) delete auth[out]; auth[wallet] = String(signature); record({ t: "stmt", s: { statementHash: pkg.statementHash, auth } }); }
+  }
+  queueAllowed();
+  const st = S.statements.get(pkg.statementHash);
+  return { statement_hash: pkg.statementHash, job: st.job, build_hash: st.buildHash, meta: st.meta, waiting: !st.job && !st.preflight ? WAITING : null };
 }
 
 function getStatement(hash) {
@@ -352,8 +434,8 @@ function getStatement(hash) {
     return { ...f, text: textual && hasFile(f.sha256) ? readFileSync(fileOf(f.sha256), "utf8") : null };
   });
   return { statement_hash: hash, files, meta: st.meta, build_hash: st.buildHash, title: st.title, uploaded: st.uploaded, job: st.job,
-    job_state: S.jobs.get(st.job)?.state ?? null, preflight: pf ? recordView(pf) : null, kernel_print: pf?.kernel_print ?? null,
-    subject: subjectOf(st, pf), flags: pf?.flags ?? null };
+    job_state: st.job ? S.jobs.get(st.job)?.state ?? null : pf ? null : "waiting", waiting: !pf && !st.job ? WAITING : null, signed_by: Object.keys(st.auth || {}),
+    preflight: pf ? recordView(pf) : null, kernel_print: pf?.kernel_print ?? null, subject: subjectOf(st, pf), flags: pf?.flags ?? null };
 }
 
 async function postArchive(addr, index, bytes) {
@@ -376,11 +458,10 @@ async function postArchive(addr, index, bytes) {
   // the receipt the signer checks the upload time by (§3.5 S1): its bytes are exactly this JSON, in this order
   const r = { v: 1, kind: "receipt", bounty: addr, index, archive_sha256: sha, uploaded: t };
   const receipt = { receipt: r, signature: M.b58encode(receiptKey.sign(signedBytes(sha256(Buffer.from(JSON.stringify(r))), "receipt"))), signer: receiptKey.publicKey };
-  const a = b.account || {}, p = b.post || {};
-  const job = newJob({ type: "check", role: "build", bounty: addr, index, statement_hash: a.statementHash ?? p.statementHash, env_hash: a.envHash ?? p.envHash,
-    archive_sha256: sha, upload_receipt: receipt });
-  record({ t: "up", key: `${addr}:${index}`, sub: s, upload: { archive_sha256: sha, uploaded: t, files, receipt, job: job.id } });
-  return receipt;
+  // stored; its job is made by queueAllowed, now or when the wallets behind it are on the allow-list
+  record({ t: "up", key: `${addr}:${index}`, sub: s, upload: { archive_sha256: sha, uploaded: t, files, receipt, job: null } });
+  queueAllowed();
+  return S.subs.get(`${addr}:${index}`).upload.job ? receipt : { ...receipt, waiting: WAITING };
 }
 
 /** A submission not revealed within R gets a job for the signer, which records it as lapsed (§3.5 S4). */
@@ -400,14 +481,15 @@ function takeJobs(role, limit) {
   const t = now(), out = [];
   for (const j of S.jobs.values()) {
     if (out.length >= limit) break;
-    if (j.role !== role || j.state === "done" || (j.not_before && t < j.not_before)) continue;
+    if (j.role !== role || j.state === "done" || (j.not_before && t < j.not_before) || !jobAllowed(j)) continue;
     if (j.state === "taken" && t < j.taken_at + LEASE[role]) continue;
     updateJob(j, { state: "taken", taken_at: t });
     out.push(S.jobs.get(j.id));
   }
   return out.map((j) => ({ id: j.id, type: j.type, bounty: j.bounty, index: j.index, statement_hash: j.statement_hash, env_hash: j.env_hash, env: j.env ?? null,
     archive_sha256: j.archive_sha256, upload_receipt: j.upload_receipt, statement_file: j.package_sha256 ?? S.statements.get(j.statement_hash)?.packageSha256 ?? null,
-    export_sha256: j.export_sha256 ?? null, log_sha256: j.log_sha256 ?? null, exit_code: j.exit_code ?? null, lapsed: !!j.lapsed }));
+    export_sha256: j.export_sha256 ?? null, log_sha256: j.log_sha256 ?? null, exit_code: j.exit_code ?? null, lapsed: !!j.lapsed,
+    statement_auth: vouchers(S.statements.get(j.statement_hash)) }));
 }
 
 /** The build host's output for a job (checker/common.mjs api() is the client): application/octet-stream with headers
@@ -549,13 +631,26 @@ async function relay(body, ip) {
   }
   if (method === "getMultipleAccounts" && !(Array.isArray(params[0]) && params[0].length <= 100)) return fail(id, "at most 100 accounts at a time");
   if (method === "getSignatureStatuses" && !(Array.isArray(params[0]) && params[0].length <= 50)) return fail(id, "at most 50 signatures at a time");
+  // the node's rate limits are shared by every visitor (one address upstream): the same read asked again within two
+  // seconds is answered from here, and a 429 from the node is tried again twice, backing off
+  const ckey = method === "sendTransaction" ? null : method + JSON.stringify(params), hit = ckey && relayCache.get(ckey);
+  if (hit && Date.now() - hit.at < 2000) return { status: 200, json: { ...hit.json, id } };
   try {
-    const r = await fetch(RPC_URL_FOR_RELAY, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }), signal: AbortSignal.timeout(15000) });
-    const parts = []; let size = 0;
-    for await (const c of r.body) { size += c.length; if (size > maxAnswer(method)) return fail(id, "the answer is too large to pass on", -32000); parts.push(c); }
-    return { status: r.status, raw: Buffer.concat(parts) };
+    for (let i = 0; ; i++) {
+      const r = await fetch(RPC_URL_FOR_RELAY, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }), signal: AbortSignal.timeout(15000) });
+      if (r.status === 429 && i < 2) { await r.body?.cancel().catch(() => {}); await new Promise((ok) => setTimeout(ok, 400 * 3 ** i)); continue; }
+      const parts = []; let size = 0;
+      for await (const c of r.body) { size += c.length; if (size > maxAnswer(method)) return fail(id, "the answer is too large to pass on", -32000); parts.push(c); }
+      const raw = Buffer.concat(parts);
+      if (ckey && r.status === 200 && raw.length <= 65536) {
+        let json = null; try { json = JSON.parse(raw); } catch {}
+        if (json && !json.error) { if (relayCache.size >= 2000) relayCache.clear(); relayCache.set(ckey, { at: Date.now(), json }); }
+      }
+      return { status: r.status, raw };
+    }
   } catch { return { status: 502, json: { jsonrpc: "2.0", id, error: { code: -32000, message: "the RPC node did not answer" } } }; }
 }
+const relayCache = new Map(); // method + params → { at, json }
 
 // ------------------------------------------------------------------ http
 
@@ -570,7 +665,7 @@ function cors(req, res) {
   const o = req.headers.origin;
   if (o && (ORIGINS.includes(o) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(o))) {
     res.setHeader("Access-Control-Allow-Origin", o); res.setHeader("Vary", "Origin");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS"); res.setHeader("Access-Control-Allow-Headers", "Content-Type, solana-client");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS"); res.setHeader("Access-Control-Allow-Headers", "Content-Type, solana-client, X-Wallet, X-Signature");
     res.setHeader("Access-Control-Max-Age", "86400");
   }
 }
@@ -647,7 +742,7 @@ async function route(req, res, url, ip) {
     if (!slot(uploads, ip, res, 4, 1)) return send(res, 503, { error: "busy: try again in a moment" });
     const body = await readBody(req, LIMITS.package.gz, 120000);
     if (body == null) return send(res, 413, { error: "a package is at most 5 MB" });
-    return send(res, 200, await postStatement(body));
+    return send(res, 200, await postStatement(body, req.headers["x-wallet"] ?? null, req.headers["x-signature"] ?? null));
   }
   if ((m = /^\/api\/statements\/([0-9a-f]{64})\/package$/.exec(p)) && get) {
     // the package as uploaded (statements are public): what checker/local-check.sh takes
@@ -695,6 +790,10 @@ async function route(req, res, url, ip) {
     res.writeHead(200, { "Content-Type": "application/gzip", "Content-Disposition": `attachment; filename="${m[1].slice(0, 12)}.tar.gz"`, "X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=31536000, immutable" });
     return createReadStream(fileOf(m[1])).pipe(res);
   }
+  if (p === "/api/allowed" && get) {
+    const w = q.get("wallet");
+    return send(res, 200, { wallet: w, allowed: M.isKey(w) && allowed(w), checking: S.allow === null ? "open" : "allow-list" });
+  }
   if (p === "/api/treasury" && get) {
     const t = S.treasury;
     const fees = t ? (BigInt(t.lamports) - BigInt(t.base)).toString() : null;
@@ -719,6 +818,12 @@ async function route(req, res, url, ip) {
       const role = q.get("role");
       if (role !== "build" && role !== "sign") return send(res, 400, { error: "role=build|sign" });
       return send(res, 200, { jobs: takeJobs(role, Math.max(1, Math.min(20, Number(q.get("limit")) || 1))) });
+    }
+    if (p === "/internal/allow" && req.method === "PUT") {
+      const raw = await readBody(req, 1 << 20, 30000);
+      if (raw == null) return send(res, 413, { error: "too large" });
+      let body; try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
+      return send(res, 200, setAllow(body?.wallets));
     }
     if ((m = /^\/internal\/files\/([0-9a-f]{64})$/.exec(p)) && get) {
       if (!hasFile(m[1])) return send(res, 404, { error: "no such file" });
@@ -763,6 +868,6 @@ server.on("clientError", (_e, socket) => { if (socket.writable) socket.end("HTTP
 process.on("unhandledRejection", (e) => console.log("unhandled:", e?.message || e));
 
 replay();
-server.listen(PORT, () => console.log(`lean-proof-market backend on :${PORT}, ${CLUSTER}, upstream ${RPC.host}, receipt key ${receiptKey.publicKey}`));
+server.listen(PORT, () => console.log(`lean-proof-market backend on :${PORT}, ${CLUSTER}, upstream ${RPC.host}, receipt key ${receiptKey.publicKey}, checking ${S.allow === null ? "open" : `by allow-list (${S.allow.size} wallets${ALLOW_FIXED ? ", fixed" : ""})`}`));
 if (MARKET && CONFIG) { keepIndexing(); setInterval(keepIndexing, POLL_MS); }
 startCranks({ S, RPC, M, MARKET, CONFIG, TREASURY, TCONFIG, CLUSTER, env });

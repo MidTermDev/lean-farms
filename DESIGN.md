@@ -834,6 +834,51 @@ bounty no longer OPEN fails.
 Provers run the same pipeline locally: `checker/local-check.sh STATEMENT ARCHIVE` runs B2-B3 and S3 in the
 environment image (no signing), so a prover knows the verdict before committing.
 
+### 3.11 The devnet beta: checking by allow-list
+
+The public devnet deployment (§5.1) keeps its checker on this box, whose sandbox is rootful Docker next to a
+validator and wallets (§3.6, §3.10). The owner's rule for it (2026-12-09): anyone may browse, post and submit, but
+**the checker builds code only from wallets on an allow-list**; every other upload is stored and shown as "waiting
+for the checker (devnet beta: checking is by invitation)" until the checker has a server of its own.
+
+* **The list** is a file on the checker machine, one address per line (`#` starts a comment):
+  `~/.config/lean-proof-market/devnet/allow.txt`, the checker's `LPM_ALLOW`. It is read again for every job, so an
+  edit takes effect without a restart. `LPM_ALLOW=open` means no restriction (tests; a checker on its own server);
+  unset, neither checker process starts.
+* **Which wallet an upload is from.** A *submission*: the signer of its Submit transaction (the instruction's first
+  account, which the program requires to sign). The commitment in that instruction binds the archive's sha256, so
+  the bytes built are the bytes that wallet committed to; naming a listed wallet as payee gives nothing. A
+  *statement package*: a wallet's signature (wallet-standard `solana:signMessage`) over
+  `"Lean Proof Market (<cluster>)\nI am uploading this statement package for the checker's preflight.\nstatement: <statement_hash hex>\n"`
+  (`market.js uploadMessage`), sent with the upload as headers `X-Wallet` and `X-Signature` (base58). The statement
+  hash covers every file of the package, so the signature cannot be moved to other code; replaying it only asks
+  again for what its wallet asked for. A package may carry several wallets' signatures (16 kept). An upload with no
+  signature, or a wallet without `signMessage`, is stored and waits.
+* **What is built.** A preflight: only if a listed wallet signed the package's upload. A check: only if a listed
+  wallet signed the Submit **and** a listed wallet signed the upload of the bounty's statement package (a check
+  compiles the statement's files with the solution). A commitment never revealed still gets its `lapsed` record
+  whoever made it: that builds nothing.
+* **Enforced twice.** The backend makes preflight and check jobs in one place (`queueAllowed`), only for uploads
+  that pass, and hands a job out only if it still passes (the list can shrink); with each job it sends the listed
+  wallets' signatures (`statement_auth`). The build host and the signer trust none of that: before any sandbox
+  starts each recomputes the statement hash from the package's bytes and verifies a listed wallet's signature over
+  it, and reads the Submit transaction from the chain through its own RPC (the build host at `confirmed`, the signer
+  at `finalized` as in S1), checks that its commitment is the archive's, and looks its signer up in the file. A job
+  that fails is not built, and no record is signed for it. A compromised backend can therefore not make this box
+  build an outsider's code; it could only withhold jobs.
+* **How the backend learns the list**: from the checker. Both checker processes `PUT /internal/allow` (bearer
+  token) whenever the file's content changed; the backend keeps it on its volume and starts with an empty list (no
+  one) until told. `ALLOW_LIST` in the backend's environment overrides this (addresses separated by commas, or
+  `open`). `/api/config` says `checking: "allow-list"` and `GET /api/allowed?wallet=` answers for one wallet (the
+  list itself is not published).
+* **Cost, accepted for the beta**: a waiting submission is unresolved, so the indices above it on the same bounty
+  cannot be awarded (§1.5) until its wallet is invited, the checker opens, or the bounty expires and is refunded.
+  Any wallet can therefore stall a devnet bounty by committing and revealing first. Test tokens only.
+* Tests: `server/test/run.mjs` (the allow-list block: unsigned, unlisted, forged and replayed signatures, a listed
+  payee with an unlisted signer, the list growing and shrinking, restart), `checker/test/api.mjs` (jobs for
+  unlisted wallets handed to both processes with a stand-in `docker` first on `PATH`: it is never called; then a
+  listed wallet's jobs through the real sandbox), and the outsider of `scripts/e2e.mjs`.
+
 ---
 
 ## 4. Fees, buyback, treasury
@@ -903,9 +948,17 @@ relay (e.g. a Jito bundle) further reduces exposure; optional.
 | Component | Where | Code |
 |---|---|---|
 | App | Vercel project `lean-proof-market`, Root Directory `web`, domain `proofs.leanclient.app` (leanclient.app's DNS is on Vercel) | static, esbuild-bundled, `@solana/web3.js` and wallet-standard, as Lean AMM's page |
-| API, indexer, uploads, job queue, cranks | Railway service `lean-proof-market-api` with a volume | `server/index.mjs`, Node, no dependencies, as Lean AMM's backend |
-| Build host, signer host | dedicated server, small VPS | `checker/` |
+| API, indexer, uploads, job queue | Railway project `lean-proof-market`, service `lpm-api`, with a volume; built from the repository root (`Dockerfile`) | `server/index.mjs`, Node, no dependencies, as Lean AMM's backend |
+| Cranks (release, buyback) | inside the backend when it is given their keys; in the public deployment a process of their own beside the checker, so that no key is on Railway | `server/crank.mjs`, `scripts/crank.mjs` |
+| Build host, signer host | dedicated server, small VPS (devnet beta: this box, by allow-list, §3.11) | `checker/` |
 | Watchdog | anywhere (the owner's machine, or Railway as a separate service) | `scripts/watch.mjs` |
+
+*As deployed on devnet (2026-12-09)*: the app at `https://proofs.leanclient.app`, the API at
+`https://lpm-api-production.up.railway.app`; the backend's only secret is the checker's bearer token, and its
+receipt key is made on its volume at first start (`receipt_key` in `/api/config`; the signer pins it). Build host,
+signer, cranks and watchdog are systemd services on this box (`deploy/`), in one slice capped at 24 GB that also
+holds the sandbox containers. The node is devnet's public RPC: the relay answers a repeated read from a
+two-second cache and retries a 429 twice; the indexer backs off after a failed pass.
 
 The backend's lessons from Lean AMM carry over: parse requests inside `try`, per-address limits, upload slots counted
 after the body is read, body and time caps, client address from `X-Real-IP` on Railway, the RPC key never in logs,
@@ -928,7 +981,8 @@ never crash-test production.
 | GET | `/api/config` | official config and program ids, the checker key in force (`checker`; `next_checker`, `next_from` while one is pending), `R`, environments, listing minimums, `receipt_key` |
 | GET | `/api/bounties?state=&kind=&program=&wallet=` | list with live reward; `wallet`: the bounties it sponsored or committed to, with `mine: {sponsor, claims}` |
 | GET | `/api/bounties/:bounty` | detail: fields, live reward, submissions and their status, verdicts, preflight record |
-| POST | `/api/statements` | upload a package (`.tar.gz` ≤ 5 MB) → `{statement_hash, job}`; starts preflight |
+| POST | `/api/statements` | upload a package (`.tar.gz` ≤ 5 MB), optionally signed by a wallet (headers `X-Wallet`, `X-Signature`, §3.11) → `{statement_hash, job, waiting}`; starts preflight, or stores the package to wait (`job: null`, `waiting`: the note to show) |
+| GET | `/api/allowed?wallet=` | `{allowed}`: does the checker build for this wallet (§3.11) |
 | GET | `/api/statements/:hash` | file list and sources, preflight record, the kernel's print, `subject` (`bytecode` or `model`) |
 | GET | `/api/statements/:hash/package` | the package as uploaded (for `checker/local-check.sh`) |
 | POST | `/api/submissions/:bounty/:index/archive` | upload (`.tar.gz` ≤ 10 MB); accepted only if it matches that index's on-chain commitment and arrives within `R`; returns a receipt signed by the backend (upload time) |
@@ -942,9 +996,10 @@ never crash-test production.
 
 | Method | Path | What |
 |---|---|---|
-| GET | `/internal/jobs?role=build\|sign&limit=` | `{jobs: [{id, type: "preflight"\|"check", bounty, index, statement_hash, env_hash, env, archive_sha256, upload_receipt, statement_file, export_sha256, log_sha256, exit_code, lapsed}]}`; taking a job leases it (70 min for a build, 20 for a signature), then it is offered again |
+| GET | `/internal/jobs?role=build\|sign&limit=` | `{jobs: [{id, type: "preflight"\|"check", bounty, index, statement_hash, env_hash, env, archive_sha256, upload_receipt, statement_file, export_sha256, log_sha256, exit_code, lapsed, statement_auth}]}` (`statement_auth`: `[{wallet, signature}]`, the allow-listed wallets that signed the statement's upload); taking a job leases it (70 min for a build, 20 for a signature), then it is offered again |
 | GET | `/internal/files/:sha256` | a package (`statement_file`: the sha256 of its `.tar.gz`; `statement_hash` is a manifest hash), archive, export or log |
 | POST | `/internal/jobs/:id/export` | build host: `application/octet-stream`, headers `X-Exit-Code` and `X-Log-Length`, the body the build log (≤ 8 MiB) followed by the export (≤ 2 GB; empty: none) → `{ok, log_sha256, export_sha256}` (`null`: no export); the job moves to the signer |
+| PUT | `/internal/allow` | the checker's allow-list, JSON `{wallets: [base58]}` (§3.11) → `{ok, wallets}`; jobs are then made for stored uploads that now pass |
 | POST | `/internal/jobs/:id/result` | signer: JSON `{record, verdict_hash, signature, checker}` (§3.8) → `{ok, hash}`. Accepted only if signed by the checker in force, chained onto the last stored record (the signer reads it from `/api/verdicts?limit=1` before each job), and about this job's bounty, index and archive (or statement). The signer sends an Award only after its record is stored, and takes a record the backend refused back out of its log; the backend learns of Awards from the chain |
 
 One client implements this for both sides, `api()` in `checker/common.mjs`: the build host and the signer use it,
@@ -1069,6 +1124,9 @@ whole-program bytecode proof of the market (attempted, not proven).
   devnet); a change of checker key takes effect after the veto window; no submission fee in v1; listing minimum
   0.1 SOL (or its $LEAN equivalent); on devnet one key file per role, on mainnet multisigs and the checker key off
   this box; programs upgradeable during devnet; the $LEAN vault is closed at payout; legal advice before mainnet.
+* **Public devnet deployment (2026-12-09):** "Public site, checking by allow-list": the app and the backend are
+  public, and the checker on this box builds only for the owner's and invited testers' wallets; everything else
+  waits, visibly, until the checker moves to its own server (§3.11).
 * **Devnet wallet:** `APZHcFXNkypZEsgUDoR2G7BGNtjjFy98HBeaBpRRnv5B` (`/home/ubuntu/.config/lean-proof-market/
   devnet-deployer.json`, outside the repo), funded with devnet SOL. Scripts may use it on devnet only.
 

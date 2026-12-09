@@ -27,7 +27,7 @@ const key58 = () => C.b58enc(randomBytes(32));
 const market = key58(), config = key58(), R = 600;
 const envHash = JSON.parse(readFileSync(join(root, 'envs.json'), 'utf8'))[0].digest.replace('sha256:', '');
 const fixture = { now: Math.floor(Date.now() / 1000), accounts: {}, submits: {} };
-const ENV = { ...process.env, LPM_KEY: join(root, 'keys', 'test-checker.json'), LPM_STATE: join(scratch, 'state'), LPM_MARKET: market,
+const ENV = { ...process.env, LPM_ALLOW: 'open', LPM_KEY: join(root, 'keys', 'test-checker.json'), LPM_STATE: join(scratch, 'state'), LPM_MARKET: market,
   LPM_CONFIG: config, LPM_REVEAL: String(R), LPM_CHAIN_FIXTURE: join(scratch, 'chain.json'), LPM_BACKEND_KEY: C.b58enc(backend.pub) };
 
 // ---- a ustar writer, for packages and crafted archives ----

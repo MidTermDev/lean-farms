@@ -9,6 +9,8 @@
 # $LPM_OUT/FILE. CMD's stderr is merged into its stdout. Exit code: CMD's, or 124 on timeout, 125 if the sandbox could not start.
 set -u -o pipefail
 # LPM_LOCK=FILE: one sandbox at a time across processes (the build host and the signer on one small box)
+# LPM_CGROUP=NAME.slice: the container's cgroup parent (systemd driver), so that a slice's limits (memory, CPU
+# weight) cover the sandbox together with the services that start it
 if [ -n "${LPM_LOCK:-}" ] && [ -z "${LPM_LOCKED:-}" ]; then exec env LPM_LOCKED=1 flock "$LPM_LOCK" "$0" "$@"; fi
 here=$(dirname "$(readlink -f "$0")")
 t=3600 mem=16g cpus=4 mounts= outs=
@@ -29,6 +31,7 @@ name=lpm-$$-$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')
 docker run -d --name "$name" --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
   --user 65534:65534 --pids-limit 512 --memory "$mem" --memory-swap "$mem" --cpus "$cpus" --cpu-shares 64 \
   --ulimit core=0 --ulimit nofile=4096:4096 --ipc none --hostname sandbox --log-driver none \
+  ${LPM_CGROUP:+--cgroup-parent "$LPM_CGROUP"} \
   --tmpfs /tmp:rw,nosuid,nodev,size=1g,mode=1777 --tmpfs /job:rw,nosuid,nodev,exec,size=8g,mode=1777 \
   $mounts --mount "type=bind,src=$here/inside,dst=/checker,readonly" \
   --mount "type=bind,src=$here/Compare.lean,dst=/compare/Compare.lean,readonly" \

@@ -1,26 +1,34 @@
 #!/usr/bin/env node
 // The build host's side of the checker API (DESIGN.md §5.4; B1 and B4 of §3.5). Holds no key and signs nothing.
-//   LPM_API=https://… LPM_TOKEN=… node buildhost.mjs
+//   LPM_API=https://… LPM_TOKEN=… (or LPM_TOKEN_FILE) LPM_ALLOW=FILE|open LPM_RPC=… LPM_MARKET=… [LPM_CLUSTER=devnet] node buildhost.mjs
 // Loop: GET /internal/jobs?role=build&limit=1; for each check job, fetch the archive (archive_sha256) and the
 // statement package (statement_file: the sha256 of its .tar.gz) from /internal/files, re-checked by hash; run
 // build.sh solution (the sandbox); POST /internal/jobs/:id/export: the exit code, the build log and the export
-// (common.mjs api() gives the format).
+// (common.mjs api() gives the format). Under an allow-list (LPM_ALLOW, common.mjs) no sandbox starts unless a
+// listed wallet signed the statement package's upload and a listed wallet signed the submission's Submit
+// transaction, which this process reads from the chain itself (LPM_RPC, LPM_MARKET).
 import { readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import * as C from './common.mjs';
 
-const A = C.api(process.env.LPM_API ?? C.fail('LPM_API is not set'), process.env.LPM_TOKEN ?? C.fail('LPM_TOKEN is not set'));
+const E = process.env;
+const A = C.api(E.LPM_API ?? C.fail('LPM_API is not set'), C.apiToken());
+C.allowList(); // (stops here when LPM_ALLOW is not set)
 for (;;) {
   let jobs = [];
-  try { jobs = await A.jobs('build', 1); } catch (e) { console.error(e.message); }
+  try { await C.syncAllow(A); jobs = await A.jobs('build', 1); } catch (e) { console.error(e.message); }
   for (const job of jobs) {
     if (job.type !== 'check') continue;
     const d = mkdtempSync(join(tmpdir(), 'lpm-b-'));
     try {
-      writeFileSync(join(d, 'archive.tar.gz'), await A.file(job.archive_sha256));
-      writeFileSync(join(d, 'package.tar.gz'), await A.file(job.statement_file));
+      const arc = await A.file(job.archive_sha256), pkg = await A.file(job.statement_file);
+      const sub = await C.submissionAllowed({ rpc: E.LPM_RPC, market: E.LPM_MARKET, fixture: E.LPM_CHAIN_FIXTURE }, job, arc);
+      const why = !sub.ok ? sub.why : !C.statementWallet(job, pkg, E.LPM_CLUSTER || 'devnet') ? 'no allow-listed wallet signed the statement package\'s upload' : null;
+      if (why) { console.log(`job ${job.id} (${job.bounty} #${job.index}): not built: ${why}`); continue; }
+      writeFileSync(join(d, 'archive.tar.gz'), arc);
+      writeFileSync(join(d, 'package.tar.gz'), pkg);
       spawnSync('bash', [join(C.HERE, 'build.sh'), 'solution', join(d, 'package.tar.gz'), join(d, 'archive.tar.gz'), join(d, 'out')], { stdio: 'inherit' });
       const rd = (n) => existsSync(join(d, 'out', n)) ? readFileSync(join(d, 'out', n)) : Buffer.alloc(0);
       const log = rd('build.log'), exp = rd('solution.ndjson');

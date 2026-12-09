@@ -151,6 +151,11 @@ export function post({ market, sponsor, bounty, config, kind, expiry, programId,
   return ix(market, keys, u8(2), u8(kind), u8(Number(kind) === LEAN ? bump : 0), u64(expiry), k32(programId),
     k32(buildHash), k32(statementHash), k32(envHash));
 }
+/** What a wallet signs (signMessage) when it uploads a statement package: these bytes. The backend and the checker
+ * each verify the signature, and build the package only for a wallet on the allow-list (DESIGN.md §3.11). */
+export const uploadMessage = (cluster, statementHash) =>
+  ascii(`Lean Proof Market (${cluster})\nI am uploading this statement package for the checker's preflight.\nstatement: ${statementHash}\n`);
+
 /** `payee` may be `prover`. */
 export const submit = ({ market, prover, bounty, payee, commitment: c }) =>
   ix(market, [[prover, true, false], [bounty, false, true], [payee, false, false]], u8(3), key(c));

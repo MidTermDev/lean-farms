@@ -10,7 +10,9 @@
 # Environment: SOLANA_BIN (the Agave 4.x bin directory), WORK (state, logs; default ~/lpm-e2e/<cluster>), KEYS (role
 # key files; local: WORK/keys, made here), DEPLOYER (devnet: the funded wallet), PORT (backend, 18080),
 # RPC_PORT (local validator, 18899; it also takes RPC_PORT+1 for websockets).
-# The box is shared: the checker runs one sandbox at a time (LPM_LOCK), under nice, LEAN_NUM_THREADS=4.
+# The box is shared: the checker runs one sandbox at a time (LPM_LOCK), under nice, LEAN_NUM_THREADS=4, and builds
+# only for the wallets in WORK/allow.txt (LPM_ALLOW, DESIGN.md §3.11), which the scenario fills with its own actors;
+# the backend learns that list from the checker.
 set -euo pipefail
 cluster=${1:?usage: scripts/e2e.sh local|devnet}
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -80,7 +82,9 @@ CLUSTER=devnet RPC_URL=$RPC PORT=$PORT MARKET_PROGRAM=$(pk market) MARKET_CONFIG
   nice node "$repo/server/index.mjs" > "$WORK/logs/backend.log" 2>&1 &
 pids+=($!)
 for _ in $(seq 60); do curl -sf "http://127.0.0.1:$PORT/health" > /dev/null && break; sleep 1; done
-log "checker: build host and signer (one sandbox at a time)"
+log "checker: build host and signer (one sandbox at a time, allow-list $WORK/allow.txt)"
+: > "$WORK/allow.txt"
+export LPM_ALLOW=$WORK/allow.txt
 export LPM_API=http://127.0.0.1:$PORT LPM_TOKEN=$token LPM_KEY=$KEYS/checker.json LPM_CLUSTER=devnet LPM_RPC=$RPC \
   LPM_MARKET=$(pk market) LPM_CONFIG=$(pk market-config) LPM_REVEAL=$REVEAL LPM_STATE=$WORK/checker-state \
   LPM_BACKEND_KEY=$(pk receipt) LPM_SEND=1 LPM_LOCK=$WORK/sandbox.lock LEAN_NUM_THREADS=4
@@ -88,7 +92,7 @@ nice node "$repo/checker/buildhost.mjs" > "$WORK/logs/buildhost.log" 2>&1 & pids
 nice node "$repo/checker/sign.mjs" serve > "$WORK/logs/signer.log" 2>&1 & pids+=($!)
 unset LPM_KEY LPM_TOKEN
 log "scenario (scripts/e2e.mjs)"
-API=http://127.0.0.1:$PORT ACTORS=$WORK/actors-$(date +%s).json node "$repo/scripts/e2e.mjs" 2>&1 | tee "$WORK/logs/e2e.log"
+API=http://127.0.0.1:$PORT ACTORS=$WORK/actors-$(date +%s).json ALLOW_FILE=$WORK/allow.txt node "$repo/scripts/e2e.mjs" 2>&1 | tee "$WORK/logs/e2e.log"
 rc=${PIPESTATUS[0]}
 log "watchdog"
 node "$repo/scripts/watch.mjs" --rpc "$RPC" --api "http://127.0.0.1:$PORT" --market "$(pk market)" --config "$(pk market-config)" --once | tee -a "$WORK/logs/e2e.log" || rc=1

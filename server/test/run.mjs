@@ -286,6 +286,83 @@ try {
   } finally { h2.stop(); }
 } finally { h.stop(); }
 
+// ------------------------------------------------------------------ the allow-list (§3.11)
+{
+  // ALLOW_LIST unset: the list is what the checker tells (PUT /internal/allow); until then nobody is on it
+  const a = await boot({ port: 18410, env: { ALLOW_LIST: "" } });
+  try {
+    const listed = keyOf("listed-wallet"), other = keyOf("unlisted-wallet"), later = keyOf("listed-later");
+    const signedGz = (bytes, hash, key, by = key) => ({ method: "POST", headers: { "Content-Type": "application/gzip", "X-Wallet": key.publicKey, "X-Signature": M.b58encode(by.sign(M.uploadMessage("devnet", hash))) }, body: bytes });
+    const jobs = async (role) => (await api(a, `/internal/jobs?role=${role}&limit=20`, { headers: auth })).json.jobs;
+    const put = (wallets, headers = auth) => api(a, "/internal/allow", { method: "PUT", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ wallets }) });
+    const toy = a.pk.commutes, counter = a.pk.counter;
+    const WAIT = "waiting for the checker (devnet beta: checking is by invitation)";
+    check("allow-list: /api/config says checking is by allow-list, with the note shown for what waits", (await api(a, "/api/config")).json.checking === "allow-list" && (await api(a, "/api/config")).json.waiting_note === WAIT);
+    check("allow-list: only the checker's token sets it", (await put([listed.publicKey], {})).status === 404 && (await put(["not an address"])).status === 400 && (await put([listed.publicKey])).json.wallets === 1);
+    check("allow-list: /api/allowed answers for a wallet", (await api(a, `/api/allowed?wallet=${listed.publicKey}`)).json.allowed === true && (await api(a, `/api/allowed?wallet=${other.publicKey}`)).json.allowed === false);
+    // statement packages
+    const u1 = await api(a, "/api/statements", gz(toy.gz));
+    check("an unsigned statement upload is stored and waits: no job", u1.status === 200 && u1.json.job === null && u1.json.waiting === WAIT);
+    const u2 = await api(a, "/api/statements", signedGz(toy.gz, toy.statementHash, other));
+    check("a statement upload signed by a wallet that is not listed is stored and waits: no job", u2.status === 200 && u2.json.job === null && u2.json.waiting === WAIT);
+    const sv = (await api(a, `/api/statements/${toy.statementHash}`)).json;
+    check("the waiting statement is shown as waiting, with its files", sv.job_state === "waiting" && sv.waiting === WAIT && sv.files.length > 0 && sv.signed_by.join() === other.publicKey);
+    const first = await jobs("sign");
+    check("no preflight job exists for it", first.filter((j) => j.type === "preflight").length === 0);
+    // a commitment never revealed still lapses for anyone (a lapse job builds nothing)
+    check("a lapse job (nothing to build) is made for a wallet that is not listed", first.some((j) => j.lapsed && j.index === 0 && !j.archive_sha256));
+    const forged = await api(a, "/api/statements", signedGz(toy.gz, toy.statementHash, listed, other));
+    const replay = await api(a, "/api/statements", signedGz(toy.gz, counter.statementHash, listed));
+    check("naming a listed wallet with another key's signature, or its signature over another package: 400, still no job", forged.status === 400 && replay.status === 400 && (await jobs("sign")).length === 0);
+    const u3 = await api(a, "/api/statements", signedGz(toy.gz, toy.statementHash, listed));
+    const pj = (await jobs("sign")).filter((j) => j.type === "preflight");
+    check("the same package signed by a listed wallet: a preflight job, carrying that wallet's signature only", u3.status === 200 && !!u3.json.job && u3.json.waiting === null && pj.length === 1 && pj[0].id === u3.json.job
+      && pj[0].statement_auth.length === 1 && pj[0].statement_auth[0].wallet === listed.publicKey && verify58(listed.publicKey, M.uploadMessage("devnet", toy.statementHash), M.b58decode(pj[0].statement_auth[0].signature)));
+    // submissions: tied to the signer of the Submit transaction
+    const T = Math.floor(Date.now() / 1000);
+    const commit = (prover, payee, archive, index) => addTx(a.w, { ixs: [M.submit({ market: a.market, prover, bounty: a.B.counter, payee, commitment: M.hex(M.commitment(a.B.counter, payee, H(archive))) })], payer: prover, time: T, logs: submitLogs(a.market, index) });
+    const up = (index, archive) => api(a, `/api/submissions/${a.B.counter}/${index}/archive`, gz(archive));
+    const sub = async (index) => (await api(a, `/api/bounties/${a.B.counter}`)).json.submission_list[index];
+    const arcA = archiveOf("allow-a"), arcB = archiveOf("allow-b"), arcC = archiveOf("allow-c");
+    commit(other.publicKey, listed.publicKey, arcA, 3); // a wallet that is not listed names a listed wallet as the payee
+    commit(listed.publicKey, addr("payee-l"), arcB, 4);
+    commit(later.publicKey, addr("payee-m"), arcC, 5);
+    const r3 = await up(3, arcA), r4 = await up(4, arcB), r5 = await up(5, arcC);
+    check("an archive whose Submit was signed by a wallet that is not listed (the payee is listed): stored with a receipt, waiting, no job",
+      r3.status === 200 && r3.json.receipt.archive_sha256 === H(arcA) && r3.json.waiting === WAIT && (await sub(3)).status === "waiting" && (await sub(3)).waiting === WAIT);
+    check("a listed wallet's archive waits too while the bounty's statement is signed by no listed wallet", r4.status === 200 && r4.json.waiting === WAIT && (await sub(4)).status === "waiting");
+    check("no build job exists for either", (await jobs("build")).length === 0);
+    await api(a, "/api/statements", signedGz(counter.gz, counter.statementHash, other));
+    check("the statement signed by a wallet that is not listed changes nothing", (await jobs("build")).length === 0 && (await sub(4)).status === "waiting");
+    await api(a, "/api/statements", signedGz(counter.gz, counter.statementHash, listed));
+    const bj = await jobs("build");
+    check("once a listed wallet signs the statement's upload: a build job for the listed wallet's submission, and only for it", bj.length === 1 && bj[0].index === 4 && bj[0].archive_sha256 === H(arcB)
+      && bj[0].statement_auth.every((x) => x.wallet === listed.publicKey) && (await sub(3)).status === "waiting" && (await sub(5)).status === "waiting");
+    check("the waiting archive is kept for the checker (stored by hash)", (await api(a, `/internal/files/${H(arcA)}`, { headers: auth })).status === 200);
+    // the list changes: a wallet invited later, then taken off before its job is taken
+    await put([listed.publicKey, later.publicKey]);
+    check("a wallet added to the list: its stored submission gets its job", (await sub(5)).status === "revealed" && (await sub(3)).status === "waiting");
+    await put([listed.publicKey]);
+    check("taken off the list before the checker took the job: the job is not handed out", (await jobs("build")).length === 0);
+    await put([listed.publicKey, later.publicKey]);
+    check("on the list again: handed out", (await jobs("build")).map((j) => j.index).join() === "5");
+    // a restart keeps the list and what waits
+    a.child.kill(); await sleep(300);
+    const a2 = await boot({ port: 18411, world: a, dataDir: a.data, env: { ALLOW_LIST: "" } });
+    try {
+      const d2 = (await api(a2, `/api/bounties/${a.B.counter}`)).json.submission_list;
+      check("restart: the list and the waiting uploads come back from the volume", (await api(a2, `/api/allowed?wallet=${later.publicKey}`)).json.allowed === true && (await api(a2, `/api/allowed?wallet=${other.publicKey}`)).json.allowed === false
+        && d2[3].status === "waiting" && d2[4].status === "building" && d2[5].status === "building");
+    } finally { a2.stop(); }
+  } finally { a.stop(); }
+  // ALLOW_LIST given: fixed, the checker's PUT does not change it; nothing set and nothing told: nobody
+  const f = await boot({ port: 18412, env: { ALLOW_LIST: addr("someone") } });
+  try {
+    const r = await api(f, "/internal/allow", { method: "PUT", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ wallets: [addr("intruder")] }) });
+    check("ALLOW_LIST in the environment is fixed: the checker's list does not replace it", r.json.fixed === true && (await api(f, `/api/allowed?wallet=${addr("intruder")}`)).json.allowed === false && (await api(f, `/api/allowed?wallet=${addr("someone")}`)).json.allowed === true);
+  } finally { f.stop(); }
+}
+
 // ------------------------------------------------------------------ the cranks
 {
   const W = await buildWorld();

@@ -3,7 +3,7 @@
 // .olean: it reads archives and packages in memory (common.mjs), and runs the kernels and Compare.lean on exports
 // in a sandbox without network (sandbox.sh); the statement's own build for X_S (preflight) also runs there.
 //
-//   node sign.mjs preflight PACKAGE                       → signed preflight record (and X_S cached by statement hash)
+//   node sign.mjs preflight PACKAGE [JOB.json]            → signed preflight record (and X_S cached by statement hash)
 //   node sign.mjs check JOB.json DIR                      → signed verdict record; Award if due (LPM_SEND=1 sends it)
 //        JOB.json as /internal/jobs gives it; DIR holds package.tar.gz, archive.tar.gz (absent: lapsed check),
 //        solution.ndjson, build.log, rc (the build host's export, log and exit code)
@@ -14,7 +14,10 @@
 // Settings (environment): LPM_KEY (checker keypair file), LPM_CLUSTER (devnet), LPM_RPC, LPM_MARKET, LPM_CONFIG
 // (official config), LPM_REVEAL (R, seconds; 600), LPM_ENV (lean-4.36.0-kit-0.2.0), LPM_STATE (state dir: X_S cache,
 // record log), LPM_BACKEND_KEY (the backend's receipt key, base58), LPM_CHAIN_FIXTURE (tests: chain reads from a
-// JSON file instead of RPC), LPM_API and LPM_TOKEN (serve), LPM_SEND=1 (send Award transactions).
+// JSON file instead of RPC), LPM_API and LPM_TOKEN or LPM_TOKEN_FILE (serve), LPM_SEND=1 (send Award transactions), LPM_ALLOW (the
+// allow-list file, or "open"; common.mjs). Under an allow-list a statement is built only if a listed wallet signed
+// its upload (the job's statement_auth), and a submission is checked only if a listed wallet signed its Submit; a
+// lapsed record (nothing built) is signed for anyone.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, appendFileSync, mkdtempSync, rmSync, copyFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -95,41 +98,10 @@ async function chain(bounty, index) {
   const t = await r('getBlockTime', [await r('getSlot', [fin])]);
   const acc = await r('getAccountInfo', [bounty, { encoding: 'base64', ...fin }]);
   if (!acc?.value) C.fail('bounty account not found');
-  let before, submit = null;
-  for (let page = 0; page < 50 && !submit; page++) {
-    const sigs = await r('getSignaturesForAddress', [bounty, { limit: 1000, before, ...fin }]);
-    for (const s of sigs) {
-      if (s.err) continue;
-      const tx = await r('getTransaction', [s.signature, { encoding: 'json', maxSupportedTransactionVersion: 1, ...fin }]);
-      if ((submit = tx && findSubmit(tx, bounty, index))) break;
-    }
-    if (sigs.length < 1000) break;
-    before = sigs.at(-1).signature;
-  }
+  const submit = await C.submitOnChain({ rpc: cfg.rpc, market: cfg.market }, bounty, index);
   return { now: t, owner: acc.value.owner, data: Buffer.from(acc.value.data[0], 'base64'), submit };
 }
-// The market's top-level Submit instructions for this bounty, matched in order with the index logs the market
-// itself wrote (sol_log_64(0x4c504d53, index, 0, 0, 0)).
-export function findSubmit(tx, bounty, index) {
-  const m = tx.transaction.message, keys = [...m.accountKeys, ...(tx.meta?.loadedAddresses?.writable ?? []), ...(tx.meta?.loadedAddresses?.readonly ?? [])];
-  if (tx.meta?.err) return null;
-  const subs = [];
-  for (const ix of m.instructions) {
-    const d = C.b58dec(ix.data, 0);
-    if (keys[ix.programIdIndex] === cfg.market && d.length === 33 && d[0] === 3 && keys[ix.accounts[1]] === bounty)
-      subs.push({ commitment: C.hex(d.subarray(1)), payee: keys[ix.accounts[2]], blockTime: tx.blockTime });
-  }
-  const logs = [], stack = [];
-  for (const l of tx.meta?.logMessages ?? []) {
-    let x;
-    if ((x = /^Program (\w+) invoke \[\d+\]$/.exec(l))) stack.push(x[1]);
-    else if (/^Program \w+ (success|failed)/.test(l)) stack.pop();
-    else if (stack.length === 1 && stack[0] === cfg.market && (x = /^Program log: 0x4c504d53, 0x([0-9a-f]+), 0x0, 0x0, 0x0$/.exec(l))) logs.push(parseInt(x[1], 16));
-  }
-  if (logs.length !== subs.length) return null;
-  const i = logs.indexOf(index);
-  return i < 0 ? null : subs[i];
-}
+export const findSubmit = (tx, bounty, index) => C.findSubmit(tx, cfg.market, bounty, index);
 
 // ---- records: the log, its chain, signatures ----
 const logFile = () => join(cfg.state, 'records.jsonl');
@@ -150,7 +122,9 @@ function unpublish(s) {
 }
 
 // ---- preflight (§3.4) ----
-export async function preflight(pkgPath) {
+export async function preflight(pkgPath, job = {}) {
+  // the allow-list: this function builds the package, so it is the one place that decides
+  if (!C.statementWallet(job, readFileSync(pkgPath), cfg.cluster)) C.fail('not built: no allow-listed wallet signed this package\'s upload');
   const started = now(), flags = [];
   const base = { v: 1, kind: 'preflight', cluster: cfg.cluster, statement_hash: '', env_hash: envHash, build_hash: '', program: '', x_s_sha256: '',
     kernel_print: '', flags, sanity: { satisfiable: false, discriminates: false }, tools: {}, chain_match: 'none', result: 'refused', reason: '' };
@@ -250,12 +224,18 @@ export async function check(job, dir, { award = true } = {}) {
   if (rc.receipt.uploaded > ch.submit.blockTime + cfg.R) return done('lapsed', 'uploaded after R');
   if (C.commitment(job.bounty, ch.submit.payee, rec.archive_sha256) !== ch.submit.commitment) return done('rejected', 'archive does not match the commitment');
   try { C.archiveFiles(arc); } catch (e) { return done('rejected', `archive: ${e.message}`); }
+  // the allow-list: from here on the statement and the submission are built or their exports run through the
+  // kernels, so both must come from listed wallets. Not a verdict: nothing is signed, the job waits.
+  const wait = (reason) => ({ record: { ...rec, result: 'error', reason }, signed: null, waiting: true });
+  const allow = C.allowList();
+  if (allow && !allow.has(ch.submit.prover)) return wait(`not checked: the Submit signer ${ch.submit.prover} is not on the allow-list`);
+  if (allow && !(has('package.tar.gz') && C.statementWallet(job, readFileSync(f('package.tar.gz')), cfg.cluster))) return wait('not checked: no allow-listed wallet signed the statement package\'s upload');
   // S2: X_S, from the preflight cache (built now if missing)
   const xs = join(cfg.state, 'xs', `${b.statement_hash}.ndjson`);
   if (!existsSync(xs)) {
     if (!has('package.tar.gz')) return done('error', 'no X_S and no package');
     if (C.manifestHash(C.packageFiles(readFileSync(f('package.tar.gz')))) !== b.statement_hash) return done('error', 'package does not match statement_hash');
-    const p = await preflight(f('package.tar.gz'));
+    const p = await preflight(f('package.tar.gz'), job);
     if (p.record.result !== 'ok') return done('error', `preflight: ${p.record.reason}`);
   }
   // the build host's result (untrusted: only the export is used, and re-checked)
@@ -313,10 +293,11 @@ export async function awardIfDue(bounty) {
 
 // ---- serve: the signer's side of §5.4 ----
 async function serve() {
-  const A = C.api(E.LPM_API ?? C.fail('LPM_API'), E.LPM_TOKEN ?? C.fail('LPM_TOKEN'));
+  const A = C.api(E.LPM_API ?? C.fail('LPM_API'), C.apiToken());
+  C.allowList(); // (stops here when LPM_ALLOW is not set)
   for (;;) {
     let jobs = [];
-    try { jobs = await A.jobs('sign', 1); } catch (e) { console.error(e.message); }
+    try { await C.syncAllow(A); jobs = await A.jobs('sign', 1); } catch (e) { console.error(e.message); }
     for (const job of jobs) {
       const dir = mkdtempSync(join(tmpdir(), 'lpm-s-'));
       let signed = null;
@@ -327,7 +308,7 @@ async function serve() {
         let out;
         if (job.type === 'preflight') {
           writeFileSync(join(dir, 'package.tar.gz'), await A.file(job.statement_file));
-          await post(await preflight(join(dir, 'package.tar.gz')));
+          await post(await preflight(join(dir, 'package.tar.gz'), job));
         } else {
           if (job.archive_sha256) writeFileSync(join(dir, 'archive.tar.gz'), await A.file(job.archive_sha256));
           if (job.statement_file) writeFileSync(join(dir, 'package.tar.gz'), await A.file(job.statement_file));
@@ -337,11 +318,11 @@ async function serve() {
           // rather than after the job's lease
           for (let i = 0; ; i++) {
             out = await check(job, dir, { award: false });
-            if (out.record.result !== 'error' || i >= 4) break;
+            if (out.record.result !== 'error' || out.waiting || i >= 4) break;
             console.log(`job ${job.id} (${job.bounty} #${job.index}): ${out.record.reason}; again in 20 s`);
             await new Promise((ok) => setTimeout(ok, 20000));
           }
-          if (!out.signed) console.log(`job ${job.id}: error, not published: ${out.record.reason}`);
+          if (!out.signed) console.log(`job ${job.id}: ${out.waiting ? '' : 'error, not published: '}${out.record.reason}`);
           if (out.signed) {
             await post(out.signed);
             const a = await awardIfDue(out.record.bounty);
@@ -359,7 +340,7 @@ async function serve() {
 // ---- CLI ----
 const [cmd, a, b] = process.argv.slice(2);
 try {
-  if (cmd === 'preflight') console.log(JSON.stringify(await preflight(a), null, 1));
+  if (cmd === 'preflight') console.log(JSON.stringify(await preflight(a, b ? JSON.parse(readFileSync(b, 'utf8')) : {}), null, 1));
   else if (cmd === 'check') { const r = await check(JSON.parse(readFileSync(a, 'utf8')), b); console.log(JSON.stringify({ record: r.record, signed: r.signed, award: r.award }, null, 1)); process.exit(r.record.result === 'accepted' ? 0 : 1); }
   else if (cmd === 'kernels') { const k = kernels(a, b); console.log(k.log); console.log(JSON.stringify({ result: k.result, reason: k.reason, tools: k.tools })); process.exit(k.result === 'accept' ? 0 : 1); }
   else if (cmd === 'verify') {
@@ -367,5 +348,5 @@ try {
     const ok = s.receipt ? C.verifyReceipt(s, s.signer) : C.verifySigned(s);
     console.log(ok ? 'valid' : 'INVALID'); process.exit(ok ? 0 : 1);
   } else if (cmd === 'serve') await serve();
-  else { console.error('usage: node sign.mjs preflight PACKAGE | check JOB.json DIR | kernels XS SOLUTION | verify SIGNED.json | serve'); process.exit(2); }
+  else { console.error('usage: node sign.mjs preflight PACKAGE [JOB.json] | check JOB.json DIR | kernels XS SOLUTION | verify SIGNED.json | serve'); process.exit(2); }
 } catch (e) { console.error(`error: ${e.message}`); process.exit(1); }

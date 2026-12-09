@@ -3,9 +3,12 @@
 // POST the export) and sign.mjs serve (role=sign: fetch, re-check, sign, POST the record); the record must be
 // accepted and its signature valid. A preflight job is then signed the same way. The mock reads the bodies as
 // server/index.mjs does (the format of common.mjs api()); server/test/run.mjs drives the real backend with api().
+// Then the allow-list (LPM_ALLOW, DESIGN.md §3.11), with a `docker` that only leaves a mark first on PATH: jobs a
+// (compromised) backend hands out for wallets that are not listed start no sandbox in either process; and with the
+// real sandbox, a listed wallet's jobs are built and signed.
 import { createServer } from 'node:http';
 import { spawnSync, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { gzipSync } from 'node:zlib';
@@ -33,9 +36,28 @@ const d = Buffer.alloc(448); d.write('LPMBNTY1'); d[8] = 1; d.writeUInt32LE(1, 1
 d.writeBigUInt64LE(BigInt(now + 3600), 184); d.writeBigUInt64LE(3600n, 192); Buffer.from(statementHash, 'hex').copy(d, 272); Buffer.from(envHash, 'hex').copy(d, 304);
 writeFileSync(join(scratch, 'chain.json'), JSON.stringify({ now, accounts: { [bounty]: { owner: market, data: d.toString('base64') } },
   submits: { [`${bounty}:0`]: { commitment: C.commitment(bounty, payee, archiveSha), payee, blockTime: now - 100 } } }));
+// the allow-list cases: a listed wallet and one that is not; index 1 committed by the listed wallet, index 2 by the other
+mkdirSync(join(scratch, 'k'));
+const listed = (C.keygen(join(scratch, 'k', 'listed.json')), C.loadKey(join(scratch, 'k', 'listed.json'))), other = (C.keygen(join(scratch, 'k', 'other.json')), C.loadKey(join(scratch, 'k', 'other.json')));
+const L = C.b58enc(listed.pub), N = C.b58enc(other.pub);
+writeFileSync(join(scratch, 'allow.txt'), `# the wallets this checker builds for\n${L}   # a listed wallet\n\nnot-an-address\n`);
+const authBy = (key, hash = statementHash) => ({ wallet: C.b58enc(key.pub), signature: C.b58enc(key.sign(C.uploadMessage('devnet', hash))) });
+{
+  const f = JSON.parse(readFileSync(join(scratch, 'chain.json'), 'utf8')), acc = Buffer.from(d); acc.writeUInt32LE(3, 12);
+  f.accounts[bounty].data = acc.toString('base64');
+  const sub = (prover) => ({ commitment: C.commitment(bounty, payee, archiveSha), payee, blockTime: now - 100, prover });
+  Object.assign(f.submits, { [`${bounty}:0`]: sub(N), [`${bounty}:1`]: sub(L), [`${bounty}:2`]: sub(N) });
+  writeFileSync(join(scratch, 'chain-allow.json'), JSON.stringify(f));
+}
+const jobFor = (index, auth) => ({ ...job, id: `allow-${index}-${Math.random().toString(36).slice(2, 8)}`, index, statement_auth: auth,
+  upload_receipt: C.signReceipt({ bounty, index, archive_sha256: archiveSha, uploaded: now - 50 }, backend) });
+// a docker that starts nothing and leaves a mark
+mkdirSync(join(scratch, 'bin'));
+writeFileSync(join(scratch, 'bin', 'docker'), `#!/bin/sh\necho "$@" >> ${join(scratch, 'docker-called')}\nexit 125\n`); chmodSync(join(scratch, 'bin', 'docker'), 0o755);
+const sandboxStarted = () => existsSync(join(scratch, 'docker-called'));
 const job = { id: 'job-1', type: 'check', bounty, index: 0, statement_hash: statementHash, env_hash: envHash, archive_sha256: archiveSha,
   statement_file: statementFile, upload_receipt: C.signReceipt({ bounty, index: 0, archive_sha256: archiveSha, uploaded: now - 50 }, backend) };
-const queue = { build: [job], sign: [] }, results = {};
+const queue = { build: [job], sign: [] }, results = {}, allowSeen = [];
 let last = null; const refuse = new Set(); // job ids whose result the mock refuses (HTTP 500)
 const server = createServer(async (req, res) => {
   const body = await new Promise((r) => { const c = []; req.on('data', (x) => c.push(x)); req.on('end', () => r(Buffer.concat(c))); });
@@ -48,17 +70,19 @@ const server = createServer(async (req, res) => {
     const L = Number(req.headers['x-log-length']), log = body.subarray(0, L), exp = body.subarray(L);
     const e = { exit_code: Number(req.headers['x-exit-code']), log_sha256: put(log), export_sha256: exp.length ? put(exp) : null };
     if (req.headers['content-type'] !== 'application/octet-stream') e.exit_code = NaN;
-    queue.sign.push({ ...job, ...e }); results.export = e; res.end(JSON.stringify({ ok: true, ...e }));
+    queue.sign.push({ ...job, ...e }); results.export = e; results[`export:${m[1]}`] = e; res.end(JSON.stringify({ ok: true, ...e }));
   } else if (req.method === 'POST' && (m = /^\/internal\/jobs\/([\w-]+)\/result$/.exec(u.pathname))) {
     if (refuse.has(m[1])) { res.writeHead(500).end(); return; }
     results[m[1]] = JSON.parse(body); last = results[m[1]].verdict_hash; res.end(JSON.stringify({ ok: true, hash: last }));
   }
+  else if (req.method === 'PUT' && u.pathname === '/internal/allow') { allowSeen.push(JSON.parse(body).wallets); res.end(JSON.stringify({ ok: true })); }
   else res.writeHead(404).end();
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const env = { ...process.env, LPM_API: `http://127.0.0.1:${server.address().port}`, LPM_TOKEN: token, LPM_ONCE: '1', LPM_STATE: join(scratch, 'state'),
+const env = { ...process.env, LPM_ALLOW: 'open', LPM_API: `http://127.0.0.1:${server.address().port}`, LPM_TOKEN: token, LPM_ONCE: '1', LPM_STATE: join(scratch, 'state'),
   LPM_KEY: join(root, 'keys', 'test-checker.json'), LPM_MARKET: market, LPM_CONFIG: config, LPM_CHAIN_FIXTURE: join(scratch, 'chain.json'), LPM_BACKEND_KEY: C.b58enc(backend.pub) };
-const run = (script, ...a) => new Promise((r) => spawn('node', [join(root, script), ...a], { env, stdio: ['ignore', 'ignore', 'inherit'] }).on('exit', r));
+let runEnv = env;
+const run = (script, ...a) => new Promise((r) => spawn('node', [join(root, script), ...a], { env: runEnv, stdio: ['ignore', 'ignore', 'inherit'] }).on('exit', r));
 let ok = true;
 const expect = (name, cond) => { console.log(`${cond ? 'ok  ' : 'FAIL'} ${name}`); ok &&= cond; };
 await run('buildhost.mjs');
@@ -76,5 +100,51 @@ const before = logged();
 refuse.add('pf-2'); queue.sign.push({ id: 'pf-2', type: 'preflight', statement_file: statementFile });
 await run('sign.mjs', 'serve');
 expect('a record the backend refuses is taken back out of the signer\'s log', logged() === before && !results['pf-2']);
+
+// ---- the allow-list ----
+const allowEnv = { ...env, LPM_ALLOW: join(scratch, 'allow.txt'), LPM_CHAIN_FIXTURE: join(scratch, 'chain-allow.json') };
+// 1. no sandbox for wallets that are not listed (docker is the marking stand-in): each batch is one job the backend
+//    should never have handed out
+runEnv = { ...allowEnv, PATH: `${join(scratch, 'bin')}:${process.env.PATH}` };
+const denied = async (script, j, a = []) => { queue.build.length = queue.sign.length = 0; queue[script === 'buildhost.mjs' ? 'build' : 'sign'].push(j); await run(script, ...a); return !results[`export:${j.id}`] && !results[j.id] && !sandboxStarted(); };
+expect('allow-list: the build host tells the backend the list it reads (comments and bad lines dropped)', await denied('buildhost.mjs', jobFor(2, [authBy(listed)])) && allowSeen.length === 1 && allowSeen[0].join() === L);
+expect('build host: a submission whose Submit a wallet that is not listed signed (statement signed by a listed wallet): no sandbox, no export', await denied('buildhost.mjs', jobFor(2, [authBy(listed)])));
+expect('build host: a listed wallet\'s submission, the statement signed only by a wallet that is not listed: no sandbox', await denied('buildhost.mjs', jobFor(1, [authBy(other)])));
+expect('build host: a listed wallet named with another key\'s signature, or with its signature over another statement: no sandbox',
+  await denied('buildhost.mjs', jobFor(1, [{ wallet: L, signature: authBy(other).signature }])) && await denied('buildhost.mjs', jobFor(1, [authBy(listed, 'a'.repeat(64))])));
+expect('build host: no statement signature at all: no sandbox', await denied('buildhost.mjs', jobFor(1, undefined)));
+expect('build host: an archive that is not the one the listed wallet committed: no sandbox', await (async () => {
+  const otherArc = put(tar([{ path: 'Solution.lean', data: Buffer.from('-- not the committed archive\n') }]));
+  return denied('buildhost.mjs', { ...jobFor(1, [authBy(listed)]), archive_sha256: otherArc });
+})());
+expect('signer: a preflight job with no signature, or signed by a wallet that is not listed: no sandbox, no record',
+  await denied('sign.mjs', { id: 'pf-n1', type: 'preflight', statement_file: statementFile }, ['serve']) && await denied('sign.mjs', { id: 'pf-n2', type: 'preflight', statement_file: statementFile, statement_auth: [authBy(other)] }, ['serve']));
+expect('signer: a check job for a wallet that is not listed (export and log supplied by the backend): no sandbox, no record',
+  await denied('sign.mjs', { ...jobFor(2, [authBy(listed)]), ...results.export }, ['serve']));
+expect('signer: a check job for a listed wallet whose statement no listed wallet signed: no sandbox, no record',
+  await denied('sign.mjs', { ...jobFor(1, [authBy(other)]), ...results.export }, ['serve']));
+expect('allow-list: the signer tells the backend the list too', allowSeen.length > 5 && allowSeen.every((w) => w.join() === L));
+{
+  const r1 = spawnSync('node', [join(root, 'buildhost.mjs')], { env: { ...runEnv, LPM_ALLOW: '' }, encoding: 'utf8' }), r2 = spawnSync('node', [join(root, 'sign.mjs'), 'serve'], { env: { ...runEnv, LPM_ALLOW: '' }, encoding: 'utf8' });
+  expect('without LPM_ALLOW neither process starts', r1.status !== 0 && /LPM_ALLOW/.test(r1.stderr) && r2.status !== 0 && /LPM_ALLOW/.test(r2.stderr) && !sandboxStarted());
+}
+{ // the control: a job that is allowed does reach the stand-in docker
+  queue.build.length = queue.sign.length = 0; queue.build.push(jobFor(1, [authBy(listed)]));
+  await run('buildhost.mjs');
+  expect('control: the same job for a listed wallet with a signed statement does start a sandbox (the stand-in is called)', sandboxStarted());
+}
+// 2. with the real sandbox: the listed wallet's submission (index 1) is built and signed, its statement preflighted
+runEnv = { ...allowEnv, LPM_STATE: join(scratch, 'state-allow') };
+queue.build.length = queue.sign.length = 0; last = null;
+const j1 = jobFor(1, [authBy(other), authBy(listed)]);
+queue.sign.push({ id: 'pf-l', type: 'preflight', statement_file: statementFile, statement_auth: [authBy(listed)] });
+await run('sign.mjs', 'serve');
+expect('allow-list: a listed wallet\'s statement is preflighted (ok)', results['pf-l']?.record?.result === 'ok' && C.verifySigned(results['pf-l']));
+queue.build.push(j1);
+await run('buildhost.mjs');
+expect('allow-list: a listed wallet\'s submission is built (exit code 0)', results[`export:${j1.id}`]?.exit_code === 0);
+queue.sign.length = 0; queue.sign.push({ ...j1, ...results[`export:${j1.id}`] });
+await run('sign.mjs', 'serve');
+expect('allow-list: and checked: an accepted record', results[j1.id]?.record?.result === 'accepted' && results[j1.id].record.index === 1 && C.verifySigned(results[j1.id]));
 server.close(); rmSync(scratch, { recursive: true, force: true });
 process.exit(ok ? 0 : 1);

@@ -275,6 +275,88 @@ export async function rpc(url, method, params) {
   }
 }
 
+// ---- the allow-list (the devnet beta's rule, DESIGN.md §3.11): whose uploads this checker builds ----
+// LPM_ALLOW is a file of addresses, one per line (# starts a comment), read again for every job; or the word "open"
+// (no restriction: tests, and a checker on a server of its own). Unset, nothing is built. Before any sandbox starts
+// for an upload, the build host and the signer each establish the wallet behind it themselves, trusting the backend
+// for nothing: a statement package by the wallet's signature over uploadMessage (its statement hash, recomputed
+// here from the package's bytes), a submission by the signer of its Submit transaction, read from the chain.
+export function allowList() {
+  const f = process.env.LPM_ALLOW;
+  if (f === 'open') return null;
+  if (!f) fail('LPM_ALLOW is not set (a file of addresses, or "open")');
+  return new Set(readFileSync(f, 'utf8').split('\n').map((l) => l.replace(/#.*/, '').trim()).filter((l) => { try { return b58dec(l).length === 32; } catch { return false; } }));
+}
+export const uploadMessage = (cluster, statementHash) =>
+  Buffer.from(`Lean Proof Market (${cluster})\nI am uploading this statement package for the checker's preflight.\nstatement: ${statementHash}\n`);
+/** The allow-listed wallet that signed this package's upload (job.statement_auth: [{wallet, signature}]), or null.
+ * "open" when there is no restriction. */
+export function statementWallet(job, pkgBytes, cluster) {
+  const allow = allowList();
+  if (allow === null) return 'open';
+  let h; try { h = manifestHash(packageFiles(pkgBytes)); } catch { return null; }
+  for (const a of Array.isArray(job.statement_auth) ? job.statement_auth.slice(0, 32) : []) {
+    try { if (allow.has(a.wallet) && edVerifyRaw(b58dec(a.wallet), uploadMessage(cluster, h), b58dec(a.signature, 64))) return a.wallet; } catch {}
+  }
+  return null;
+}
+/** May this submission's archive be built? Its Submit is read from the chain (confirmed): the commitment must be
+ * the archive's, and the transaction's signer (the prover) on the allow-list. Returns { ok, why }. */
+export async function submissionAllowed({ rpc: url, market, fixture }, job, archive) {
+  const allow = allowList();
+  if (allow === null) return { ok: true, why: 'open' };
+  const s = await submitOnChain({ rpc: url, market, fixture }, job.bounty, job.index, 'confirmed');
+  if (!s) return { ok: false, why: 'Submit transaction not found' };
+  if (commitment(job.bounty, s.payee, hex(sha256(archive))) !== s.commitment) return { ok: false, why: 'the archive is not the committed one' };
+  return allow.has(s.prover) ? { ok: true, why: s.prover } : { ok: false, why: `the Submit signer ${s.prover} is not on the allow-list` };
+}
+
+// ---- the Submit of an index, from the chain ----
+// The market's top-level Submit instructions for this bounty, matched in order with the index logs the market
+// itself wrote (sol_log_64(0x4c504d53, index, 0, 0, 0)). `prover` is the instruction's first account, which the
+// market requires to have signed the transaction (and is checked here to be one of its signers).
+export function findSubmit(tx, market, bounty, index) {
+  const m = tx.transaction.message, keys = [...m.accountKeys, ...(tx.meta?.loadedAddresses?.writable ?? []), ...(tx.meta?.loadedAddresses?.readonly ?? [])];
+  if (tx.meta?.err) return null;
+  const subs = [];
+  for (const ix of m.instructions) {
+    const d = b58dec(ix.data, 0);
+    if (keys[ix.programIdIndex] === market && d.length === 33 && d[0] === 3 && keys[ix.accounts[1]] === bounty)
+      subs.push({ commitment: hex(d.subarray(1)), payee: keys[ix.accounts[2]], blockTime: tx.blockTime,
+        prover: ix.accounts[0] < (m.header?.numRequiredSignatures ?? 0) ? keys[ix.accounts[0]] : null });
+  }
+  const logs = [], stack = [];
+  for (const l of tx.meta?.logMessages ?? []) {
+    let x;
+    if ((x = /^Program (\w+) invoke \[\d+\]$/.exec(l))) stack.push(x[1]);
+    else if (/^Program \w+ (success|failed)/.test(l)) stack.pop();
+    else if (stack.length === 1 && stack[0] === market && (x = /^Program log: 0x4c504d53, 0x([0-9a-f]+), 0x0, 0x0, 0x0$/.exec(l))) logs.push(parseInt(x[1], 16));
+  }
+  if (logs.length !== subs.length) return null;
+  const i = logs.indexOf(index);
+  return i < 0 ? null : subs[i];
+}
+/** { commitment, payee, prover, blockTime } of (bounty, index), or null: from the bounty's transactions (at most
+ * 50,000 signatures), or from a test fixture ({submits: {"bounty:index": …}}). */
+export async function submitOnChain({ rpc: url, market, fixture }, bounty, index, level = 'finalized') {
+  if (fixture) return JSON.parse(readFileSync(fixture, 'utf8')).submits[`${bounty}:${index}`] ?? null;
+  if (!url) fail('LPM_RPC is not set');
+  const c = { commitment: level };
+  let before;
+  for (let page = 0; page < 50; page++) {
+    const sigs = await rpc(url, 'getSignaturesForAddress', [bounty, { limit: 1000, before, ...c }]);
+    for (const s of sigs) {
+      if (s.err) continue;
+      const tx = await rpc(url, 'getTransaction', [s.signature, { encoding: 'json', maxSupportedTransactionVersion: 1, ...c }]);
+      const found = tx && findSubmit(tx, market, bounty, index);
+      if (found) return found;
+    }
+    if (sigs.length < 1000) break;
+    before = sigs.at(-1).signature;
+  }
+  return null;
+}
+
 // ---- internal API client (§5.4) ----
 // The client of the backend's checker API (§5.4), the one format both sides use:
 //   GET  /internal/jobs?role=build|sign&limit=n   → {jobs: [...]}
@@ -284,7 +366,10 @@ export async function rpc(url, method, params) {
 //   POST /internal/jobs/:id/result   JSON: a signed record as signRecord makes it, {record, verdict_hash, signature,
 //        checker} → {ok, hash}
 //   GET  /api/verdicts?limit=1                   → {last}: the hash the next record must chain onto
+//   PUT  /internal/allow             JSON {wallets: [base58]}: the allow-list as this checker reads it (LPM_ALLOW)
 // A request that fails in transport (a dropped keep-alive connection) is tried again, three times at most.
+/** The bearer token: LPM_TOKEN, or the contents of the file LPM_TOKEN_FILE (so that it sits in no unit file). */
+export const apiToken = () => process.env.LPM_TOKEN || (process.env.LPM_TOKEN_FILE ? readFileSync(process.env.LPM_TOKEN_FILE, 'utf8').trim() : '') || fail('LPM_TOKEN (or LPM_TOKEN_FILE) is not set');
 export function api(base, token) {
   const call = async (method, path, body, headers = {}) => {
     for (let i = 0; ; i++) {
@@ -306,7 +391,20 @@ export function api(base, token) {
     },
     postResult: async (id, signed) => (await call('POST', `/internal/jobs/${id}/result`, JSON.stringify(signed), { 'content-type': 'application/json' })).json(),
     last: async () => (await (await call('GET', '/api/verdicts?limit=1')).json()).last,
+    allow: async (wallets) => (await call('PUT', '/internal/allow', JSON.stringify({ wallets }), { 'content-type': 'application/json' })).json(),
   };
+}
+
+/** Tells the backend the allow-list whenever it changed (and at the first call), so that it queues no job this
+ * checker would refuse. With LPM_ALLOW=open nothing is sent: the backend's own ALLOW_LIST decides. */
+let allowSent = null;
+export async function syncAllow(A) {
+  const allow = allowList();
+  if (allow === null) return;
+  const text = [...allow].sort().join(',');
+  if (text === allowSent) return;
+  await A.allow([...allow].sort());
+  allowSent = text;
 }
 
 // ---- the sandbox (sandbox.sh): run a command in a fresh container; returns {rc, out} with out capped ----
