@@ -112,7 +112,7 @@
 
   /* the directory */
   .dlist { display: grid; gap: 12px; }
-  .drow { display: grid; grid-template-columns: minmax(0, 1.5fr) 168px 128px 128px 150px 130px; gap: 16px; align-items: center; background: var(--paper); color: var(--ink); padding: 16px 20px; text-decoration: none; transition: transform .08s, box-shadow .08s; }
+  .drow { display: grid; grid-template-columns: minmax(0, 1.3fr) 200px 130px 150px 150px 100px; gap: 16px; align-items: center; background: var(--paper); color: var(--ink); padding: 16px 20px; text-decoration: none; transition: transform .08s, box-shadow .08s; }
   a.drow:hover { transform: translate(-2px,-2px); box-shadow: 6px 6px 0 var(--deep); }
   .drow.headrow { background: none; color: var(--on-3); padding-block: 0; font-size: 11px; }
   .drow.headrow span { font-family: var(--pixel); text-transform: uppercase; letter-spacing: .03em; }
@@ -122,11 +122,11 @@
   .drow .meta code { font-size: 12px; }
   .drow small { color: var(--ink-3); font-size: 12px; display: block; }
   .drow .k { display: none; font-size: 11px; color: var(--ink-3); font-family: var(--pixel); text-transform: uppercase; margin-bottom: 4px; }
-  .tier { display: inline-block; font: 12px/1 var(--pixel); text-transform: uppercase; letter-spacing: .03em; padding: 7px 9px; white-space: nowrap; background: var(--paper-2); color: var(--ink-2); }
+  .tier { display: inline-block; font: 12px/1 var(--pixel); text-transform: uppercase; letter-spacing: .03em; padding: 7px 9px; line-height: 1.35; background: var(--paper-2); color: var(--ink-2); }
   .tier.pure { background: var(--ok); color: #fff; } :root[data-theme="night"] .tier.pure { color: #03042a; }
   .tier.frozen_partly { background: color-mix(in srgb, var(--ok) 16%, var(--paper)); color: var(--ok-ink); }
   .tier.proven_upgradeable { background: color-mix(in srgb, var(--warn) 16%, var(--paper)); color: var(--warn-ink); }
-  .fact { font-weight: 600; font-size: 14px; white-space: nowrap; }
+  .fact { font-weight: 600; font-size: 14px; }
   .fact.good::before, .fact.warn::before, .fact.bad::before, .fact.none::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 7px; background: currentColor; }
   .fact.none { color: var(--ink-3); font-weight: 500; }
   .slots { display: inline-flex; gap: 4px; }
