@@ -457,6 +457,9 @@ fn open_tests(r: &mut Report, c: &mut Chain) {
 
     // the reward mint and the funder's account
     let mut ix = o.ix(c);
+    ix.accounts[2] = meta(rm, false, true);
+    r.refused("open: a mint as the funder's token account", c.send(&[ix], &[&o.farm, &o.funder]), "InvalidAccountData");
+    let mut ix = o.ix(c);
     ix.accounts[4] = meta(sm, false, false);
     let res = c.send(&[ix], &[&o.farm, &o.funder]);
     r.check("open: another mint than the reward vault's", res.is_err(), format!("{res:?}"));
@@ -545,6 +548,12 @@ fn flow_tests(r: &mut Report, c: &mut Chain) {
     let ix = stake_ix(c, &Accs { user_tok: f.stake_vault, ..good.clone() }, 500);
     let res = c.send(&[ix], &[&alice.kp, &alice.pos]);
     r.check("stake: the vault as the user's token account (a repeated account)", res.is_err(), format!("{res:?}"));
+    // an account that is not 165 bytes long is no token account: here a mint (82 bytes), then one of the program's own
+    // records (a farm, 152 bytes), which the token program must never be asked to write
+    let ix = stake_ix(c, &Accs { user_tok: sm, ..good.clone() }, 500);
+    r.refused("stake: a mint as the user's token account", c.send(&[ix], &[&alice.kp, &alice.pos]), "InvalidAccountData");
+    let ix = stake_ix(c, &Accs { user_tok: g.key, ..good.clone() }, 500);
+    r.refused("stake: another farm's record as the user's token account", c.send(&[ix], &[&alice.kp, &alice.pos]), "InvalidAccountData");
     let ix = stake_ix(c, &Accs { farm: alice.pos.pubkey(), ..good.clone() }, 500);
     let res = c.send(&[ix], &[&alice.kp, &alice.pos]);
     r.check("stake: the position as the farm (a repeated account)", res.is_err(), format!("{res:?}"));
@@ -638,6 +647,8 @@ fn flow_tests(r: &mut Report, c: &mut Chain) {
     let empty = c.fresh(POS_SIZE, &c.prog.clone());
     let ix = claim_ix(c, &Accs { pos: empty.pubkey(), ..good.clone() });
     r.refused("claim: a position never staked", c.send(&[ix], &[&bob.kp]), "UninitializedAccount");
+    let ix = claim_ix(c, &Accs { user_tok: alice.pos.pubkey(), ..good.clone() });
+    r.refused("claim: another user's position as the account to pay", c.send(&[ix], &[&bob.kp]), "InvalidAccountData");
     let mut ix = claim_ix(c, &good);
     ix.data.push(0);
     r.refused("claim: 2 bytes of data", c.send(&[ix], &[&bob.kp]), "InvalidInstructionData");
@@ -665,6 +676,8 @@ fn flow_tests(r: &mut Report, c: &mut Chain) {
     r.check("exit: another farm's authority", res.is_err(), format!("{res:?}"));
     let ix = exit_ix(c, &Accs { tok_prog: TOKEN_2022, ..good.clone() });
     r.refused("exit: Token-2022 as the token program", c.send(&[ix], &[&alice.kp]), "IncorrectProgramId");
+    let ix = exit_ix(c, &Accs { user_tok: bob.pos.pubkey(), ..good.clone() });
+    r.refused("exit: another user's position as the account to pay", c.send(&[ix], &[&alice.kp]), "InvalidAccountData");
     let mut ix = exit_ix(c, &good);
     ix.accounts[0] = meta(f.key, false, false);
     r.refused("exit: the farm not writable", c.send(&[ix], &[&alice.kp]), "InvalidAccountData");
