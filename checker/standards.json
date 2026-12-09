@@ -50,6 +50,10 @@
     "title": "Rewards per staked unit",
     "text": "What a position is owed is its settled rewards plus its stake times the rise of one figure of its farm, rounded down; no step rewrites a position's record in its favour; a new position is owed nothing."
    }
+  },
+  "adapter": "FarmSafety.Adapter",
+  "data": {
+   "trusted": "0244c8c23037be2f8d48cb5832de264cb3f968bff50d836eb477b9dda16294a2"
   }
  },
  "farm-safety-v1.3": {
