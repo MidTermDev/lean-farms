@@ -41,13 +41,19 @@ const arith = rd('farm/LeanFarms/Arith.lean'), model = rd('farm/LeanFarms/Model.
 const [accrue, arith1] = decl(arith, 'def accrueSpec', 'accrueSpec');
 const [earned, arith2] = decl(arith1, 'def earnedSpec', 'earnedSpec');
 // the accumulator's fixed point (Source.lean): `opaque accSc : { n : Nat // n = 2^64 − 1 } := ⟨…, rfl⟩` and `def accS := accSc.1`.
-// The statement lint refuses `opaque` (a statement must hide nothing), so the package states the same constant as
-// an irreducible definition: the same type, the same value, now visible to the kernel. Every proof written against
-// the opaque constant holds of the definition as it stands (it uses only `accSc.2`).
+// The statement lint refuses `opaque`, and the farm's proofs need the kernel never to compute with this numeral
+// (as a plain definition it is unfolded, and the proofs run out of recursion depth). So the package states the same
+// constant as a choice from its type, `Classical.choice ⟨⟨2^64 − 1, rfl⟩⟩`: the type has exactly one member, so the
+// value is what it was and nothing is hidden (it is provably 2^64 − 1, `accSc.2`), and the kernel does not reduce a
+// choice. Definitions that use it become noncomputable (`noncomputable section`), which changes no statement.
 const [accScOpaque, source1] = decl(source, 'opaque accSc', 'accSc');
 const [accSDef, source2] = decl(source1, 'def accS : Nat := accSc\\.1', 'accS');
 if (!/^opaque accSc : \{ n : Nat \/\/ n = 18446744073709551615 \} := ⟨18446744073709551615, rfl⟩$/m.test(accScOpaque)) throw new Error('accSc: not the declaration this script knows');
-const accSc = accScOpaque.replace(/^opaque accSc/m, '@[irreducible] def accSc');
+const accSc = accScOpaque.replace(/^opaque accSc : \{ n : Nat \/\/ n = 18446744073709551615 \} := ⟨18446744073709551615, rfl⟩$/m,
+  'def accSc : { n : Nat // n = 18446744073709551615 } := Classical.choice ⟨⟨18446744073709551615, rfl⟩⟩');
+if (accSc === accScOpaque) throw new Error('accSc: not rewritten');
+/** `noncomputable section` after a file's imports. */
+const noncomputable = (src) => src.replace(/^((?:import [^\n]*\n)+)/, '$1\nnoncomputable section\n');
 const [accN, model0] = decl(model, 'def accN', 'accN');
 const [markN, model00] = decl(model0, 'def markN', 'markN');
 const [adapter, model1] = cut(model00, "/-- The farm's records, for the standard:", 'adapter');
@@ -60,8 +66,9 @@ import Bounty.LeanFarms.Program
 The reference farm's adapter for the Farm Safety Standard v1.4: where the farm keeps its records, and what a position
 is owed. Each definition below is cut out of the farm's files (\`accrueSpec\` and \`earnedSpec\` from
 farm/LeanFarms/Arith.lean; \`accN\`, \`markN\` and \`adapter\` from Model.lean; \`accSc\` and \`accS\` from Source.lean),
-unchanged but for one word: \`accSc\`, the constant 2^64 - 1, is \`opaque\` in the farm's file and an irreducible
-definition here, because a statement may hide nothing. They are what the statement reads, so they
+unchanged but for one declaration: \`accSc\`, the constant 2^64 - 1, is \`opaque\` in the farm's file (so that no
+proof computes with the numeral) and here a choice from its type, which has that one member: a statement may not
+use \`opaque\`, and this hides nothing (\`accSc.2\` proves the value). They are what the statement reads, so they
 are part of the statement.
 -/
 
@@ -69,7 +76,11 @@ namespace LeanFarms
 
 open LeanSVM Kit FarmSafety
 
+noncomputable section
+
 ${accSc}${accSDef}${accrue}${earned}${accN}${markN}${adapter.trimEnd()}
+
+end
 
 end LeanFarms
 `;
@@ -85,7 +96,7 @@ for (const n of readdirSync(join(root, 'farm/LeanFarms')).filter((f) => f.endsWi
   let s = n === 'Arith.lean' ? 'import Bounty.LeanFarms.Adapter\n\n' + arith2 : n === 'Model.lean' ? model1 : n === 'Source.lean' ? source2 : rd('farm/LeanFarms', n);
   s = s.replace(/^import LeanFarms\.Program$/m, 'import Bounty.LeanFarms.Adapter').replace(/^import FarmSafety(?=[.\s]|$)/gm, 'import Bounty.FarmSafety')
     .replace(/^import LeanFarms\./gm, 'import Solution.');
-  proofFiles[n] = s;
+  proofFiles[n] = noncomputable(s);
 }
 /** The files a proof needs: `top` and what it imports, transitively. */
 function closure(top) {
