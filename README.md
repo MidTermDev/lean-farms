@@ -1,8 +1,10 @@
-# Lean Farms
+# Lean Proofs
 
-A directory of Solana programs ranked by what is proven about them, and the bounties that pay for the proofs.
+A directory of Solana programs ranked by what is machine-checked about them. Farms (the app of a reference farm
+that has no owner) and Bounties (which pay for the proofs) are pages of it: https://proofs.leanclient.app,
+[/farms](https://proofs.leanclient.app/farms), [/bounties](https://proofs.leanclient.app/bounties).
 
-**The directory** (the front page of https://farms.leanclient.app): anyone lists a program's address, on mainnet or
+**The directory** (the front page of https://proofs.leanclient.app): anyone lists a program's address, on mainnet or
 devnet. For each one the backend reads, and keeps reading, three facts: whether the code can still be changed (is
 there an upgrade authority), whether the code on chain is the build its proofs were checked against, and which
 properties a Lean proof, accepted by the checker, establishes. Rows are ranked by that evidence alone; the top tier,
@@ -11,7 +13,7 @@ reach it yet: one of the seven, exit, is proven of sources only so far). The pag
 is proven and under which assumptions; it does not say a protocol is good to use, and price risk is outside every
 statement. [DESIGN.md §9](DESIGN.md).
 
-**The proof bounties** (first built as *Lean Proof Market*; on-chain strings and service names keep that name):
+**Bounties** (https://proofs.leanclient.app/bounties; first built as *Lean Proof Market*; on-chain strings and service names keep that name):
 bounties for Lean proofs about Solana programs. A sponsor escrows SOL or $LEAN for a proof of a statement about its
 program (about the deployed bytecode under lean-solana-kit's sBPF model, or about a Lean model of the program); an
 automatic checker rebuilds every submitted proof in a sandbox, re-checks it with two kernels against exactly the
@@ -35,12 +37,12 @@ visitor's own, signed in their wallet; no service here holds a mainnet key.**
 
 | | |
 |---|---|
-| App | https://farms.leanclient.app (the same app at https://proofs.leanclient.app and https://lean-proof-market.vercel.app) |
+| App | https://proofs.leanclient.app (the same app at https://lean-proof-market.vercel.app; https://farms.leanclient.app, the address for a day, sends there, and links with the old hash routes still open their pages: [DESIGN.md §9.15](DESIGN.md)) |
 | API | https://lpm-api-production.up.railway.app (`/api/programs`, `/api/config`, `/api/bounties`, `/api/verdicts`, `/health`) |
 | Cluster | Solana devnet; programs, configs, the test $LEAN mint and the pool are in [devnet.json](devnet.json) |
 | Checker key | `EASWoU2JNbjh8PBjzU98WkBfaisLCoiXD6JCxAiykk7w` |
 | Reference farm on mainnet | program `3njEVuKyErGktSvog5Z8UAa9ivCaCStKPmSRPx9oVw4x` (frozen: no upgrade authority; the same build as devnet's). Real funds; under review; proven of the Lean source, the proof of the deployed bytes in progress: [DESIGN.md §9.14](DESIGN.md) |
-| Reference farm | program `39VjbTbcV2BHxkvPRyJJDcTSADiZ2ehhgVqy8Ruc9vKM` (a candidate; no upgrade authority; takes SPL Token and, with metadata and group extensions only, Token-2022), demo farm `JBCmQsRSeNFewSNagzpv87c3wivAwdqCtGmBHNy5yUMJ`, app at https://farms.leanclient.app/#farm; the earlier programs `8nsfjAc2…` and `GYHtKD4f…` are superseded and still usable to claim and exit |
+| Reference farm | program `39VjbTbcV2BHxkvPRyJJDcTSADiZ2ehhgVqy8Ruc9vKM` (a candidate; no upgrade authority; takes SPL Token and, with metadata and group extensions only, Token-2022), demo farm `JBCmQsRSeNFewSNagzpv87c3wivAwdqCtGmBHNy5yUMJ`, app at https://proofs.leanclient.app/farms; the earlier programs `8nsfjAc2…` and `GYHtKD4f…` are superseded and still usable to claim and exit |
 
 Anyone can list a program (the form on the front page, or
 `curl -X POST -H 'Content-Type: application/json' -d '{"address":"…","cluster":"mainnet-beta"}' https://lpm-api-production.up.railway.app/api/programs`),
@@ -86,6 +88,7 @@ against a local backend and are counted, not checked).
 ```
 make test                      # the programs in LiteSVM (Rust)
 node tests/market-js.mjs web/src/market-fixtures.json
+node web/test/routes.mjs       # the site's addresses: every old hash route and its path, what each host serves and redirects, the hand-over (after `npm run build` in web/)
 node web/test/farm.mjs         # the farm page's arithmetic and instructions against a LiteSVM run of the build (make farm-fixtures)
 node server/test/run.mjs       # the backend on a fixture chain: the allow-list, the directory (facts, tiers, stale proofs)
 node server/test/farms.mjs     # the reference farm on two clusters: the relay's rule, mainnet through the relay, lists and positions

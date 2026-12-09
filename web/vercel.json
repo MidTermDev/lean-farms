@@ -3,26 +3,45 @@
   "outputDirectory": "dist",
   "redirects": [
     {
-      "source": "/",
+      "source": "/((?!(?:theme|config|app)\\.js$|logo\\.svg$).+)",
       "has": [
         {
           "type": "host",
-          "value": "proofs.leanclient.app"
+          "value": "farms.leanclient.app"
         }
       ],
-      "destination": "https://farms.leanclient.app/",
+      "destination": "https://proofs.leanclient.app/$1",
       "permanent": false
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/p/(.*)",
+      "destination": "/index.html"
     },
     {
-      "source": "/:path(.*)",
-      "has": [
-        {
-          "type": "host",
-          "value": "proofs.leanclient.app"
-        }
-      ],
-      "destination": "https://farms.leanclient.app/:path",
-      "permanent": false
+      "source": "/farms",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/farms/(.*)",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/bounties",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/bounties/(.*)",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/checker",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/treasury",
+      "destination": "/index.html"
     }
   ],
   "headers": [

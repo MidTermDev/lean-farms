@@ -3,15 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Lean Farms · what is proven about Solana protocols, read from the chain</title>
-<meta name="description" content="A directory of Solana programs ranked by evidence: whether the code can still be changed, whether the code on chain is the build its proofs were checked against, and which properties a Lean proof establishes. With bounties for the proofs that are missing.">
-<meta property="og:title" content="Lean Farms">
-<meta property="og:description" content="Frozen or not, build match, properties proven in Lean: a directory of Solana programs ranked by evidence, and bounties for the proofs that are missing.">
+<title>Lean Proofs · a directory of Solana programs ranked by what is machine-checked about them</title>
+<meta name="description" content="A directory of Solana programs ranked by what is machine-checked about them: whether the code can still be changed, whether the code on chain is the build its proofs were checked against, and which properties a Lean proof establishes. With farms on a reference program that has no owner, and bounties for the proofs that are missing.">
+<meta property="og:title" content="Lean Proofs">
+<meta property="og:site_name" content="Lean Proofs">
+<meta property="og:url" content="https://proofs.leanclient.app/">
+<meta property="og:description" content="A directory of Solana programs ranked by what is machine-checked about them. Frozen or not, build match, properties proven in Lean; with farms and bounties.">
 <meta name="theme-color" content="#0002fd">
-<link rel="icon" href="logo.svg">
+<link rel="icon" href="/logo.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..700&family=Instrument+Sans:wght@400..600&family=Silkscreen&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
-<script src="theme.js"></script>
+<script src="/theme.js"></script>
 <style>
   /* Lean Client's look (leanclient.app, amm.leanclient.app): white paper on #0002fd, hard pixel shadows. Night: deep navy. */
   :root {
@@ -51,6 +53,7 @@
   .brand span { font-family: var(--pixel); font-size: 20px; letter-spacing: .04em; }
   .tabs { display: flex; gap: 2px; margin-right: auto; overflow-x: auto; scrollbar-width: none; }
   .tabs a { text-decoration: none; padding: 8px 12px; color: var(--on-2); font-weight: 500; position: relative; white-space: nowrap; }
+  .tabs a.minor { font-size: .9em; padding-left: 9px; padding-right: 9px; align-self: center; }
   .tabs a:hover, .tabs a[aria-current="page"] { color: var(--on); }
   .tabs a[aria-current="page"]::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 2px; height: 3px; background: var(--on); }
   .iconbtn { height: 40px; min-width: 40px; display: inline-grid; place-items: center; background: none; border: 1px solid var(--on-line); color: var(--on); cursor: pointer; padding: 0 10px; }
@@ -356,15 +359,15 @@
 <header class="nav" id="nav">
   <div class="beta" role="note"><strong>Devnet beta:</strong> the proof bounties run on devnet with test tokens, and checking is by invitation for now. <span id="betaNote">Mainnet programs are only read.</span></div>
   <div class="wrap">
-    <a class="brand" href="#" aria-label="Lean Farms"><svg viewBox="0 0 643 602" aria-hidden="true"><use href="#lc"/></svg><span>Farms</span></a>
+    <a class="brand" href="/" aria-label="Lean Proofs"><svg viewBox="0 0 643 602" aria-hidden="true"><use href="#lc"/></svg><span>Proofs</span></a>
     <nav class="tabs" aria-label="Pages">
-      <a href="#" data-view="dir">Directory</a>
-      <a href="#farm" data-view="farm">Farm</a>
-      <a href="#bounties" data-view="browse">Bounties</a>
-      <a href="#post" data-view="post">Post</a>
-      <a href="#mine" data-view="mine">Mine</a>
-      <a href="#checker" data-view="checker">Checker</a>
-      <a href="#treasury" data-view="treasury" class="hide-s">Treasury</a>
+      <a href="/" data-view="dir">Directory</a>
+      <a href="/farms" data-view="farm">Farms</a>
+      <a href="/bounties" data-view="browse">Bounties</a>
+      <a href="/bounties/post" data-view="post" class="minor">Post</a>
+      <a href="/bounties/mine" data-view="mine" class="minor">Mine</a>
+      <a href="/checker" data-view="checker" class="minor">Checker</a>
+      <a href="/treasury" data-view="treasury" class="minor hide-s">Treasury</a>
     </nav>
     <span class="cluster" id="cluster"></span>
     <button class="iconbtn" id="theme" type="button" aria-label="Switch between blue and night" title="Theme">
@@ -380,7 +383,7 @@
     <div class="vhead">
       <div>
         <h1>What is proven, read from the chain.</h1>
-        <p>Anyone can list a Solana program. For each one this page reads three things: whether its code can still be changed, whether the code on chain is the build its proofs were checked against, and which properties a Lean proof establishes. Rows are ranked by that evidence and nothing else. <a href="#read">How to read this</a>.</p>
+        <p>Anyone can list a Solana program. For each one this page reads three things: whether its code can still be changed, whether the code on chain is the build its proofs were checked against, and which properties a Lean proof establishes. Rows are ranked by that evidence and nothing else. <a href="/#read">How to read this</a>.</p>
       </div>
       <div class="stats">
         <div class="stat"><span class="tag">listed</span><b id="dsListed">–</b></div>
@@ -391,7 +394,7 @@
     <div class="toolbar">
       <input class="search" id="dq" placeholder="Search a name or an address" autocomplete="off" spellcheck="false">
       <div class="seg" id="dCluster" role="group" aria-label="Cluster"><button data-v="" aria-pressed="true">All clusters</button><button data-v="mainnet-beta">Mainnet</button><button data-v="devnet">Devnet</button></div>
-      <a class="connect" href="#list" style="text-decoration:none;display:inline-grid;place-items:center">List a program</a>
+      <a class="connect" href="/#list" style="text-decoration:none;display:inline-grid;place-items:center">List a program</a>
     </div>
     <div class="dlist" id="dlist"></div>
     <details class="more" id="dmore"><summary>Listed, unproven <small id="dmoreN"></small></summary><div class="dlist" id="dlistUnproven"></div></details>
@@ -563,10 +566,10 @@
 
 <footer>
   <div class="wrap">
-    <span>Lean Farms · open source · proofs checked by Lean's kernel and nanoda</span>
+    <span>Lean Proofs · open source · proofs checked by Lean's kernel and nanoda</span>
     <nav aria-label="More">
-      <a href="#read">How to read this</a>
-      <a href="https://github.com/MidTermDev/lean-farms" target="_blank" rel="noopener">GitHub</a>
+      <a href="/#read">How to read this</a>
+      <a href="https://github.com/MidTermDev/lean-proofs" target="_blank" rel="noopener">GitHub</a>
       <a href="https://amm.leanclient.app" target="_blank" rel="noopener">Lean AMM</a>
       <a href="https://leanclient.app/verify" target="_blank" rel="noopener">Lean Verify</a>
       <a href="https://leanclient.app/" target="_blank" rel="noopener">Lean Client</a>
@@ -596,7 +599,7 @@
 </div></dialog>
 
 <div id="toasts" aria-live="polite"></div>
-<script src="config.js"></script>
-<script type="module" src="app.js"></script>
+<script src="/config.js"></script>
+<script type="module" src="/app.js"></script>
 </body>
 </html>

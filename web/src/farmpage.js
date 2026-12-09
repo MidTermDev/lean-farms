@@ -1,7 +1,7 @@
-// The reference farm's app (DESIGN.md §9.10, §9.11): `#farm` lists the farms opened on the reference farm program,
-// mainnet's first when the program is deployed there, devnet's marked as test; `#farm/<farm address>[/<cluster>]` is
+// The reference farm's app (DESIGN.md §9.10, §9.11): `/farms` lists the farms opened on the reference farm program,
+// mainnet's first when the program is deployed there, devnet's marked as test; `/farms/<farm address>[/<cluster>]` is
 // one farm (its terms read from its cluster's chain, the connected wallet's position, pending rewards computed as
-// the program computes them, Stake, Claim, Claim and exit, Exit); `#farm/open[/<cluster>]` opens a farm. Every read
+// the program computes them, Stake, Claim, Claim and exit, Exit); `/farms/open[/<cluster>]` opens a farm. Every read
 // and every transaction of a farm goes to that farm's cluster (the backend's relay); every transaction is built
 // here with farm.js and signed by the visitor's wallet; nothing is held for anyone. The program is under review.
 import { Keypair } from "@solana/web3.js";
@@ -19,7 +19,7 @@ export function farmClusters(farm, marketCluster) {
   const by = farm.clusters || (farm.program ? { [marketCluster]: { program: farm.program, demo: farm.demo, stake_mint: farm.stake_mint, reward_mint: farm.reward_mint, faucet: !!farm.faucet } } : {});
   return Object.entries(by).filter(([, v]) => v?.program).map(([cluster, v]) => ({ cluster, ...v })).sort((a, b) => (b.cluster === "mainnet-beta") - (a.cluster === "mainnet-beta"));
 }
-/** `#farm/…` → { view: "list" | "open" | "farm" | "bad", address, cluster (null: not said) }. */
+/** What follows `/farms/` → { view: "list" | "open" | "farm" | "bad", address, cluster (null: not said) }. */
 export function parseRoute(arg, clusters) {
   const [a = "", c = ""] = String(arg || "").split("/"), cluster = clusters.some((k) => k.cluster === c) ? c : null;
   if (c && !cluster) return { view: "bad" };
@@ -52,7 +52,7 @@ export function farmPage(x) {
   const num = (n) => Number(n).toLocaleString("en-US");
   const explorer = (kind, id, c = K) => `https://solscan.io/${kind}/${id}${c === "devnet" ? "?cluster=devnet" : ""}`;
   const acct = (a, text, c = K) => (a ? `<a href="${explorer("account", a, c)}" target="_blank" rel="noopener"><code>${esc(text || short(a))}</code></a>` : "–");
-  const hrefOf = (address, c) => `#farm/${address}${clusters().length > 1 ? `/${c}` : ""}`;
+  const hrefOf = (address, c) => `/farms/${address}${clusters().length > 1 ? `/${c}` : ""}`;
   const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch { return []; } }, add: (k, v) => { try { localStorage.setItem(k, JSON.stringify([...new Set([...store.get(k), v])].slice(-50))); } catch {} } };
 
   // ---- amounts of a token with `d` decimals ----
@@ -108,7 +108,7 @@ export function farmPage(x) {
    * through which someone else can take, block or shrink a holding. */
   const extLine = (m) => (m.program !== "2022" ? "" : `Token-2022${m.extensions.length ? `, extensions: ${m.extensions.map((e) => (m.refusedExtensions.includes(e) ? `<b class="bad">${esc(e)}</b>` : esc(e))).join(", ")}` : ", no extensions"}.${m.riskyExtensions.length ? ` <b class="bad">Through ${esc(m.riskyExtensions.join(", "))} someone other than the holder can take, block or shrink a holding, a vault's included.</b>` : ""}${m.refusedExtensions.length ? ` <b class="bad">The farm program takes a Token-2022 mint with metadata and group extensions only: not this one.</b>` : ""}`);
 
-  const COVERED = `<a href="#assumptions">Read what is and is not covered.</a>`;
+  const COVERED = `<a href="/#assumptions">Read what is and is not covered.</a>`;
   const wording = (c = K) => (isTest(c)
     ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>Devnet beta, test tokens only. The farm program is under review.</b>
     <p>The standard's seven properties are proven of its Lean source so far; the proof that the deployed bytes do what that source says is in progress, so today the compiled program is tested, not proven. Nothing here has any value: the tokens are devnet test tokens.</p></div></div>`
@@ -140,7 +140,7 @@ export function farmPage(x) {
     <div class="bhead"><h1 class="${title.length > 30 ? "addr" : ""}">${esc(title)}</h1>
       <div class="row">${c ? clusterChip(c) : ""}${REVIEW}${extra}</div>
       ${c ? wording(c) : clusters().map((k) => wording(k.cluster)).join("")}</div>`;
-  const noProgram = () => `<a class="back" href="#">← The directory</a><div class="empty-state">The reference farm is not deployed on this cluster.</div>`;
+  const noProgram = () => `<a class="back" href="/">← The directory</a><div class="empty-state">The reference farm is not deployed on this cluster.</div>`;
 
   // ------------------------------------------------------------------ the list
 
@@ -181,16 +181,16 @@ export function farmPage(x) {
           ${!g ? `<p class="note">Reading the chain…</p>` : g.farms.some((e) => !e.superseded) ? table(g, g.farms.filter((e) => !e.superseded))
             : `<p class="note">${g.error ? "" : "No farm is open on this program yet."}</p>`}
           ${g && g.farms.some((e) => e.superseded) ? `<details class="more" style="margin-top:4px"><summary style="color:var(--ink);font-size:16px">Farms on a superseded program <small style="color:var(--ink-3);font-weight:400">${g.farms.filter((e) => e.superseded).length}</small></summary><p class="note" style="margin:8px 0">An earlier program of the reference farm, frozen; positions there can still claim and exit.</p>${table(g, g.farms.filter((e) => e.superseded))}</details>` : ""}
-          ${g?.error ? `<div class="msg warn">${esc(g.error)}. A farm can still be opened by its address: <code>#farm/&lt;farm address&gt;/${esc(c)}</code>.</div>` : ""}
-          <p class="note">Every account of the program that is a farm, read from ${esc(clusterName(c))}. Anyone can open one: a listing here says nothing about a farm's tokens${isTest(c) ? "" : ", and a token shown by its address is unverified"}. <a href="#p/${esc(k.program)}/${esc(c)}">What is proven about the program</a>.</p></div>`;
+          ${g?.error ? `<div class="msg warn">${esc(g.error)}. A farm can still be opened by its address: <code>/farms/&lt;farm address&gt;/${esc(c)}</code>.</div>` : ""}
+          <p class="note">Every account of the program that is a farm, read from ${esc(clusterName(c))}. Anyone can open one: a listing here says nothing about a farm's tokens${isTest(c) ? "" : ", and a token shown by its address is unverified"}. <a href="/p/${esc(k.program)}/${esc(c)}">What is proven about the program</a>.</p></div>`;
     };
-    $("farm").innerHTML = `${head("Farms on the reference program", "#", "The directory", "", null)}
+    $("farm").innerHTML = `${head("Farms on the reference program", "/", "The directory", "", null)}
       <div class="bgrid"><div style="display:grid;gap:18px;min-width:0">
         ${clusters().map(group).join("")}
         <div class="card panel"><h3><span class="tag">before using it</span>What the program does and does not do</h3>${KNOW}</div></div>
         <div class="side"><div class="card panel"><h3><span class="tag">permissionless</span>Open a farm</h3>
           <p class="note">Any two token mints the program takes, a total of rewards, a start and a length in days, hours and minutes. The whole reward budget is deposited when the farm opens and can never be withdrawn by anyone.</p>
-          ${clusters().map((k) => `<a class="go${isTest(k.cluster) && clusters().length > 1 ? " ghost" : ""}" style="display:grid;place-items:center;text-decoration:none" href="#farm/open${clusters().length > 1 ? `/${k.cluster}` : ""}">Open a farm${clusters().length > 1 ? ` on ${clusterName(k.cluster)}${isTest(k.cluster) ? " (test)" : ""}` : ""}</a>`).join("")}</div></div></div>`;
+          ${clusters().map((k) => `<a class="go${isTest(k.cluster) && clusters().length > 1 ? " ghost" : ""}" style="display:grid;place-items:center;text-decoration:none" href="/farms/open${clusters().length > 1 ? `/${k.cluster}` : ""}">Open a farm${clusters().length > 1 ? ` on ${clusterName(k.cluster)}${isTest(k.cluster) ? " (test)" : ""}` : ""}</a>`).join("")}</div></div></div>`;
   }
 
   // ------------------------------------------------------------------ one farm
@@ -233,7 +233,7 @@ export function farmPage(x) {
   const pendingNow = (q) => (cur && !cur.missing && q && slotNow(cur.cluster) != null ? (cur.superseded ? F.legacy : F).pending(cur.f, q.p, slotNow(cur.cluster)) : null);
   function renderFarm(address, cluster = null) {
     if (!clusters().length) { $("farm").innerHTML = noProgram(); return; }
-    const back = ["#farm", "Farms on the reference program"];
+    const back = ["/farms", "Farms on the reference program"];
     if (!cur || cur.address !== address) { $("farm").innerHTML = `${head(address, ...back, "", cluster)}<div class="empty-state">Reading the farm from the chain…</div>`; return; }
     if (cur.missing) { $("farm").innerHTML = `${head(address, ...back, "", cluster)}<div class="empty-state">This address is not a farm of the reference program${cluster ? ` <code>${short(prog(cluster))}</code> on ${esc(clusterName(cluster))}` : ` on ${clusters().map((k) => esc(clusterName(k.cluster))).join(" or ")}`}.</div>`; return; }
     K = cur.cluster;
@@ -254,6 +254,7 @@ export function farmPage(x) {
           ${q ? `<div><span>Position account</span><b>${acct(q.address)}</b></div>` : ""}</div>
         <p class="note" id="fPendingNote">Pending rewards are computed here the way the program computes them, for the slot the network is at now; a Claim pays what the program computes at the slot it lands in.</p>
         ${cur.positions.length > 1 ? `<p class="note">This wallet has ${cur.positions.length} positions in this farm; the largest is shown. The others: ${cur.positions.slice(1).map((o) => acct(o.address)).join(", ")}.</p>` : ""}
+        ${cur.scanError ? "" : `<p class="note">Your position is found from the chain: the ${esc(clusterName(K))} program's accounts are searched for this wallet's, so it shows in any browser and at any address of this site.</p>`}
         ${cur.scanError ? `<p class="note">The ${esc(clusterName(K))} node did not answer the search for this wallet's positions, so only positions created in this browser are shown. One made elsewhere is still on chain, and still yours.</p>` : ""}
         ${bal && bal.sol < 5_000_000n ? (isTest() ? `<div class="msg warn">This wallet has almost no devnet SOL for fees and rent. Get some from <a href="https://faucet.solana.com" target="_blank" rel="noopener">faucet.solana.com</a> (devnet).</div>` : `<div class="msg warn">This wallet has almost no SOL for fees and rent.</div>`) : ""}
         <div class="field"><label for="fAmount">Stake ${esc(tokenName(sm.address))}${q ? "" : " (creates your position account: about 0.0016 SOL of rent, not returned)"}</label>
@@ -266,7 +267,7 @@ export function farmPage(x) {
         ${cur.faucet ? `<hr class="rule"><h3><span class="tag">test tokens</span>Get test stake tokens</h3>
           <p class="note">${fmt(cur.faucet.amount, sd)} ${esc(tokenName(sm.address))} per wallet per day, minted to your wallet's token account (created first if it is not there: about 0.002 SOL of rent, yours). Devnet test tokens: they are worth nothing.</p>
           <button class="go ghost" id="fFaucet" type="button">Get test tokens</button><div id="fFaucetMsg">${faucetLine(cur.faucet)}</div>` : ""}`;
-    const oldNote = cur.superseded ? `<div class="kindband" style="border-left-color:var(--warn);margin-bottom:18px"><div><b>This farm is on a superseded program.</b><p>The reference farm has a newer program (<code>${short(prog())}</code>); this farm's program <code>${short(cur.program)}</code> is frozen and still runs. A position here can claim and exit as before. <a href="#farm">The farms on the program in force</a>.</p></div></div>` : "";
+    const oldNote = cur.superseded ? `<div class="kindband" style="border-left-color:var(--warn);margin-bottom:18px"><div><b>This farm is on a superseded program.</b><p>The reference farm has a newer program (<code>${short(prog())}</code>); this farm's program <code>${short(cur.program)}</code> is frozen and still runs. A position here can claim and exit as before. <a href="/farms">The farms on the program in force</a>.</p></div></div>` : "";
     $("farm").innerHTML = `${head(address, ...back, (st ? `<span class="chip">${st}</span>` : "") + (cur.superseded ? '<span class="chip">superseded program</span>' : ""))}${oldNote}
       <div class="bgrid"><div style="display:grid;gap:18px;min-width:0">
         <div class="card panel"><h3><span class="tag">read from the chain</span>The farm's terms</h3>
@@ -284,7 +285,7 @@ export function farmPage(x) {
             <div><span>Stake vault</span><b class="num">${fmt(sv.amount, sd)} ${acct(f.stakeVault, "account")}</b></div>
             <div><span>Vault authority</span><b>${acct(cur.authority)}</b></div>
             <div><span>Farm account</span><b>${acct(address)}</b></div></div>
-          <p class="note">The clock is the slot: the times are estimates at ${clock.pace.toFixed(2)} s a slot. Only the program can sign for the vault authority. Nothing above can be changed by anyone; there is no owner. <a href="#p/${esc(cur.program)}/${esc(K)}">What is proven about the program</a>.</p></div>
+          <p class="note">The clock is the slot: the times are estimates at ${clock.pace.toFixed(2)} s a slot. Only the program can sign for the vault authority. Nothing above can be changed by anyone; there is no owner. <a href="/p/${esc(cur.program)}/${esc(K)}">What is proven about the program</a>.</p></div>
         <div class="card panel"><h3><span class="tag">before using it</span>What the program does and does not do</h3>${KNOW}</div>
         <div class="card panel"><h3><span class="tag">limits</span>What the program does not protect you from</h3>${NOT_PROTECTED}</div></div>
         <div class="side"><div class="card panel"><h3><span class="tag">you</span>Your position</h3>${posHtml}</div></div></div>`;
@@ -293,7 +294,7 @@ export function farmPage(x) {
     const say = (cls, text) => { $("fMsg").innerHTML = text ? `<div class="msg ${cls}">${esc(text)}</div>` : ""; };
     const base = { program: cur.program, farm: address, user: w, authority: cur.authority };
     // after a transaction: read again and show, unless the visitor has gone to another page meanwhile
-    const here = () => location.hash.startsWith(`#farm/${address}`);
+    const here = () => { const [v, a] = x.route(); return v === "farm" && String(a).startsWith(address); };
     const c = K, after = async () => { await x.sleep(2500); if (!here()) return; await loadFarm(address, c); if (here()) renderFarm(address, c); else cur = null; };
     const sTok = { tokenProgram: sm.tokenProgram }, rTok = { tokenProgram: rm.tokenProgram };
     $("fMax").onclick = () => { $("fAmount").value = fmt(bal?.stake ?? 0n, sd, sd).replace(/,/g, ""); };
@@ -370,7 +371,7 @@ export function farmPage(x) {
     K = cluster || clusters()[0].cluster;
     open.cluster = K;
     const d = cfgOf(K) || {}, kinds = takes2022() ? "SPL Token or Token-2022" : "SPL Token";
-    $("farm").innerHTML = `${head(`Open a farm${clusters().length > 1 ? ` on ${clusterName(K)}` : ""}`, "#farm", "Farms on the reference program")}
+    $("farm").innerHTML = `${head(`Open a farm${clusters().length > 1 ? ` on ${clusterName(K)}` : ""}`, "/farms", "Farms on the reference program")}
       <div class="twocol"><div class="card panel">
         <h3><span class="tag">permissionless</span>A farm for any two ${kinds} mints</h3>
         ${isTest() ? "" : `<div class="msg warn"><b>Mainnet: real funds.</b> What you deposit as the budget is gone from your wallet for good. Check both addresses character by character: a token shown as "unverified" may carry any name.</div>`}
@@ -473,20 +474,21 @@ export function farmPage(x) {
     await send("Open the farm", [F.createAccount({ from: w, to: k(farm), space: F.FARM_SIZE, owner: prog() }), ...vault(sv, sm), ...vault(rv, rm),
       F.open({ program: prog(), farm: k(farm), funder: w, funderToken: F.ata(w, rm.address, rm.tokenProgram), rewardVault: k(rv), rewardMint: rm.address, authority: auth, stakeVault: k(sv), bump, rate: plan.rate, start, end, tokenProgram: rm.tokenProgram })], [farm, sv, rv], c);
     list = null;
-    location.hash = hrefOf(k(farm), c);
+    x.go(hrefOf(k(farm), c));
   }
 
   // ------------------------------------------------------------------ the route
 
-  /** `#farm`, `#farm/<a farm program's address>`: the list; `#farm/open[/<cluster>]`: the form;
-   * `#farm/<address>[/<cluster>]`: one farm. */
+  /** `/farms`, `/farms/<a farm program's address>`: the list; `/farms/open[/<cluster>]`: the form;
+   * `/farms/<address>[/<cluster>]`: one farm. */
   async function show(arg, force = false) {
     if (!clusters().length) { $("farm").innerHTML = noProgram(); return; }
     const r = parseRoute(arg, clusters());
-    if (r.view === "bad") { $("farm").innerHTML = `${head("Not a farm", "#farm", "Farms on the reference program", "", null)}<div class="empty-state">That is not a farm's address${String(arg).includes("/") ? " on a cluster the reference farm is on" : ""}.</div>`; return; }
-    if (r.view === "open") { if (!$("oStake") || force === "nav") renderOpen(r.cluster); return; }
+    if (r.view === "bad") { $("farm").innerHTML = `${head("Not a farm", "/farms", "Farms on the reference program", "", null)}<div class="empty-state">That is not a farm's address${String(arg).includes("/") ? " on a cluster the reference farm is on" : ""}.</div>`; return; }
+    // the form is drawn once for its address: a wallet connecting meanwhile (which routes again) leaves what was typed
+    if (r.view === "open") { if (!$("oStake") || (force === "nav" && open.arg !== arg)) renderOpen(r.cluster); else if (force === "nav") checkOpen(); open.arg = arg; return; }
     // what was read is shown only if the visitor is still on the page it was read for
-    const still = () => location.hash.slice(1).replace(/^farm\/?/, "") === (arg || "");
+    const still = () => { const [v, a] = x.route(); return v === "farm" && (a || "") === (arg || ""); };
     if (r.view === "list") { if (!list) renderList(); if (!list || force) { await loadList(); } if (still()) renderList(); return; }
     if (!cur || cur.address !== r.address) { cur = null; renderFarm(r.address, r.cluster); }
     // while a form of the farm's page has the visitor's attention, a timed refresh leaves it alone

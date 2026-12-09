@@ -1,7 +1,7 @@
-# Lean Farms: the reference farm
+# The reference farm (Lean Proofs)
 
 A staking farm for Solana written in Lean, with no owner and nothing to administer, and proofs of what it can and
-cannot do. It is meant as the first entry of the Lean Farms directory: a protocol that is only code.
+cannot do. It is meant as the first entry of the Lean Proofs directory: a protocol that is only code.
 
 * `LeanFarms/Program.lean`: the program (about 300 lines). It compiles to sBPF with
   [lean-svm](https://github.com/aeyakovenko/lean-svm) through [lean-solana-kit](https://github.com/MidTermDev/lean-solana-kit).

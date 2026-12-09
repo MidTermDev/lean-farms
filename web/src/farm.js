@@ -1,4 +1,4 @@
-// The Lean Farms reference farm's on-chain interface in JavaScript, with no dependencies (browser and Node): its
+// The reference farm's (Lean Proofs) on-chain interface in JavaScript, with no dependencies (browser and Node): its
 // four instructions as { programId, keys: [{ pubkey, isSigner, isWritable }], data: Uint8Array } (keys base58), the
 // decoders of its two records, and the reward arithmetic exactly as the program does it (farm/LeanFarms/Program.lean:
 // `accrue`, `settle`), in 64-bit steps that fail where the program's fail. web/test/farm.mjs checks this file

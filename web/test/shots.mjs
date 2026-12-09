@@ -22,7 +22,7 @@ await new Promise((r) => demo.stdout.on("data", (c) => String(c).includes("demo:
 const B = { counter: addr("bounty-counter"), vault: addr("bounty-vault"), amm: addr("bounty-amm"), deposit: addr("bounty-deposit") };
 const wallet = addr("prover-a");
 let failed = 0;
-const check = (what, ok) => { if (!ok) failed++; console.log(`${ok ? "ok  " : "FAIL"}  ${what}`); };
+const check = (what, ok, detail = "") => { if (!ok) failed++; console.log(`${ok ? "ok  " : "FAIL"}  ${what}${!ok && detail ? ` (${detail})` : ""}`); };
 
 const browser = await chromium.launch();
 async function open(vp, theme, withWallet) {
@@ -56,13 +56,13 @@ async function shot(tab, name, full = true) {
 }
 
 const farm = addr("farm-program"), ammDev = addr("amm-program"), ammMain = addr("mainnet-amm");
-const views = [["directory", "#"], ["program-pure", `#p/${farm}/devnet`], ["program-upgradeable", `#p/${ammDev}/devnet`], ["program-mainnet", `#p/${ammMain}`], ["program-unlisted", `#p/${addr("not-listed")}`], ["farm-placeholder", `#farm/${farm}`],
-  ["browse", "#bounties"], ["bounty-bytecode", `#b/${B.counter}`], ["bounty-model-lean", `#b/${B.vault}`], ["bounty-awarded", `#b/${B.amm}`], ["bounty-closed", `#b/${B.deposit}`],
-  ["checker", "#checker"], ["treasury", "#treasury"], ["post", "#post"]];
+const views = [["directory", "/"], ["program-pure", `/p/${farm}/devnet`], ["program-upgradeable", `/p/${ammDev}/devnet`], ["program-mainnet", `/p/${ammMain}`], ["program-unlisted", `/p/${addr("not-listed")}`], ["farm-placeholder", `/farms/${farm}`],
+  ["browse", "/bounties"], ["bounty-bytecode", `/bounties/${B.counter}`], ["bounty-model-lean", `/bounties/${B.vault}`], ["bounty-awarded", `/bounties/${B.amm}`], ["bounty-closed", `/bounties/${B.deposit}`],
+  ["checker", "/checker"], ["treasury", "/treasury"], ["post", "/bounties/post"]];
 for (const vp of ["desktop", "mobile"]) {
   const { ctx, tab } = await open(vp, "blue", false);
   for (const [name, hash] of views) {
-    await tab.goto(`${page0}/${hash}`, { waitUntil: "load" });
+    await tab.goto(`${page0}${hash}`, { waitUntil: "load" });
     await tab.waitForTimeout(1200);
     await shot(tab, `${name}-${vp}`);
   }
@@ -70,7 +70,7 @@ for (const vp of ["desktop", "mobile"]) {
 }
 { // night, two pages
   const { ctx, tab } = await open("desktop", "night", false);
-  for (const [name, hash] of [["directory", "#"], ["program-pure", `#p/${farm}/devnet`], ["browse", "#bounties"], ["bounty-bytecode", `#b/${B.counter}`]]) { await tab.goto(`${page0}/${hash}`); await tab.waitForTimeout(1200); await shot(tab, `${name}-desktop-night`); }
+  for (const [name, hash] of [["directory", "/"], ["program-pure", `/p/${farm}/devnet`], ["browse", "/bounties"], ["bounty-bytecode", `/bounties/${B.counter}`]]) { await tab.goto(`${page0}${hash}`); await tab.waitForTimeout(1200); await shot(tab, `${name}-desktop-night`); }
   await ctx.close();
 }
 
@@ -89,7 +89,7 @@ for (const vp of ["desktop", "mobile"]) {
   const words = await tab.evaluate(() => document.getElementById("main").innerText);
   check(`${vp}: the directory makes no claim of "audited", "risk free", "guaranteed" or "safe"`, !/\baudited\b|risk[ -]free|\bguaranteed?\b|\bsafe\b|\bsecure\b/i.test(words.replace(/Farm Safety Standard v1/g, "").replace(/not an audit/gi, "")));
   check(`${vp}: "How to read this" names the three assumptions, each with a link, and says price risk is not covered`, (await tab.locator("#assumptions li a").count()) >= 3 && /price risk/.test(await tab.locator("#assumptions").innerText()) && /sBPF model/.test(await tab.locator("#assumptions").innerText()));
-  await tab.goto(`${page0}/#p/${farm}/devnet`); await tab.waitForTimeout(1200);
+  await tab.goto(`${page0}/p/${farm}/devnet`); await tab.waitForTimeout(1200);
   const page = await tab.locator("#program").innerText();
   check(`${vp}: the farm's page: frozen, build match, seven properties each with its signed record, devnet beta`, /Frozen/.test(page) && /Build match/.test(page) && /7 properties/.test(page) && (await tab.locator("#program .prop [data-record]").count()) === 14 && /Devnet beta/.test(page) && /Read .* ago/.test(page));
   check(`${vp}: the farm's page leads with the address, shows the adapter's file in full with its hash, and says Pure is about this adapter`, (await tab.locator("#program h1").innerText()).trim() === farm && /self-described/.test(page) && /stakeVault := 3/.test(page) && /Adapter hash/.test(page) && /for this adapter/i.test(page));
@@ -97,11 +97,11 @@ for (const vp of ["desktop", "mobile"]) {
   await tab.locator("#program .prop [data-record]").first().click(); await tab.waitForSelector("#recordDialog[open]", { timeout: 5000 }).catch(() => {});
   check(`${vp}: a property opens its signed record (accepted, signed by the checker key)`, /"result": "accepted"/.test(await tab.locator("#recBody").innerText()) && /yes/.test(await tab.locator("#recBody").innerText()));
   await tab.keyboard.press("Escape");
-  await tab.goto(`${page0}/#p/${ammMain}`); await tab.waitForTimeout(1200);
+  await tab.goto(`${page0}/p/${ammMain}`); await tab.waitForTimeout(1200);
   const mp = await tab.locator("#program").innerText();
   check(`${vp}: the mainnet AMM's page reads upgradeable, with its authority, and shows no proof`, /Upgradeable/.test(mp) && /Upgrade authority/.test(mp) && /0 properties/.test(mp) && /Listed, unproven/i.test(mp) && !/Devnet beta/.test(mp));
   check(`${vp}: no horizontal overflow on a program page`, await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await tab.goto(`${page0}/#p/${farm}/devnet`); await tab.waitForTimeout(1200);
+  await tab.goto(`${page0}/p/${farm}/devnet`); await tab.waitForTimeout(1200);
   const wide = await tab.evaluate(() => [...document.querySelectorAll("#program *")].filter((e) => !e.closest("pre") && e.getBoundingClientRect().right > innerWidth + 1).map((e) => `${e.tagName}.${e.className}`).slice(0, 5));
   check(`${vp}: nothing on the farm's page reaches past the screen's edge`, wide.length === 0); if (wide.length) console.log(wide.join(" "));
   // listing: a refusal is said, a program is listed and its page opens
@@ -118,11 +118,11 @@ for (const vp of ["desktop", "mobile"]) {
 // the flows, with the test wallet
 for (const vp of ["desktop", "mobile"]) {
   const { ctx, tab } = await open(vp, "blue", true);
-  await tab.goto(`${page0}/#mine`); await tab.waitForTimeout(1500);
+  await tab.goto(`${page0}/bounties/mine`); await tab.waitForTimeout(1500);
   await shot(tab, `mine-${vp}`);
   check(`${vp}: Mine lists the wallet's proofs`, (await tab.locator("#mine table tbody tr").count()) >= 2);
   // post: package → preflight → terms → one transaction → the new bounty's page
-  await tab.goto(`${page0}/#post`); await tab.waitForTimeout(800);
+  await tab.goto(`${page0}/bounties/post`); await tab.waitForTimeout(800);
   const pkg = pkgTar({ ...toyStatement(), "README.md": `# Multiplication commutes (${vp})\n\nFor all natural numbers a and b, a * b = b * a.\n`, "Bounty.lean": "namespace Bounty\n\ndef Target : Prop := ∀ a b : Nat, a * b = b * a\n\nend Bounty\n" });
   await tab.setInputFiles("#pkgFile", { name: "statement.tar.gz", mimeType: "application/gzip", buffer: pkg });
   await tab.waitForSelector("#terms:not([hidden])", { timeout: 20000 }).catch(() => {});
@@ -131,13 +131,13 @@ for (const vp of ["desktop", "mobile"]) {
   await shot(tab, `post-preflight-${vp}`);
   check(`${vp}: the preflight arrives and the terms open`, await tab.locator("#terms").isVisible());
   await tab.click("#postGo");
-  await tab.waitForURL(/#b\//, { timeout: 20000 }).catch(() => {});
+  await tab.waitForURL(/\/bounties\//, { timeout: 20000 }).catch(() => {});
   await tab.waitForTimeout(2500);
   await tab.reload(); await tab.waitForTimeout(1500);
   await shot(tab, `posted-${vp}`);
-  check(`${vp}: posting lands on the new bounty's page, open, 1.5 SOL`, /#b\//.test(tab.url()) && (await tab.locator(".reward .big").textContent()).trim() === "1.5");
+  check(`${vp}: posting lands on the new bounty's page, open, 1.5 SOL`, /\/bounties\//.test(tab.url()) && (await tab.locator(".reward .big").textContent()).trim() === "1.5");
   // submit: archive hashed here → commit → upload (on the counter bounty)
-  await tab.goto(`${page0}/#b/${B.counter}`); await tab.waitForTimeout(1200);
+  await tab.goto(`${page0}/bounties/${B.counter}`); await tab.waitForTimeout(1200);
   await tab.click("#actSubmit");
   await tab.setInputFiles("#arcFile", { name: "solution.tar.gz", mimeType: "application/gzip", buffer: archiveOf(`browser-${vp}`) });
   await tab.waitForTimeout(500);
@@ -161,20 +161,20 @@ for (const vp of ["desktop", "mobile"]) {
     const tag = `${vp}${theme === "night" ? " (night)" : ""}`, text = () => tab.evaluate(() => document.getElementById("view-farm").innerText);
     const wide = () => tab.evaluate(() => [...document.querySelectorAll("#view-farm *")].filter((e) => e.offsetParent && !e.closest("details:not([open])") && e.getBoundingClientRect().right > innerWidth + 1).map((e) => `${e.tagName}.${e.className}`).slice(0, 4));
     const fact = (label) => tab.evaluate((l) => { for (const d of document.querySelectorAll("#farm .facts > div")) if (d.firstElementChild?.textContent.trim() === l) return d.lastElementChild.textContent.trim(); return null; }, label);
-    await tab.goto(`${page0}/#farm`); await tab.waitForSelector(`#farm a[href="#farm/${mainFarm}/mainnet-beta"]`, { timeout: 20000 });
+    await tab.goto(`${page0}/farms`); await tab.waitForSelector(`#farm a[href="/farms/${mainFarm}/mainnet-beta"]`, { timeout: 20000 });
     const hrefs = await tab.locator("#farm table a").evaluateAll((as) => as.map((a) => a.getAttribute("href")));
     let t = await text();
     check(`${tag}: the farms list shows mainnet's farms first, then devnet's marked as test; names $LEAN and lSOL, shows another mint by its address as unverified and flags its freeze authority and risky extension`,
-      hrefs.join() === [`#farm/${mainFarm}/mainnet-beta`, `#farm/${riskyFarm}/mainnet-beta`, `#farm/${devFarm}/devnet`, `#farm/${oldFarm}/devnet`].join() && (await tab.locator(`details a[href="#farm/${oldFarm}/devnet"]`).count()) === 1 && /Farms on a superseded program/.test(t) && t.indexOf("MAINNET · REAL FUNDS") < t.indexOf("DEVNET BETA · TEST TOKENS ONLY") && /\$LEAN/.test(t) && /lSOL/.test(t)
+      hrefs.join() === [`/farms/${mainFarm}/mainnet-beta`, `/farms/${riskyFarm}/mainnet-beta`, `/farms/${devFarm}/devnet`, `/farms/${oldFarm}/devnet`].join() && (await tab.locator(`details a[href="/farms/${oldFarm}/devnet"]`).count()) === 1 && /Farms on a superseded program/.test(t) && t.indexOf("MAINNET · REAL FUNDS") < t.indexOf("DEVNET BETA · TEST TOKENS ONLY") && /\$LEAN/.test(t) && /lSOL/.test(t)
       && /\(unverified\)/.test(t) && /freeze authority/.test(t) && /risky extension/.test(t) && /test stake token/.test(t) && /Real funds\. This program is frozen and under review/.test(t) && /Devnet beta, test tokens only/.test(t));
     { const wd = await wide(); check(`${tag}: the list: nothing past the screen's edge, no forbidden word${wd.length ? ` [${wd.join(" ")}]` : ""}${FORBIDDEN.test(clean(t)) ? ` [${FORBIDDEN.exec(clean(t))[0]}]` : ""}`, wd.length === 0 && !FORBIDDEN.test(clean(t))); }
     await shot(tab, `farms-two-clusters-${vp}${theme === "night" ? "-night" : ""}`);
     // a mainnet farm
-    await tab.goto(`${page0}/#farm/${mainFarm}/mainnet-beta`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(1200);
+    await tab.goto(`${page0}/farms/${mainFarm}/mainnet-beta`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(1200);
     t = await text();
     const links = await tab.locator("#farm .facts a").evaluateAll((as) => as.map((a) => a.href));
     check(`${tag}: a mainnet farm's page says real funds, frozen and under review, source proven and the bytes' proof in progress, with the link to what is covered; it has no devnet or test-token wording`,
-      /Real funds\. This program is frozen and under review/.test(t) && /proven of the Lean source/.test(t) && /in progress/.test(t) && (await tab.locator('#farm .bhead a[href="#assumptions"]').count()) === 1 && /MAINNET · REAL FUNDS/.test(t)
+      /Real funds\. This program is frozen and under review/.test(t) && /proven of the Lean source/.test(t) && /in progress/.test(t) && (await tab.locator('#farm .bhead a[href="/#assumptions"]').count()) === 1 && /MAINNET · REAL FUNDS/.test(t)
       && !/devnet/i.test(t) && !/test token/i.test(t) && !/faucet/i.test(t) && (await tab.locator("#fFaucet").count()) === 0);
     check(`${tag}: mainnet farm: lSOL staked for $LEAN, each amount in its own decimals (rate 0.0025 $LEAN a slot, budget 5,000, 7 lSOL staked), the Token-2022 mint's extensions listed, explorer links without a cluster`,
       /^lSOL/.test(await fact("Stake token")) && /^\$LEAN/.test(await fact("Reward token")) && /^0\.0025 a slot/.test(await fact("Rate")) && (await fact("Budget (deposited when it opened)")) === "5,000" && (await fact("Total staked")) === "7"
@@ -184,23 +184,23 @@ for (const vp of ["desktop", "mobile"]) {
     check(`${tag}: mainnet farm: nothing past the screen's edge, no forbidden word`, (await wide()).length === 0 && !FORBIDDEN.test(clean(t)));
     await shot(tab, `farm-mainnet-${vp}${theme === "night" ? "-night" : ""}`);
     // a mainnet farm whose reward token is an unknown Token-2022 mint with a transfer fee and a freeze authority
-    await tab.goto(`${page0}/#farm/${riskyFarm}`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(800);
+    await tab.goto(`${page0}/farms/${riskyFarm}`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(800);
     t = await text();
     check(`${tag}: a farm found without its cluster in the address (mainnet is looked at first); its unknown reward mint is shown by address as unverified, its transfer fee and freeze authority as warnings`,
       /MAINNET · REAL FUNDS/.test(t) && /\(unverified\)/.test(await fact("Reward token")) && /transfer fee/.test(await fact("its token program")) && /take, block or shrink/.test(await fact("its token program")) && /metadata and group extensions only/.test(await fact("its token program")) && /it can freeze the vault/.test(t));
     // a devnet farm
-    await tab.goto(`${page0}/#farm/${devFarm}/devnet`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(800);
+    await tab.goto(`${page0}/farms/${devFarm}/devnet`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(800);
     t = await text();
     const dlinks = await tab.locator("#farm .facts a").evaluateAll((as) => as.map((a) => a.href));
     check(`${tag}: a devnet farm's page says devnet beta, test tokens only; its links name the devnet cluster; the wallet's devnet position is shown (400 test stake tokens)`, /Devnet beta, test tokens only/.test(t) && !/Real funds/.test(t)
       && dlinks.filter((l) => /solscan/.test(l)).every((l) => /cluster=devnet/.test(l)) && /^400 test stake token/.test(await fact("Staked")));
     // a farm of devnet's superseded program: marked, and its position still there to claim and exit
-    await tab.goto(`${page0}/#farm/${oldFarm}/devnet`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(600);
+    await tab.goto(`${page0}/farms/${oldFarm}/devnet`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(600);
     t = await text();
     check(`${tag}: a farm of the superseded program says so, links the farms in force, and shows the wallet's position with Claim and Exit`, /This farm is on a superseded program/.test(t) && /SUPERSEDED PROGRAM/.test(t) && /^250 /.test(await fact("Staked"))
       && !(await tab.locator("#fClaimExit").isDisabled()) && (await tab.locator("#fExit").isVisible()));
     // the open form on mainnet
-    await tab.goto(`${page0}/#farm/open/mainnet-beta`); await tab.waitForSelector("#oGo", { timeout: 20000 });
+    await tab.goto(`${page0}/farms/open/mainnet-beta`); await tab.waitForSelector("#oGo", { timeout: 20000 });
     await tab.fill("#oStake", "LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib"); await tab.fill("#oReward", "B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111"); await tab.fill("#oTotal", "1000.0000015");
     await tab.waitForFunction(() => /lSOL/.test(document.getElementById("oStakeMsg")?.innerText || "") && document.getElementById("oRewardMsg")?.innerText, null, { timeout: 20000 });
     await tab.waitForTimeout(1200);
@@ -225,9 +225,72 @@ for (const vp of ["desktop", "mobile"]) {
   }
   // the program pages link to their farms
   const { ctx, tab } = await open("desktop", "blue", false);
-  await tab.goto(`${page0}/#p/${mainProgram}/mainnet-beta`); await tab.waitForSelector("#program .fgrid", { timeout: 20000 });
+  await tab.goto(`${page0}/p/${mainProgram}/mainnet-beta`); await tab.waitForSelector("#program .fgrid", { timeout: 20000 });
   const pt = await tab.evaluate(() => document.getElementById("program").innerText);
-  check("the mainnet farm program's page links to its farms and says real funds, under review; it has no devnet wording", (await tab.locator('#program a[href="#farm"]').count()) === 1 && /On mainnet: real funds/.test(pt) && /under review/i.test(pt) && !/Devnet beta/i.test(pt));
+  check("the mainnet farm program's page links to its farms and says real funds, under review; it has no devnet wording", (await tab.locator('#program a[href="/farms"]').count()) === 1 && /On mainnet: real funds/.test(pt) && /under review/i.test(pt) && !/Devnet beta/i.test(pt));
+  await ctx.close();
+}
+
+// the addresses (web/src/routes.js): a page is a path; a link posted before that (a hash route) lands on the path;
+// the old host sends on to the new one, with what its browser remembered. The two hosts are served here from
+// web/dist as vercel.json says (web/test/site.mjs), so each is an origin of its own, as in a visitor's browser.
+{
+  const site = await import("./site.mjs"), { readFileSync } = await import("node:fs");
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce", locale: "en-US", timezoneId: "UTC" });
+  await ctx.addInitScript(() => addEventListener("securitypolicyviolation", (e) => console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`)));
+  await ctx.route((u) => !["127.0.0.1", "localhost", "fonts.googleapis.com", "fonts.gstatic.com"].includes(u.hostname), async (r) => {
+    const u = new URL(r.request().url());
+    if (!["farms.leanclient.app", "proofs.leanclient.app"].includes(u.hostname)) return r.abort();
+    if (u.pathname === "/config.js") return r.fulfill({ status: 200, headers: site.headers, contentType: "text/javascript", body: `window.LPM = { api: location.origin, cluster: "devnet" };` });
+    // a public origin may not ask a loopback address, so here the backend answers under the site's own name
+    if (u.pathname.startsWith("/api/")) return r.fulfill({ response: await r.fetch({ url: `http://127.0.0.1:${PORT}${u.pathname}${u.search}` }) });
+    let x = site.resolve(u.hostname, u.pathname);
+    if (x?.redirect) x = null; // a redirect cannot be answered here: routes.mjs checks them, and mainnet-readonly.mjs on the live hosts
+    if (!x) return r.fulfill({ status: 404, body: "not found" });
+    return r.fulfill({ status: 200, headers: site.headers, contentType: x.type, body: readFileSync(x.file) });
+  });
+  const tab = await ctx.newPage(), errors = [];
+  tab.on("pageerror", (e) => errors.push(e.message)); tab.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  const mainFarm = addr("farm:lsol-lean"), at = () => tab.evaluate(() => location.href);
+  const OLD = [["", "/", "#view-dir"], [`#p/${farm}/devnet`, `/p/${farm}/devnet`, "#view-program"], ["#farm", "/farms", "#view-farm"], [`#farm/${mainFarm}/mainnet-beta`, `/farms/${mainFarm}/mainnet-beta`, "#view-farm"],
+    ["#farm/open/devnet", "/farms/open/devnet", "#view-farm"], ["#bounties", "/bounties", "#view-browse"], [`#b/${B.counter}`, `/bounties/${B.counter}`, "#view-bounty"], ["#post", "/bounties/post", "#view-post"], ["#mine", "/bounties/mine", "#view-mine"],
+    ["#checker", "/checker", "#view-checker"], ["#treasury", "/treasury", "#view-treasury"]];
+  for (const [host, name] of [[page0, "this site"], ["https://proofs.leanclient.app", "proofs.leanclient.app"], ["https://farms.leanclient.app", "farms.leanclient.app"]]) {
+    const to = host === page0 ? page0 : "https://proofs.leanclient.app", wrong = [];
+    for (const [hash, want, view] of OLD) {
+      await tab.goto("about:blank"); await tab.goto(`${host}/${hash}`);
+      await tab.waitForFunction(([u, v]) => location.href === u && document.querySelector(v) && !document.querySelector(v).hidden, [`${to}${want}`, view], { timeout: 10000 }).catch(() => {});
+      if ((await at()) !== `${to}${want}` || !(await tab.locator(view).isVisible())) wrong.push(`${hash} → ${await at()}`);
+    }
+    check(`an old link to ${name} (${OLD.map((o) => o[0] || "/").join(" ")}) opens the page at its path${host === page0 ? "" : " of proofs.leanclient.app"}`, wrong.length === 0, wrong.join("; "));
+  }
+  // the places on the front page stay places on it (a path asked of the old host is redirected by the server: routes.mjs, and mainnet-readonly.mjs on the live hosts)
+  await tab.goto("https://farms.leanclient.app/#assumptions"); await tab.waitForFunction(() => location.host === "proofs.leanclient.app" && scrollY > 200, null, { timeout: 10000 }).catch(() => {});
+  check("farms.leanclient.app/#assumptions is that place on the new front page", (await at()) === "https://proofs.leanclient.app/#assumptions" && (await tab.evaluate(() => scrollY)) > 200, await at());
+  // what the old address's browser remembered arrives at the new one
+  const W = wallet, key = `farm.positions.mainnet-beta.${W}`;
+  await ctx.route("https://farms.leanclient.app/seed", (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>seed</title>" }));
+  await tab.goto("https://farms.leanclient.app/seed");
+  await tab.evaluate(([k, v]) => { localStorage.setItem(k, JSON.stringify([v])); localStorage.setItem("theme", "night"); }, [key, mainFarm]);
+  await tab.goto("https://proofs.leanclient.app/"); await tab.evaluate(() => localStorage.clear());
+  await tab.goto(`https://farms.leanclient.app/#farm/${mainFarm}/mainnet-beta`); await tab.waitForSelector("#farm .bhead", { timeout: 10000 }).catch(() => {});
+  const got = await tab.evaluate((k) => [location.href, localStorage.getItem(k), localStorage.getItem("theme"), document.documentElement.dataset.theme], key);
+  check("the old address hands over the farm positions and the theme its browser remembered, and the address bar shows the path alone", got.join("|") === [`https://proofs.leanclient.app/farms/${mainFarm}/mainnet-beta`, JSON.stringify([mainFarm]), "night", "night"].join("|"), got.join("|"));
+  await shot(tab, "handed-over-farm-desktop-night", false);
+  // moving about: a link of the site changes the path without loading the page again; back and forward work
+  await tab.goto(`${page0}/`); await tab.waitForSelector("#dlist a.drow"); await tab.evaluate(() => { window.__same = true; });
+  const steps = [];
+  await tab.click('.tabs a[href="/farms"]'); steps.push([await at(), await tab.locator("#view-farm").isVisible(), await tab.title()]);
+  await tab.click('.tabs a[href="/bounties"]'); await tab.waitForSelector("#blist a.brow, #view-browse a.brow"); await tab.locator("#view-browse a.brow").first().click(); steps.push([(await at()).replace(/[1-9A-HJ-NP-Za-km-z]{32,44}$/, "X"), await tab.locator("#view-bounty").isVisible()]);
+  await tab.goBack(); steps.push([await at(), await tab.locator("#view-browse").isVisible()]);
+  await tab.goBack(); await tab.goBack(); steps.push([await at(), await tab.locator("#view-dir").isVisible()]);
+  await tab.goForward(); steps.push([await at(), await tab.locator("#view-farm").isVisible(), await tab.evaluate(() => window.__same === true)]);
+  await tab.click('footer a[href="/#read"]'); await tab.waitForTimeout(300); steps.push([await at(), await tab.locator("#view-dir").isVisible(), (await tab.evaluate(() => scrollY)) > 200]);
+  check("the tabs and links change the path in place (Directory / Farms / Bounties, a bounty, back, forward, a place on the front page), with a title for each page",
+    JSON.stringify(steps) === JSON.stringify([[`${page0}/farms`, true, "Farms · Lean Proofs"], [`${page0}/bounties/X`, true], [`${page0}/bounties`, true], [`${page0}/`, true], [`${page0}/farms`, true, true], [`${page0}/#read`, true, true]]), JSON.stringify(steps));
+  check("the header names Lean Proofs; the tabs are Directory, Farms, Bounties and the smaller ones", (await tab.locator(".brand").getAttribute("aria-label")) === "Lean Proofs" && (await tab.locator(".tabs a").allTextContents()).join() === "Directory,Farms,Bounties,Post,Mine,Checker,Treasury"
+    && !/Lean Farms/.test(await tab.content()), `${await tab.locator(".tabs a").allTextContents()} ${/Lean Farms.{0,40}/.exec(await tab.content())}`);
+  check("no console or CSP error on the old links, the two hosts and the moves", errors.length === 0, errors.slice(0, 3).join(" | "));
   await ctx.close();
 }
 await browser.close();

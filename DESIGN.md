@@ -1,8 +1,10 @@
-# Lean Farms: design (v1)
+# Lean Proofs: design (v1)
 
-Lean Farms is one product with two parts: a **directory** of Solana programs ranked by what is proven about them
-(§9, the front page), and the **proof bounties** that pay for those proofs (§1 to §7; first built under the name
-Lean Proof Market, which on-chain strings, signed-record prefixes, file formats and service names keep).
+Lean Proofs is a **directory** of Solana programs ranked by what is machine-checked about them (§9, the front
+page). Two things are pages of it: **Farms**, the app of the reference farm (§9.10 on), and **Bounties**, the proof
+bounties that pay for the proofs (§1 to §7; first built under the name Lean Proof Market, which on-chain strings,
+signed-record prefixes, file formats and service names keep). From 2026-12-09 until later that day the product was
+called Lean Farms; the reference farm, its program `lean_farms` and the Farm Safety Standard keep their names (§9.15).
 
 Protocols pay for proofs. A sponsor freezes an invariant of its Solana program as a Lean statement, escrows SOL or
 $LEAN on chain, and anyone who proves the statement gets paid. An automatic checker builds each submitted proof in a
@@ -14,7 +16,7 @@ and on devnet (M3: 50 checks; addresses in `devnet.json`). Not yet: the adversar
 encodings, hashes, the checker's formats and API) as they are on `main`. Where the build differs from the first
 design, the text below says what was built and why (marked *As built*).
 
-Repository: `MidTermDev/lean-farms` (until 2026-12-09 `lean-proof-market`). App: `farms.leanclient.app` (and `proofs.leanclient.app`, the same app). Devnet first; mainnet
+Repository: `MidTermDev/lean-proofs` (before 2026-12-09 `lean-proof-market`, then for a day `lean-farms`; the old names redirect). App: `proofs.leanclient.app` (`farms.leanclient.app` sends there, §9.15). Devnet first; mainnet
 later, deployed from a fresh wallet the owner funds.
 
 ---
@@ -1272,7 +1274,7 @@ in README files unless the owner asks.
 
 ## 9. The directory of programs
 
-Lean Farms' front page. Anyone lists a program's address; for every listed program the backend reads three facts,
+Lean Proofs' front page. Anyone lists a program's address; for every listed program the backend reads three facts,
 keeps reading them, and ranks the rows by them. Nothing on it is an opinion: each fact is a read of the chain or a
 record the checker signed, shown with where it came from. It is designed against a hostile project (§9.9): one
 that wants a top row for a program with a hidden drain, and controls everything a project can control. Built 2026-12-09 (`server/programdata.mjs`,
@@ -1484,16 +1486,19 @@ the $LEAN, the older listing, the address. Mutation-kill scores (the invariant-b
 | POST | `/api/programs` | §9.1 |
 | POST | `/api/programs/:address/mints` | `{cluster, mint}`: names a token mint for a listed program (§9.9); it must be a mint of SPL Token or Token-2022 on that cluster; at most eight per program |
 
-* **Directory** (`#`, the front page): the ranked rows (tier, frozen, build match, the seven slots, open bounties and
+* **Directory** (`/`, the front page): the ranked rows (tier, frozen, build match, the seven slots, open bounties and
   escrow, cluster, "devnet beta" on devnet rows), the unproven rows folded under the proven ones, "How to read
-  this" (`#read`), the listing form (`#list`).
-* **Program** (`#p/<address>`, `#p/<address>/<cluster>`): the three facts each with the time and slot of its
+  this" (`/#read`), the listing form (`/#list`).
+* **Program** (`/p/<address>`, `/p/<address>/<cluster>`): the three facts each with the time and slot of its
   reading, every property with its level, flags, stale mark and links to its statement, its signed check record
   and its signed preflight, the slots not proven, the program's bounties and "Fund a proof". An address that is not
   listed offers to list it.
-* `#farm`, `#farm/<farm>`, `#farm/open`: the reference farm's own app (§9.10).
-* The proof bounties keep their pages (`#bounties`, `#b/<bounty>`, `#post`, `#mine`, `#checker`, `#treasury`); a
-  bounty's page links its program's row.
+* **Farms** (`/farms`, `/farms/<farm>[/<cluster>]`, `/farms/open[/<cluster>]`): the reference farm's own app (§9.10).
+* **Bounties** (`/bounties`, `/bounties/<bounty>`, `/bounties/post`, `/bounties/mine`), with `/checker` and
+  `/treasury`; a bounty's page links its program's row.
+
+The pages were hash routes until 2026-12-09 (`#p/…`, `#farm/…`, `#b/…`, `#bounties`, `#post`, `#mine`, `#checker`,
+`#treasury`), and sections written before then name them so; each still opens the page at its path (§9.15).
 
 ### 9.7 Wording
 
@@ -1826,6 +1831,50 @@ protect from; PYUSD (a real Token-2022 mint with a transfer fee, a hook and a pe
 and as reward; the program's page; at 1440 and 390 px.
 
 ---
+
+### 9.15 Lean Proofs: the name and the addresses (2026-12-09)
+
+The product is **Lean Proofs**: a directory of Solana programs ranked by what is machine-checked about them. Farms
+and Bounties are pages of it. Nothing a deployed program or a signed record depends on was renamed: the program
+`lean_farms`, the reference farm, the Farm Safety Standard, the `lean-proof-market` prefixes of signed records and
+of the upload message, file formats, environment variables, the services (`lpm-*`) and the Vercel and Railway
+projects (`lean-proof-market`) are as they were.
+
+**Paths** (`web/src/routes.js`). A page is a path, moved to with the History API; `web/vercel.json` rewrites the
+pages' paths to the one page and answers 404 to any other:
+
+| Path | Page |
+|---|---|
+| `/` | the directory; `/#read`, `/#assumptions`, `/#list` are places on it |
+| `/p/<address>[/<cluster>]` | a program |
+| `/farms`, `/farms/<farm>[/<cluster>]`, `/farms/open[/<cluster>]` | the farms of the reference program, one farm, the form that opens one |
+| `/bounties`, `/bounties/<bounty>`, `/bounties/post`, `/bounties/mine` | the bounties, one bounty, posting one, the wallet's own |
+| `/checker`, `/treasury` | the checker's records, the treasury |
+
+**Old links.** Links with hash routes were posted, so each still works: on arrival at `/` with an old route in the
+hash, the page replaces the address with the path (`#farm/X/devnet` → `/farms/X/devnet`, `#farm` → `/farms`,
+`#p/X` → `/p/X`, `#b/X` → `/bounties/X`, `#bounties` → `/bounties`, `#post` → `/bounties/post`, `#mine` →
+`/bounties/mine`, `#checker`, `#treasury`), parameters kept; only letters, digits, `/` and `-` are taken from a hash.
+
+**Hosts.** `proofs.leanclient.app` is the site. `farms.leanclient.app` (the address for a day) sends there: a path
+is redirected by the server to the same path (307); the front page is served, because no server sees a hash, and
+its first script (`web/theme.js`) sends the browser to `proofs.leanclient.app/` with the hash, where the rule
+above makes it the path. So `farms.leanclient.app/#farm/X` arrives at `proofs.leanclient.app/farms/X`, and
+`farms.leanclient.app/`, which meant the directory, at `proofs.leanclient.app/`. The `vercel.app` name serves the
+same pages. The backend's CORS allows the three origins (`ALLOWED_ORIGINS`, by default all three).
+
+**What a browser remembered.** A browser keeps a page's storage per origin, so the new address does not see what
+the old one stored: the theme, the wallet's name, the notes of proofs committed and not yet uploaded, and the farm
+positions the browser created. Positions do not depend on it: a wallet's positions are found from the chain by the
+backend's scan (§9.10), and a farm's page says so. As the scan can be refused by a public node, the old address
+also hands its storage over when it sends a visitor on: in the fragment of the address it sends to
+(`#<old route>~h=<the values>`; a fragment is sent to no server, and the page sends no referrer). On arrival
+`theme.js` takes the values in and removes them from the address. Since anyone can write such a link, only values
+of the expected shape are taken (a theme of the two, position lists under `farm.positions.<cluster>.<wallet>`
+of base58 addresses, well-formed pending notes of the last day), never over the new address's own, and a
+position address taken in is only ever read: the page shows it if the chain says it is a position of that wallet
+in that farm. Tests: `web/test/routes.mjs` (every old route and path, what each host answers, the hand-over and a
+crafted one; `LIVE=1` asks the deployed hosts), `web/test/shots.mjs` (the same in a browser with the two origins).
 
 ## Appendix A. Facts checked for this design (2026-12-08)
 

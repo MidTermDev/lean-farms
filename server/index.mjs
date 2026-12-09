@@ -980,7 +980,7 @@ async function route(req, res, url, ip) {
     }
     return send(res, 404, { error: "not found" });
   }
-  if (p === "/") return send(res, 200, "Lean Farms backend (the directory and the proof bounties): /api/config, /api/programs, /api/bounties, /api/verdicts, POST /api/rpc\n", "text/plain");
+  if (p === "/") return send(res, 200, "Lean Proofs backend (the directory, the farms and the proof bounties): /api/config, /api/programs, /api/bounties, /api/verdicts, POST /api/rpc\n", "text/plain");
   send(res, 404, { error: "not found" });
 }
 

@@ -1,7 +1,7 @@
 // The reference farm's app walked from outside, on devnet, with real transactions (DESIGN.md §9.10):
 //   FUNDER=<keypair file with devnet SOL> node web/test/farm-live.mjs [OUT_DIR]
 //   PREFUND=<the faucet's key file>: skip the faucet's step (its daily limit per address) and mint the test tokens directly
-//   SITE (default https://farms.leanclient.app; "local": web/dist served here with vercel.json's headers, the live backend)
+//   SITE (default https://proofs.leanclient.app; "local": web/dist served here with vercel.json's headers, the live backend)
 // A throwaway keypair is made here (never written to disk), given 0.05 devnet SOL by FUNDER, and registered in the
 // page as a wallet-standard wallet whose signTransaction signs with it. The walk: the directory row and the program
 // page of the farm program; the farms list; the demo farm; test tokens from the faucet; Stake; pending rewards
@@ -33,15 +33,9 @@ const check = (what, ok, detail = "") => { if (!ok) failed++; console.log(`${ok 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 // the site: the live one, or web/dist served here with the live site's headers (vercel.json)
-let SITE = process.env.SITE || "https://farms.leanclient.app", server = null;
+let SITE = process.env.SITE || "https://proofs.leanclient.app", server = null;
 if (SITE === "local") {
-  const headers = Object.fromEntries(JSON.parse(readFileSync(path.join(here, "../vercel.json"), "utf8")).headers[0].headers.map((h) => [h.key, h.value]));
-  const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml" };
-  server = http.createServer((req, res) => {
-    const f = path.join(here, "../dist", req.url.split("?")[0] === "/" ? "index.html" : req.url.split("?")[0]);
-    if (!f.startsWith(path.join(here, "../dist")) || !existsSync(f)) { res.writeHead(404); return res.end(); }
-    res.writeHead(200, { ...headers, "Content-Type": types[path.extname(f)] || "application/octet-stream" }); res.end(readFileSync(f));
-  }).listen(18531, "127.0.0.1");
+  server = http.createServer((await import("./site.mjs")).handler()).listen(18531, "127.0.0.1");
   SITE = "http://127.0.0.1:18531";
 }
 console.log(`site ${SITE}; test wallet ${ME}`);
@@ -76,7 +70,7 @@ async function open(width, theme) {
   tab.on("dialog", (d) => { tab.lastDialog = d.message(); d.accept(); });
   return tab;
 }
-const go = async (tab, hash) => { await tab.goto(`${SITE}/${hash}`); await tab.waitForTimeout(300); };
+const go = async (tab, hash) => { await tab.goto(`${SITE}${hash}`); await tab.waitForTimeout(300); };
 const text = (tab, sel = "main, body") => tab.evaluate((s) => (document.querySelector("#view-farm:not([hidden]), #view-program:not([hidden]), #view-dir:not([hidden])") || document.querySelector(s)).innerText, sel);
 const shot = async (tab, name) => { await tab.evaluate(() => document.fonts.ready); await tab.waitForTimeout(300); await tab.screenshot({ path: path.join(out, `${name}.png`), fullPage: true }); };
 const fact = (tab, label) => tab.evaluate((l) => { for (const d of document.querySelectorAll("#farm .facts > div")) if (d.firstElementChild?.textContent.trim() === l) return d.lastElementChild.textContent.trim(); return null; }, label);
@@ -92,28 +86,28 @@ const clean = (s) => s.replace(/Farm Safety Standard v1/g, "").replace(/not an a
 try {
   const tab = await open(1440, "blue");
   // ---- the directory row and the program page ----
-  await go(tab, "#");
+  await go(tab, "/");
   await tab.waitForSelector(`a.drow[href*="${PROGRAM}"]`, { timeout: 30000, state: "attached" });
   const row = await tab.evaluate((p) => document.querySelector(`a.drow[href*="${p}"]`).textContent.replace(/\s+/g, " "), PROGRAM);
   console.log(`      row: ${row}`);
   check("directory: the farm program's row says devnet beta, under review, Frozen, and carries the tier the directory computed", /devnet beta/i.test(row) && /under review/i.test(row) && /Frozen/.test(row) && !/\bPure\b/.test(row.replace(/reference farm/i, "")));
   await shot(tab, "directory-1440");
-  await go(tab, `#p/${PROGRAM}/devnet`);
+  await go(tab, `/p/${PROGRAM}/devnet`);
   await tab.waitForSelector("#program .fgrid", { timeout: 30000 });
   const prog = await text(tab);
-  check("program page: Frozen (no upgrade authority), under review, devnet beta, proven of the Lean source so far, and a link to its farms", /Frozen/.test(prog) && /Upgrade authority\s*none/i.test(prog) && /under review/i.test(prog) && /Devnet beta/i.test(prog) && /Lean source/.test(prog) && (await tab.locator('#program a[href="#farm"]').count()) === 1);
+  check("program page: Frozen (no upgrade authority), under review, devnet beta, proven of the Lean source so far, and a link to its farms", /Frozen/.test(prog) && /Upgrade authority\s*none/i.test(prog) && /under review/i.test(prog) && /Devnet beta/i.test(prog) && /Lean source/.test(prog) && (await tab.locator('#program a[href="/farms"]').count()) === 1);
   const api = await (await fetch(`${process.env.API || "https://lpm-api-production.up.railway.app"}/api/programs/${PROGRAM}?cluster=devnet`)).json();
   console.log(`      api: tier ${api.program.tier}, frozen ${api.program.facts.frozen}, build ${api.program.build_match}, slots ${JSON.stringify(Object.fromEntries(Object.entries(api.program.slots).map(([k, v]) => [k, v?.level ?? null])))}`);
   check("program page: the tier shown is the one the API computed, and it is not Pure while no slot is proven of the bytecode", api.program.tier !== "pure" || api.program.counts.slots_bytecode === 5);
   await shot(tab, "program-1440");
 
   // ---- the farms list and the demo farm ----
-  await go(tab, "#farm");
-  await tab.waitForSelector(`#farm a[href="#farm/${DEMO}"]`, { timeout: 30000 });
+  await go(tab, "/farms");
+  await tab.waitForSelector(`#farm a[href^="/farms/${DEMO}"]`, { timeout: 30000 });
   const listText = await text(tab);
   check("farms list: the demo farm, 'devnet beta · test tokens only', 'under review', source proven so far and the bytes' proof in progress", /devnet beta · test tokens only/i.test(listText) && /under review/i.test(listText) && /proven of its Lean source so far/.test(listText) && /in progress/.test(listText) && /demo/i.test(listText));
   await shot(tab, "farms-1440");
-  await tab.click(`#farm a[href="#farm/${DEMO}"]`);
+  await tab.click(`#farm a[href^="/farms/${DEMO}"]`);
   await tab.waitForSelector("#fStake", { timeout: 40000 });
   const farmAcc = F.decodeFarm((await conn.getAccountInfo(new PublicKey(DEMO))).data);
   check("farm page: rate, start and end slots, budget and total staked as the chain has them", slotIn(await fact(tab, "Starts")) === Number(farmAcc.start) && slotIn(await fact(tab, "Ends")) === Number(farmAcc.end)
@@ -182,7 +176,7 @@ try {
   check("Exit only: a warning that unclaimed rewards are forfeited is shown first; the stake comes back, no reward is paid", !bad && !bad2 && /forfeited/.test(tab.lastDialog || "") && (await tokenBal(STAKE)) === 1000n * SU && (await tokenBal(REWARD)) === r1, `${bad} ${bad2} ${tab.lastDialog}`);
 
   // ---- open a second farm: the test stake token as stake and as reward ----
-  await go(tab, "#farm/open");
+  await go(tab, "/farms/open/devnet");
   await tab.waitForSelector("#oGo");
   await tab.fill("#oTotal", "2"); await tab.fill("#oSd", "0"); await tab.fill("#oSh", "0"); await tab.fill("#oSm", "2"); await tab.fill("#oLd", "0"); await tab.fill("#oLh", "0"); await tab.fill("#oLm", "15");
   await tab.waitForFunction(() => /Budget to deposit now/.test(document.getElementById("oSum")?.innerText || ""), null, { timeout: 30000 });
@@ -197,21 +191,21 @@ try {
   await tab.check("#oOk");
   await tab.click("#oGo");
   bad = await toastDone(tab, "Open the farm");
-  await tab.waitForFunction((d) => /^#farm\/[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(location.hash) && !location.hash.includes(d), DEMO, { timeout: 60000 }).catch(() => {});
-  const mine = (await tab.evaluate(() => location.hash)).slice(6);
+  await tab.waitForFunction((d) => /^\/farms\/[1-9A-HJ-NP-Za-km-z]{32,44}(\/devnet)?$/.test(location.pathname) && !location.pathname.includes(d), DEMO, { timeout: 60000 }).catch(() => {});
+  const mine = (await tab.evaluate(() => location.pathname)).split("/")[2];
   await tab.waitForSelector("#fStake", { timeout: 40000 }).catch(() => {});
   const acc2 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mine) ? await conn.getAccountInfo(new PublicKey(mine)) : null, farm2 = acc2 && F.decodeFarm(acc2.data);
   check(`open a farm: a second farm ${mine} is open on the program, funded with its budget (just under 2 tokens moved into its reward vault), and the page shows it`, !bad && !!farm2 && acc2.owner.toBase58() === PROGRAM && F.budget(farm2) <= 2n * SU && F.budget(farm2) > 199n * SU / 100n && F.budget(farm2) === farm2.rate * (farm2.end - farm2.start)
     && (await tokenBal(STAKE)) === 1000n * SU - F.budget(farm2) && Math.abs(numOf(await fact(tab, "Budget (deposited when it opened)")) * Number(SU) - Number(F.budget(farm2))) < Number(SU) / 1e6 && F.decodeTokenAccount((await conn.getAccountInfo(new PublicKey(farm2.rewardVault))).data).amount === F.budget(farm2), bad);
-  await go(tab, "#farm");
-  await tab.waitForSelector(`#farm a[href="#farm/${DEMO}"]`, { timeout: 30000 });
-  let listed = false; for (let i = 0; i < 12 && !listed; i++) { listed = (await tab.locator(`#farm a[href="#farm/${mine}"]`).count()) === 1; if (!listed) { await sleep(5000); await tab.reload(); await tab.waitForSelector(`#farm a[href="#farm/${DEMO}"]`, { timeout: 30000 }); } }
+  await go(tab, "/farms");
+  await tab.waitForSelector(`#farm a[href^="/farms/${DEMO}"]`, { timeout: 30000 });
+  let listed = false; for (let i = 0; i < 12 && !listed; i++) { listed = (await tab.locator(`#farm a[href^="/farms/${mine}"]`).count()) === 1; if (!listed) { await sleep(5000); await tab.reload(); await tab.waitForSelector(`#farm a[href^="/farms/${DEMO}"]`, { timeout: 30000 }); } }
   check("farms list: the new farm is listed beside the demo", listed);
 
   // ---- 390 px, day and night: nothing past the screen's edge, the wording, no forbidden word ----
   for (const theme of ["blue", "night"]) {
     const m = await open(390, theme);
-    for (const [name, hash, sel] of [["farms", "#farm", `#farm a[href="#farm/${DEMO}"]`], ["farm", `#farm/${DEMO}`, "#fStake"], ["open", "#farm/open", "#oGo"], ["program", `#p/${PROGRAM}/devnet`, "#program .fgrid"], ["directory", "#", `a.drow[href*="${PROGRAM}"]`]]) {
+    for (const [name, hash, sel] of [["farms", "/farms", `#farm a[href^="/farms/${DEMO}"]`], ["farm", `/farms/${DEMO}/devnet`, "#fStake"], ["open", "/farms/open/devnet", "#oGo"], ["program", `/p/${PROGRAM}/devnet`, "#program .fgrid"], ["directory", "/", `a.drow[href*="${PROGRAM}"]`]]) {
       await go(m, hash);
       await m.waitForSelector(sel, { timeout: 40000, state: "attached" });
       await m.waitForTimeout(800);
@@ -223,7 +217,7 @@ try {
     }
     await m.context().close();
   }
-  for (const [name, hash] of [["farms", "#farm"], ["farm", `#farm/${DEMO}`], ["open", "#farm/open"]]) { await go(tab, hash); await tab.waitForTimeout(2500); const t = await text(tab); check(`1440 px, ${name}: no forbidden word`, !FORBIDDEN.test(clean(t)), (FORBIDDEN.exec(clean(t)) || [""])[0]); }
+  for (const [name, hash] of [["farms", "/farms"], ["farm", `/farms/${DEMO}/devnet`], ["open", "/farms/open/devnet"]]) { await go(tab, hash); await tab.waitForTimeout(2500); const t = await text(tab); check(`1440 px, ${name}: no forbidden word`, !FORBIDDEN.test(clean(t)), (FORBIDDEN.exec(clean(t)) || [""])[0]); }
   check("no console error, no page error, nothing blocked by the content security policy", problems.length === 0, problems.slice(0, 4).join(" || "));
 } catch (e) { failed++; console.log(`FAIL  the walk stopped: ${e.message.split("\n")[0]}`); if (problems.length) console.log(problems.slice(0, 6).join("\n")); }
 finally {

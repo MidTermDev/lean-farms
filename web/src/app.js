@@ -1,4 +1,4 @@
-// Lean Farms' page: the directory of programs and the proof bounties, both from the backend (server/); every
+// Lean Proofs' page: the directory of programs and the proof bounties, both from the backend (server/); every
 // transaction is built here with market.js and
 // handed to the user's wallet to sign. Statement packages and archives are checked and hashed in the browser before
 // they are uploaded or committed (pkg.js, the same rules the backend and the checker apply). No key, no custody.
@@ -9,6 +9,7 @@ import { getWallets } from "@wallet-standard/app";
 import * as M from "./market.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "./pkg.js";
 import { farmPage } from "./farmpage.js";
+import { pathOfHash, viewOfPath, TITLES } from "./routes.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
 const cfg = window.LPM || {};
@@ -261,7 +262,7 @@ const subjectOf = (b) => b.statement?.subject || (b.build_hash ? "bytecode" : "m
 function rowHtml(b) {
   const st = b.state === "closed" ? b.closed?.how || "closed" : b.state;
   const when = b.state === "open" ? (b.expiry > now() ? clock(b.expiry) : "submissions closed") : b.state === "awarded" ? `veto ends ${clock(b.award_time + (b.delay || 0))}` : rel(b.closed?.time);
-  return `<a class="brow" href="#b/${esc(b.address)}">
+  return `<a class="brow" href="/bounties/${esc(b.address)}">
     <div class="title"><b>${esc(titleOf(b))}</b><div class="meta">${kindChip(subjectOf(b))}${b.statement?.campaign ? `<span class="chip">${esc(b.statement.campaign)}</span>` : ""}
       ${b.program_id ? `<span>program <code>${short(b.program_id)}</code></span>` : ""}${(b.statement?.flags || []).filter((f) => /^(TRIVIAL|REFUTED|CHAIN_DIFFERS)/.test(f)).map((f) => `<span class="flag bad">${esc(f)}</span>`).join("")}</div></div>
     <div class="rw"><span class="k">reward</span><b class="num">${amount(b.reward, b.kind)}</b>${b.listed ? "" : "<small>below the listing minimum</small>"}</div>
@@ -347,7 +348,7 @@ function renderBounty() {
   ].sort((x, y) => (y.t ?? 0) - (x.t ?? 0));
   const cmd = `curl -fo statement.tar.gz ${API || location.origin}/api/statements/${b.statement_hash}/package\nchecker/local-check.sh statement.tar.gz solution.tar.gz`;
   $("bounty").innerHTML = `
-    <a class="back" href="#bounties">← All bounties</a>
+    <a class="back" href="/bounties">← All bounties</a>
     <div class="bhead"><h1>${esc(titleOf(b))}</h1>
       <div class="row">${pill(state)}${kindChip(subject)}<span class="chip ${b.kind}">${SYM[b.kind]}</span>${st?.meta?.campaign ? `<span class="chip">${esc(st.meta.campaign)}</span>` : ""}</div>
       ${band}</div>
@@ -386,7 +387,7 @@ function renderBounty() {
           <div><span>Bounty</span><b>${acctLink(b.address)}</b></div>
           <div><span>Sponsor</span><b>${acctLink(b.sponsor)}${isSponsor ? ' <span class="chip">you</span>' : ""}</b></div>
           <div><span>Program</span><b>${b.program_id ? acctLink(b.program_id) : "none named"}</b></div>
-          ${b.program_id ? `<div><span>In the directory</span><b><a href="#p/${esc(b.program_id)}/${esc(C.cluster)}">what is proven about it →</a></b></div>` : ""}
+          ${b.program_id ? `<div><span>In the directory</span><b><a href="/p/${esc(b.program_id)}/${esc(C.cluster)}">what is proven about it →</a></b></div>` : ""}
           ${b.program_id ? `<div><span>Verified build</span><b id="osec">${C.cluster === "mainnet-beta" ? "checking…" : "mainnet only"}</b></div>` : ""}
           <div><span>Build hash</span><b><code>${shortHash(b.build_hash)}</code></b></div>
           <div><span>Statement</span><b><code>${shortHash(b.statement_hash)}</code></b></div>
@@ -614,7 +615,7 @@ $("postGo").onclick = () => runButton($("postGo"), async () => {
     buildHash: post.pkg.buildHash, statementHash: post.pkg.statementHash, envHash: env.env_hash }));
   ixs.push(lean ? transferCheckedIx(refundTo, C.lean_mint, vault, user, amt, C.lean_decimals ?? 6) : SystemProgram.transfer({ fromPubkey: user, toPubkey: bounty.publicKey, lamports: amt }));
   await send("Post", ixs, [bounty]);
-  location.hash = `#b/${bounty.publicKey.toBase58()}`;
+  go(`/bounties/${bounty.publicKey.toBase58()}`);
 });
 
 // ------------------------------------------------------------------ mine, checker, treasury
@@ -623,10 +624,10 @@ async function renderMine() {
   if (!user) { $("mine").innerHTML = `<div class="empty-state">Connect a wallet to see your bounties and proofs. <button class="smallbtn" id="mineConnect">Connect</button></div>`; $("mineConnect").onclick = askWallet; return; }
   const list = (await getJson(`/api/bounties?wallet=${user.toBase58()}`)).bounties;
   const posted = list.filter((b) => b.mine.sponsor), claims = list.flatMap((b) => b.mine.claims.map((s) => ({ b, s })));
-  $("mine").innerHTML = `<div class="sec" style="margin-top:0"><h2>Bounties you posted</h2><div class="blist">${posted.length ? headRow + posted.map(rowHtml).join("") : `<div class="empty-state">None yet. <a href="#post" style="color:var(--accent)">Post one</a>.</div>`}</div></div>
+  $("mine").innerHTML = `<div class="sec" style="margin-top:0"><h2>Bounties you posted</h2><div class="blist">${posted.length ? headRow + posted.map(rowHtml).join("") : `<div class="empty-state">None yet. <a href="/bounties/post" style="color:var(--accent)">Post one</a>.</div>`}</div></div>
     <div class="sec"><h2>Your proofs</h2><div class="card panel">${claims.length ? `<table class="t"><thead><tr><th>bounty</th><th>#</th><th class="hide-s">committed</th><th>status</th><th></th></tr></thead><tbody>${claims.map(({ b, s }) => `<tr>
-      <td><a href="#b/${b.address}">${esc(titleOf(b))}</a></td><td class="num">#${s.index}</td><td class="hide-s">${rel(s.time)}</td><td>${pill(s.status)}${s.status === "committed" ? `<br><small class="note">reveal ${clock(s.reveal_by)}</small>` : ""}</td>
-      <td>${s.status === "committed" && s.reveal_by > now() ? `<a class="smallbtn" style="text-decoration:none" href="#b/${b.address}">Upload</a>` : s.status === "awarded" || s.status === "paid" ? amount(b.reward, b.kind) : ""}</td></tr>`).join("")}</tbody></table>` : `<p class="note">You have not committed a proof from this wallet.</p>`}</div></div>`;
+      <td><a href="/bounties/${b.address}">${esc(titleOf(b))}</a></td><td class="num">#${s.index}</td><td class="hide-s">${rel(s.time)}</td><td>${pill(s.status)}${s.status === "committed" ? `<br><small class="note">reveal ${clock(s.reveal_by)}</small>` : ""}</td>
+      <td>${s.status === "committed" && s.reveal_by > now() ? `<a class="smallbtn" style="text-decoration:none" href="/bounties/${b.address}">Upload</a>` : s.status === "awarded" || s.status === "paid" ? amount(b.reward, b.kind) : ""}</td></tr>`).join("")}</tbody></table>` : `<p class="note">You have not committed a proof from this wallet.</p>`}</div></div>`;
 }
 
 async function renderChecker() {
@@ -642,7 +643,7 @@ async function renderChecker() {
   $("ckLog").innerHTML = recs.records.length ? `<table class="t"><thead><tr><th>when</th><th>kind</th><th>about</th><th>result</th><th></th></tr></thead><tbody>${recs.records.slice().reverse().map((r) => {
     const p = JSON.parse(r.record);
     return `<tr><td class="num">${date(p.finished || r.at)}</td><td><span class="chip">${esc(r.kind)}</span></td>
-      <td>${r.kind === "check" ? `<a href="#b/${esc(r.bounty)}">${esc(title(r.bounty))}</a> #${r.index}` : esc(stTitle(r.statement_hash))}</td>
+      <td>${r.kind === "check" ? `<a href="/bounties/${esc(r.bounty)}">${esc(title(r.bounty))}</a> #${r.index}` : esc(stTitle(r.statement_hash))}</td>
       <td>${r.kind === "preflight" ? (p.result === "ok" ? '<span class="pill accepted">ok</span>' : pill("refused")) : pill(r.result)}</td>
       <td><button class="linkbtn" data-record="${r.hash}"><code>${r.hash.slice(0, 10)}</code></button>${r.log_sha256 ? ` · <a href="${API}/api/logs/${r.log_sha256}" target="_blank" rel="noopener">log</a>` : ""}</td></tr>`; }).join("")}</tbody></table>` : `<p class="note">No records yet.</p>`;
 }
@@ -666,7 +667,7 @@ const TIER = { pure: "Pure", frozen_partly: "Frozen, partly proven", proven_upgr
 const clusterName = (c) => (c === "mainnet-beta" ? "mainnet" : c);
 const explorerOn = (cluster, kind, id) => `https://solscan.io/${kind}/${id}${cluster === "devnet" ? "?cluster=devnet" : ""}`;
 const acctOn = (cluster, a, text = null) => (a ? `<a href="${explorerOn(cluster, "account", a)}" target="_blank" rel="noopener"><code>${esc(text || short(a))}</code></a>` : "–");
-const progHref = (p) => `#p/${p.address}${p.cluster === "devnet" ? "/devnet" : ""}`;
+const progHref = (p) => `/p/${p.address}${p.cluster === "devnet" ? "/devnet" : ""}`;
 // The address is a program's identity. A name is whatever its lister typed: shown in quotes, marked self-described.
 const mid = (a) => (a ? `${a.slice(0, 6)}…${a.slice(-6)}` : "–");
 const selfName = (p) => (p.name ? `<span class="selfd">“${esc(p.name)}” <i>self-described</i></span>` : `<span class="selfd"><i>no name given</i></span>`);
@@ -704,7 +705,7 @@ async function loadDir(force = false) {
 function dirRow(p) {
   const [fc, fw] = frozenFact(p.facts), [bc, bw] = buildFact(p), n = p.counts?.slots ?? 0, custom = (p.counts?.bytecode ?? 0) + (p.counts?.source ?? 0) + (p.counts?.model ?? 0) - n;
   return `<a class="drow" href="${progHref(p)}">
-    <div class="title"><b class="mono">${mid(p.address)}</b><div class="meta">${selfName(p)}${clusterChips(p.cluster)}${isRefFarm(p) ? '<span class="chip" title="The Lean Farms reference farm: under review">reference farm · under review</span>' : ""}${isOldFarm(p) ? '<span class="chip" title="An earlier program of the Lean Farms reference farm: frozen, superseded by a newer one">reference farm · superseded program</span>' : ""}</div></div>
+    <div class="title"><b class="mono">${mid(p.address)}</b><div class="meta">${selfName(p)}${clusterChips(p.cluster)}${isRefFarm(p) ? '<span class="chip" title="The Lean Proofs reference farm: under review">reference farm · under review</span>' : ""}${isOldFarm(p) ? '<span class="chip" title="An earlier program of the Lean Proofs reference farm: frozen, superseded by a newer one">reference farm · superseded program</span>' : ""}</div></div>
     <div><span class="k">tier</span><span class="tier ${esc(p.tier)}">${TIER[p.tier] || esc(p.tier)}</span></div>
     <div><span class="k">code</span><span class="fact ${fc}">${fw}</span>${(p.warnings || []).map((w) => `<small class="bad">${esc(WARN[w] || w)}</small>`).join("")}</div>
     <div><span class="k">build</span><span class="fact ${bc}">${bw}</span></div>
@@ -745,7 +746,7 @@ $("lpGo").onclick = (e) => runButton(e.target, async () => {
   if (!r.ok) return say("bad", j.error || `the backend answered ${r.status}`);
   say("ok", j.already ? "It is already listed." : "Listed.");
   dir.loaded = 0;
-  location.hash = progHref(j.program);
+  go(progHref(j.program));
 });
 
 // ---- one program ----
@@ -762,12 +763,12 @@ async function loadProgram(arg) {
 const readAt = (f) => (f ? `Read ${rel(f.read_at)}${f.read_slot ? `, at slot ${Number(f.read_slot).toLocaleString("en-US")}` : ""} · ${date(f.read_at)}` : "Not read yet");
 function renderProgram() {
   if (!curProg) { $("program").innerHTML = `<div class="empty-state">Loading…</div>`; return; }
-  const back = `<a class="back" href="#">← The directory</a>`;
+  const back = `<a class="back" href="/">← The directory</a>`;
   if (curProg.missing) {
     const ok = M.isKey(curProg.address);
     $("program").innerHTML = `${back}<div class="bhead"><h1>Not listed</h1></div><div class="card panel" style="max-width:720px">
       <p class="note">${ok ? `<code>${esc(curProg.address)}</code> is not in the directory${curProg.cluster ? ` on ${esc(clusterName(curProg.cluster))}` : ""}. Anyone can list it: the address is read from the chain and must be an executable program.` : "That is not a program address."}</p>
-      ${ok ? `<a class="go" style="display:grid;place-items:center;text-decoration:none" href="#list" id="listThis">List this program</a>` : ""}</div>`;
+      ${ok ? `<a class="go" style="display:grid;place-items:center;text-decoration:none" href="/#list" id="listThis">List this program</a>` : ""}</div>`;
     if (ok) $("listThis").onclick = () => { $("lpAddr").value = curProg.address; if (curProg.cluster) $("lpCluster").value = curProg.cluster; };
     return;
   }
@@ -783,7 +784,7 @@ function renderProgram() {
     return `<div class="prop"><span class="slot ${x.counts ? esc(x.subject) : ""}">${x.slot ? esc(x.slot) : "+"}</span>
       <div><b>${esc(x.title)}</b>${x.slot ? `<p>${esc(st?.text || "")}</p>` : x.superseded ? `<p>A statement of an earlier version of the standard, which the one in force replaced. It is shown for the record: it fills no slot and cannot count towards the top tier.</p>` : `<p>A custom property, in its sponsor's words. Read the statement for what it says.</p>`}
         ${(x.files || []).some((fl) => fl.path === "Bounty.lean") ? `<details class="file"><summary>The statement as written (<code>Bounty.lean</code>)${x.slot ? "" : ` and ${Math.max(0, x.files.length - 1)} more file${x.files.length === 2 ? "" : "s"}`}</summary>${(x.slot ? x.files.filter((fl) => fl.path === "Bounty.lean") : x.files).map((fl) => `<p class="note"><code>${esc(fl.path)}</code></p>${fl.text != null ? `<pre class="src">${esc(fl.text)}</pre>` : ""}`).join("")}</details>` : ""}
-        <div class="links"><a href="#b/${esc(x.bounty)}">The statement and its bounty</a><button class="linkbtn" data-record="${esc(x.record)}">Signed record of the check</button><button class="linkbtn" data-record="${esc(x.preflight)}">Signed preflight</button>
+        <div class="links"><a href="/bounties/${esc(x.bounty)}">The statement and its bounty</a><button class="linkbtn" data-record="${esc(x.record)}">Signed record of the check</button><button class="linkbtn" data-record="${esc(x.preflight)}">Signed preflight</button>
           ${x.flags.map((fl) => `<span class="flag ${/^(TRIVIAL|REFUTED|CHAIN_DIFFERS)/.test(fl) ? "bad" : ""}" title="${esc((FLAGS[fl.split(":")[0]] || ["", ""])[1])}">${esc(fl.split(":")[0])}</span>`).join("")}</div>
         ${x.subject === "source" ? `<p><b>Source level.</b> This is proven of the program's Lean source, not of the deployed bytes: it does not count towards the top tier. ${x.build_hash ? `Its package pins build <code>${shortHash(x.build_hash)}</code>, which ${x.build === "match" ? "is the code on chain" : "is not the code on chain (so it does not count)"}; that this build does what the source says is not part of the proof.` : "Its package pins no build."}</p>` : ""}
         ${x.build === "stale" && x.subject !== "source" ? `<p class="bad">Stale: this was proven of build <code>${shortHash(x.build_hash)}</code>, and the code on chain is not that build. It does not count.</p>` : ""}
@@ -818,7 +819,7 @@ function renderProgram() {
       <p class="note">A frozen program can still be affected by what it calls and by the tokens it holds. These are read from the chain like the facts above. They do not change the tier; they are for you to weigh.</p>
       <h3><span class="tag">programs</span>Named in the code</h3>
       ${!d || d.cpi == null ? `<p class="note">The code has not been scanned yet.</p>` : `<p class="note">${d.cpi ? "The code makes cross-program calls." : "No cross-program call was found in the code."} ${d.calls.length ? "Addresses of known programs found among its constants:" : "No known program's address was found among its constants."}</p>
-        ${d.calls.length ? `<table class="t"><thead><tr><th>program</th><th>can its code change?</th><th class="hide-s">read</th></tr></thead><tbody>${d.calls.map((x) => `<tr><td>${x.listed ? `<a href="#p/${esc(x.address)}/${esc(c)}"><code>${short(x.address)}</code></a>` : acctOn(c, x.address)}${x.known_as ? ` <small class="note">${esc(x.known_as)}</small>` : ""}</td>
+        ${d.calls.length ? `<table class="t"><thead><tr><th>program</th><th>can its code change?</th><th class="hide-s">read</th></tr></thead><tbody>${d.calls.map((x) => `<tr><td>${x.listed ? `<a href="/p/${esc(x.address)}/${esc(c)}"><code>${short(x.address)}</code></a>` : acctOn(c, x.address)}${x.known_as ? ` <small class="note">${esc(x.known_as)}</small>` : ""}</td>
           <td>${frz(x.frozen)}${x.authority ? ` by ${acctOn(c, x.authority)}` : ""}</td><td class="hide-s"><small class="note">${x.read_at ? rel(x.read_at) : "–"}</small></td></tr>`).join("")}</tbody></table>` : ""}
         <p class="note">This is a scan for the addresses of well-known and listed programs, not a proof: a program can also compute an address while it runs. What a proof assumes about calls is in its statement.</p>`}
       <h3 style="margin-top:8px"><span class="tag">tokens</span>Mints named for this program</h3>
@@ -835,12 +836,12 @@ function renderProgram() {
   $("program").innerHTML = `${back}
     <div class="bhead"><h1 class="addr">${esc(p.address)}</h1>
       <div class="row">${selfName(p)}</div>
-      <div class="row"><span class="tier ${esc(p.tier)}">${TIER[p.tier] || esc(p.tier)}</span>${clusterChips(c)}${acctOn(c, p.address, "explorer")}${(p.warnings || []).map((w) => `<span class="stale">${esc(WARN[w] || w)}</span>`).join("")}${also?.length ? also.map((o) => `<a class="chip" style="text-decoration:none" href="#p/${esc(p.address)}/${esc(o)}">also on ${esc(clusterName(o))} →</a>`).join("") : ""}</div>
+      <div class="row"><span class="tier ${esc(p.tier)}">${TIER[p.tier] || esc(p.tier)}</span>${clusterChips(c)}${acctOn(c, p.address, "explorer")}${(p.warnings || []).map((w) => `<span class="stale">${esc(WARN[w] || w)}</span>`).join("")}${also?.length ? also.map((o) => `<a class="chip" style="text-decoration:none" href="/p/${esc(p.address)}/${esc(o)}">also on ${esc(clusterName(o))} →</a>`).join("") : ""}</div>
       <div class="kindband" style="border-left-color:var(--accent)"><div><b>${TIER[p.tier] || esc(p.tier)}</b><p>${esc(tierLine || "")} Names, descriptions and titles are not evidence and move nothing here.</p></div></div>
       ${p.description || p.url ? `<div class="kindband" style="border-left-color:var(--paper-3)"><div><b>From whoever listed it (self-described, not checked; the address above is the program's identity)</b><p>${esc(p.description || "")}${p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener nofollow ugc">${esc(p.url)}</a>` : ""}</p></div></div>` : ""}
       ${c === "devnet" ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>Devnet beta</b><p>This program is on devnet: test tokens only.</p></div></div>` : ""}
-      ${isOldFarm(p) ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>An earlier program of the Lean Farms reference farm: superseded</b><p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} The reference farm has a newer program; this one is frozen and still runs, so positions in its farms can claim and exit. What is proven below is about this program. <a href="#farm">The reference farm's farms →</a></p></div></div>` : ""}
-      ${isRefFarm(p) ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>The Lean Farms reference farm: under review</b><p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} The standard's seven properties are proven of its Lean source so far; the proof that the deployed bytes do what the source says is in progress, and P4 (exit) cannot be carried to bytecode by the standard yet, so this program cannot be Pure today. The tier above is computed like every other row's. <a href="#farm">Farms on this program →</a></p></div></div>` : ""}</div>
+      ${isOldFarm(p) ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>An earlier program of the Lean Proofs reference farm: superseded</b><p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} The reference farm has a newer program; this one is frozen and still runs, so positions in its farms can claim and exit. What is proven below is about this program. <a href="/farms">The reference farm's farms →</a></p></div></div>` : ""}
+      ${isRefFarm(p) ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>The Lean Proofs reference farm: under review</b><p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} The standard's seven properties are proven of its Lean source so far; the proof that the deployed bytes do what the source says is in progress, and P4 (exit) cannot be carried to bytecode by the standard yet, so this program cannot be Pure today. The tier above is computed like every other row's. <a href="/farms">Farms on this program →</a></p></div></div>` : ""}</div>
     <div class="fgrid">
       <div class="card fcard"><span class="tag">1 · can the code change?</span><div class="verdict ${fc}">${fw}</div><p>${esc(ft)}</p>
         <div class="facts">${f?.authority ? `<div><span>Upgrade authority</span><b>${acctOn(c, f.authority)}</b></div>` : f?.frozen === "frozen" && f.loader === "upgradeable" ? `<div><span>Upgrade authority</span><b>none</b></div>` : ""}
@@ -854,7 +855,7 @@ function renderProgram() {
           ${f?.code_changed_at ? `<div><span>Code last seen to change</span><b>${date(f.code_changed_at)}</b></div>` : ""}</div>
         <div class="readat">${readAt(f)}</div></div>
       <div class="card fcard"><span class="tag">3 · what is proven?</span><div class="verdict ${counted ? "good" : "none"}">${counted} propert${counted === 1 ? "y" : "ies"}</div>
-        <p>${counted ? `Proven in Lean and accepted by the checker${p.counts.slots ? `; ${p.counts.slots_bytecode} of ${slotNames.length} slots of the standard at bytecode level${p.counts.slots_source ? `, ${p.counts.slots_source} at source level (of the Lean source, not of the deployed bytes)` : ""}` : ""}.` : p.records_here ? "No accepted proof applies to the code on chain." : `Proofs are checked on ${esc(clusterName(C.cluster))} for now; none can be recorded for a ${esc(clusterName(c))} program yet.`} Each proof holds under <a href="#assumptions">these assumptions</a>.</p>
+        <p>${counted ? `Proven in Lean and accepted by the checker${p.counts.slots ? `; ${p.counts.slots_bytecode} of ${slotNames.length} slots of the standard at bytecode level${p.counts.slots_source ? `, ${p.counts.slots_source} at source level (of the Lean source, not of the deployed bytes)` : ""}` : ""}.` : p.records_here ? "No accepted proof applies to the code on chain." : `Proofs are checked on ${esc(clusterName(C.cluster))} for now; none can be recorded for a ${esc(clusterName(c))} program yet.`} Each proof holds under <a href="/#assumptions">these assumptions</a>.</p>
         <div>${slotStrip(p)}</div>
         <div class="readat">From the checker's signed record log${p.counts.stale ? ` · ${p.counts.stale} stale` : ""}</div></div>
     </div>
@@ -862,16 +863,16 @@ function renderProgram() {
       ${current.length ? current.map(propRow).join("") : `<p class="note">Nothing has been proven of this program through the checker${p.records_here ? "" : ` (it checks ${esc(clusterName(C.cluster))} statements for now)`}. Proofs made elsewhere are not shown: only the checker's signed records count here.</p>`}
       ${missing ? `<h3 style="margin-top:8px"><span class="tag">standard</span>Slots not proven</h3>${missing}` : ""}
       ${old.length ? `<details class="more" style="margin-top:8px"><summary style="color:var(--ink);font-size:16px">Statements of a superseded standard <small style="color:var(--ink-3);font-weight:400">${old.length}, kept for the record: they count for nothing here</small></summary>${old.map(propRow).join("")}</details>` : ""}
-      <p class="note">What a proof assumes (the sBPF model, the token specification, the runtime's behaviour at a call) and what it does not cover (price risk, among others): <a href="#assumptions">how to read this</a>.</p>
+      <p class="note">What a proof assumes (the sBPF model, the token specification, the runtime's behaviour at a call) and what it does not cover (price risk, among others): <a href="/#assumptions">how to read this</a>.</p>
     </div></div>
     ${adapterHtml}
     ${dependsHtml}
     <div class="sec"><h2>Bounties for this program</h2>
-      <div class="blist">${p.bounties.length ? p.bounties.map((b) => `<a class="brow" style="grid-template-columns:minmax(0,1fr) 150px 96px" href="#b/${esc(b.address)}"><div class="title"><b>${esc(b.title || `Bounty ${short(b.address)}`)}</b><div class="meta">${kindChip(b.subject || "model")}</div></div>
+      <div class="blist">${p.bounties.length ? p.bounties.map((b) => `<a class="brow" style="grid-template-columns:minmax(0,1fr) 150px 96px" href="/bounties/${esc(b.address)}"><div class="title"><b>${esc(b.title || `Bounty ${short(b.address)}`)}</b><div class="meta">${kindChip(b.subject || "model")}</div></div>
         <div class="rw"><b class="num">${amount(b.reward, b.kind)}</b></div><div>${pill(b.state)}</div></a>`).join("") : `<div class="empty-state">No bounty names this program${p.records_here ? "" : ` on ${esc(clusterName(C.cluster))}, where the bounties run for now`}.</div>`}</div>
       <div class="card panel" style="margin-top:14px"><h3><span class="tag">fund</span>Pay for a proof</h3>
         <p class="note">${open.length ? `${open.length} bount${open.length === 1 ? "y is" : "ies are"} open: add to one from its page, or post another statement.` : "Post a bounty: freeze a property of this program as a Lean statement and escrow a reward for its proof."}${slotsOpen.length && standard?.pinned ? ` Slots of the standard still open: ${esc(slotsOpen.join(", "))}.` : ""} A bounty buys a proof if one exists; it buys no rank.</p>
-        <a class="go" style="display:grid;place-items:center;text-decoration:none" href="#post">Fund a proof</a></div>
+        <a class="go" style="display:grid;place-items:center;text-decoration:none" href="/bounties/post">Fund a proof</a></div>
     </div>`;  $("mintGo").onclick = (e) => runButton(e.target, () => nameMint(p));
 }
 
@@ -885,7 +886,7 @@ async function nameMint(p) {
 }
 
 /** The reference farm's own app (farmpage.js): the farms on the reference program, one farm, opening a farm. */
-const FARM = farmPage({ $, esc, getJson, rawRpc, send, toast, askWallet, runButton, short, date, span, sleep, api: API, config: () => C, user: () => user });
+const FARM = farmPage({ $, esc, getJson, rawRpc, send, toast, askWallet, runButton, short, date, span, sleep, api: API, config: () => C, user: () => user, route: () => viewOf(), go: (href) => go(href) });
 
 // ------------------------------------------------------------------ records
 
@@ -905,15 +906,17 @@ document.addEventListener("click", (e) => {
 
 // ------------------------------------------------------------------ routing, chrome, start
 
-function viewOf() {
-  const h = location.hash.slice(1);
-  if (h.startsWith("b/")) return ["bounty", h.slice(2)];
-  if (h.startsWith("p/")) return ["program", h.slice(2)];
-  if (h.startsWith("farm/") || h === "farm") return ["farm", h.slice(5)];
-  if (h === "bounties") return ["browse", null];
-  // the directory is the front page; #read, #assumptions and #list are places on it
-  return [["post", "mine", "checker", "treasury"].includes(h) ? h : "dir", ["read", "assumptions", "list"].includes(h) ? h : null];
-}
+// Pages are paths (routes.js); a link of this site is followed here, without loading the page again.
+const viewOf = () => viewOfPath(location.pathname, location.hash.slice(1));
+/** A link posted before the pages had paths (`/#farm/…`, `/#b/…`) becomes the path it now is. */
+function oldLink() { const p = location.pathname === "/" ? pathOfHash(location.hash.slice(1)) : null; if (p) history.replaceState(null, "", p); }
+function arrived() { oldLink(); if (viewOf()[0] !== "dir" || !viewOf()[1]) scrollTo(0, 0); route(); }
+function go(href) { history.pushState(null, "", href); arrived(); }
+document.addEventListener("click", (e) => {
+  const a = e.target.closest?.('a[href^="/"]');
+  if (!a || a.target || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault(); go(a.getAttribute("href"));
+});
 async function refreshView(force = false) {
   const [v, arg] = viewOf();
   try {
@@ -927,14 +930,15 @@ async function refreshView(force = false) {
     if (v === "treasury") await renderTreasury();
     if (v === "post") renderPost();
   } catch (e) {
-    if (v === "bounty") $("bounty").innerHTML = `<a class="back" href="#bounties">← All bounties</a><div class="empty-state">${esc(e.message)}</div>`;
-    else if (v === "program") $("program").innerHTML = `<a class="back" href="#">← The directory</a><div class="empty-state">${esc(e.message)}</div>`;
-    else if (v === "farm") { if (!force) $("farm").innerHTML = `<a class="back" href="#">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; }
+    if (v === "bounty") $("bounty").innerHTML = `<a class="back" href="/bounties">← All bounties</a><div class="empty-state">${esc(e.message)}</div>`;
+    else if (v === "program") $("program").innerHTML = `<a class="back" href="/">← The directory</a><div class="empty-state">${esc(e.message)}</div>`;
+    else if (v === "farm") { if (!force) $("farm").innerHTML = `<a class="back" href="/">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; }
     else toast("The backend did not answer", e.message, "bad");
   }
 }
 function route() {
   const [v, arg] = viewOf();
+  document.title = TITLES[v];
   for (const s of document.querySelectorAll(".view")) s.hidden = s.id !== `view-${v}`;
   const tab = { bounty: "browse", program: "dir" }[v] || v;
   for (const a of document.querySelectorAll(".tabs a")) { if (a.dataset.view === tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
@@ -944,10 +948,10 @@ function route() {
   // the header names the cluster of what is shown: the market's, or on a farm page that farm's
   const chip = () => { if (viewOf()[0] === v) $("cluster").textContent = (v === "farm" && FARM.shown(arg)) || C.cluster; };
   chip();
-  const done = v === "farm" ? FARM.show(arg, "nav").then(chip).catch((e) => { $("farm").innerHTML = `<a class="back" href="#">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; }) : refreshView();
+  const done = v === "farm" ? FARM.show(arg, "nav").then(chip).catch((e) => { $("farm").innerHTML = `<a class="back" href="/">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; }) : refreshView();
   if (v === "dir" && arg) { const go = () => $(arg)?.scrollIntoView({ block: "start" }); go(); done.then(go); }
 }
-addEventListener("hashchange", () => { if (viewOf()[0] !== "dir" || !viewOf()[1]) scrollTo(0, 0); route(); });
+addEventListener("popstate", arrived);
 setInterval(() => { for (const el of document.querySelectorAll("[data-until]")) el.textContent = rel(Number(el.dataset.until)); }, 1000);
 setInterval(() => { if (document.visibilityState === "visible" && !document.querySelector("dialog[open]") && !["post"].includes(viewOf()[0]) && !(viewOf()[0] === "dir" && document.activeElement?.closest?.("#list")) && viewOf()[0] !== "program") refreshView(true); }, 20000);
 
@@ -962,6 +966,7 @@ addEventListener("scroll", () => $("nav").classList.toggle("scrolled", scrollY >
 $("tExpiry").value = new Date(Date.now() + 30 * 86400000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
 (async () => {
+  oldLink(); // before anything is asked of the backend: the address bar shows the path at once
   try { C = { ...C, ...(await getJson("/api/config")) }; } catch (e) { toast("The backend did not answer", e.message, "bad"); }
   $("cluster").textContent = C.cluster;
   // with the reference farm on mainnet, "only read" would be untrue of its page: say what is so

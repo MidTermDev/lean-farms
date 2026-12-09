@@ -3,7 +3,7 @@
 // pointed at the backend. The fake chain applies the page's own Post and Submit transactions (signatures unchecked).
 //   (cd web && npm run build) && node server/test/demo.mjs      then open http://127.0.0.1:18501
 import http from "node:http";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
@@ -12,9 +12,9 @@ import { readTar, checkPackage } from "../../web/src/pkg.js";
 import { ENV_HASH, addr, newWorld, setProgram, LOADER_V2 } from "./world.mjs";
 import { startFakeRpc } from "./fake-rpc.mjs";
 import { addFarm } from "./farmworld.mjs";
+import * as site from "../../web/test/site.mjs";
 
 const PORT = Number(process.env.PORT || 18500);
-const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
 // the directory's other cluster: a second fake node with a "mainnet" AMM (upgradeable) and an old frozen program
 const main = newWorld(), mainRpc = await startFakeRpc(main);
 setProgram(main, addr("mainnet-amm"), { so: Buffer.from("the mainnet build of the AMM ".repeat(900)), authority: addr("mainnet-authority"), slot: 381_204_377 });
@@ -42,7 +42,7 @@ Object.assign(h.w, { apply: true, market: h.market, configAddr: h.config });
 await seed(h);
 for (const b of [{ address: h.farmProgram, cluster: "devnet", name: "Reference farm", url: "https://farms.leanclient.app/", description: "Stake one token, earn another. No owner, no parameters to change, no upgrade key." },
   { address: addr("amm-program"), cluster: "devnet", name: "Lean AMM (devnet)" }, { address: addr("counter-program"), cluster: "devnet", name: "Counter template" },
-  { address: FARMS.main, cluster: "mainnet-beta", name: "Lean Farms reference farm" },
+  { address: FARMS.main, cluster: "mainnet-beta", name: "Lean Proofs reference farm" },
   { address: addr("mainnet-amm"), cluster: "mainnet-beta", name: "Lean AMM", url: "https://amm.leanclient.app/", description: "A constant-product pool written in Lean." }, { address: addr("old-program"), cluster: "mainnet-beta" }]) {
   const r = await api(h, "/api/programs", { method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": `203.0.113.${b.address.charCodeAt(1)}` }, body: JSON.stringify(b) });
   if (r.status !== 200) console.log("demo listing:", r.text);
@@ -68,13 +68,12 @@ setInterval(async () => {
   } catch (e) { console.log("demo checker:", e.message); }
 }, 2000);
 
-const types = { ".html": "text/html", ".js": "text/javascript", ".svg": "image/svg+xml", ".css": "text/css" };
 http.createServer((req, res) => {
   const u = new URL(req.url, "http://x");
   if (u.pathname === "/config.js") return res.writeHead(200, { "Content-Type": "text/javascript" }).end(`window.LPM = { api: "${h.base}", cluster: "devnet" };`);
-  const f = path.join(dist, u.pathname === "/" ? "index.html" : path.normalize(u.pathname).replace(/^(\.\.[/\\])+/, ""));
-  if (!f.startsWith(dist) || !existsSync(f)) return res.writeHead(404).end("not found");
-  res.writeHead(200, { "Content-Type": types[path.extname(f)] || "application/octet-stream" }).end(readFileSync(f));
+  const r = site.resolve("localhost", u.pathname); // the build's files, and vercel.json's rewrites of the pages' paths
+  if (!r?.file) return res.writeHead(404).end("not found");
+  res.writeHead(200, { "Content-Type": r.type }).end(readFileSync(r.file));
 }).listen(PORT + 1, "127.0.0.1", () => console.log(`demo: backend ${h.base}, page http://127.0.0.1:${PORT + 1} farms ${JSON.stringify(FARMS)}`));
 // DEMO_UPGRADE=1: twenty seconds in, the devnet AMM is upgraded (its proof goes stale at the next reading)
 if (process.env.DEMO_UPGRADE) setTimeout(() => setProgram(h.w, addr("amm-program"), { so: Buffer.from("an upgraded AMM build ".repeat(80)), authority: addr("amm-upgrade-authority"), slot: 300_700_000 }), 20000);
