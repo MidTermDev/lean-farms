@@ -1,13 +1,13 @@
 import FarmSafety.Chain
 
 /-!
-# Farm Safety Standard v1.2: the slots
+# Farm Safety Standard v1.3: the slots
 
 Each slot `Pn sem A` is a statement about a whole program `sem` (`ofBuild` of a build's instruction words, or
 `ofSource` of a Lean source) and an adapter `A`. Every slot speaks of EVERY step of the program: any instruction
 data, any accounts, any signers, from any chain that can come about (`Reach`). The slots about custody speak of
-EVERY token account the program holds (`Held`: an SPL Token account whose token owner is an address derived from
-the program), whether or not the adapter names it. `P6` says the program moves nothing else: no step changes
+EVERY token account the program holds (`Held`: a token account, of SPL Token or of Token-2022, whose token owner
+is an address derived from the program), whether or not the adapter names it. `P6` says the program moves nothing else: no step changes
 the lamports, the owner or the length of any account. `P7` says how rewards reach positions: through one figure
 per farm, in proportion to stake.
 
@@ -170,11 +170,13 @@ def P5 (sem : Sem) (A : Adapter) : Prop :=
 /-- **P6, nothing else is moved.** In every step of the program, on any input: no account's lamports change, no
 account's owner changes, and no account's data length changes.
 
-The model assumes nothing of a call to any program but SPL Token's `TransferChecked` (not of the System program,
-not of Token-2022, not of any other instruction of SPL Token): such a call may change the lamports of every
-account it is given writable. So a program that makes one with a writable account cannot have this slot, and a
-program that has it moves value in one way only: `TransferChecked` between SPL Token accounts. It holds no SOL it
-can move, and nothing in Token-2022. -/
+The model assumes nothing of a call to any program but `TransferChecked` of SPL Token, and of Token-2022 on a
+mint whose extensions are all on the standard's allow-list (`Mint2022Ok`). Not of the System program, not of any
+other instruction of a token program, and not of a Token-2022 transfer of any other mint (one with a transfer
+fee, a hook, a permanent delegate, or any extension outside the list): such a call may change the lamports of
+every account it is given writable. So a program that makes one with a writable account cannot have this slot,
+and a program that has it moves value in one way only: `TransferChecked` between token accounts, of mints that
+move exactly what is asked. It holds no SOL it can move, and no token of a mint outside the list. -/
 def P6 (sem : Sem) (_A : Adapter) : Prop :=
   ∀ (pid : Key) (c c' : Chain) (sg : Key → Prop) (slot : UInt64), Reach sem pid c → Step sem pid sg slot c c' →
     ∀ k, (c' k).lamports = (c k).lamports ∧ (c' k).owner = (c k).owner ∧ (c' k).len = (c k).len
@@ -221,9 +223,11 @@ def SameButRewards (A : Adapter) (pid : Key) (c c₂ : Chain) : Prop :=
 
 /-- The machine `s` holds an exit of the position `p` to the token account `d`, as the adapter lays the
 instruction out: the instruction data; the position, its farm, its owner (who signed), the farm's stake vault, the
-vault's mint (an initialized mint), the vault's token owner as authority, the token program; `d` an initialized,
-unfrozen, non-native token account of the vault's mint that can hold the stake more; the vault unfrozen and
-non-native; farm, position, vault and `d` writable. -/
+vault's mint, the vault's token owner as authority, the vault's token program; `d` an initialized, unfrozen,
+non-native token account of the vault's program and mint, without extensions that could refuse a transfer
+(`Plain`), that can hold the stake more; the vault unfrozen, non-native and `Plain`; the mint an initialized mint of
+the vault's program, under Token-2022 laid out as a mint and with allowed extensions only; farm, position, vault
+and `d` writable. -/
 structure ExitCall (A : Adapter) (pid : Key) (c : Chain) (s : SvmState) (p d : Key) : Prop where
   full : ∀ i < A.exitCount, Full s i
   roles : A.xFarm < A.exitCount ∧ A.xPos < A.exitCount ∧ A.xOwner < A.exitCount ∧ A.xDest < A.exitCount ∧
@@ -237,16 +241,25 @@ structure ExitCall (A : Adapter) (pid : Key) (c : Chain) (s : SvmState) (p d : K
   dest : keyAt s (entry s A.xDest) = d
   mint : keyAt s (entry s A.xMint) = tokenMint (c (stakeVault A c (farmOf A c p)))
   auth : keyAt s (entry s A.xAuth) = tokenOwner (c (stakeVault A c (farmOf A c p)))
-  token : keyAt s (entry s A.xToken) = tokenProgramId
+  token : keyAt s (entry s A.xToken) = (c (stakeVault A c (farmOf A c p))).owner
   writable : s.readU8 (entry s A.xFarm + 2) ≠ 0 ∧ s.readU8 (entry s A.xPos + 2) ≠ 0 ∧
     s.readU8 (entry s A.xVault + 2) ≠ 0 ∧ s.readU8 (entry s A.xDest + 2) ≠ 0
-  destToken : IsToken (c d) ∧ (c d).u8 108 = 1 ∧ (c d).u32 109 = 0 ∧
+  destToken : (c d).owner = (c (stakeVault A c (farmOf A c p))).owner ∧
+    Plain ((c d).owner = token2022ProgramId) (c d).data (c d).len ∧ (c d).u8 108 = 1 ∧ (c d).u32 109 = 0 ∧
     tokenMint (c d) = tokenMint (c (stakeVault A c (farmOf A c p))) ∧
     tokenAmount (c d) + stakeOf A c p < 2 ^ 64
-  vaultLive : (c (stakeVault A c (farmOf A c p))).u8 108 = 1 ∧ (c (stakeVault A c (farmOf A c p))).u32 109 = 0
-  mintLive : (c (tokenMint (c (stakeVault A c (farmOf A c p))))).owner = tokenProgramId ∧
-    (c (tokenMint (c (stakeVault A c (farmOf A c p))))).len = 82 ∧
-    (c (tokenMint (c (stakeVault A c (farmOf A c p))))).u8 45 = 1
+  vaultLive : Plain ((c (stakeVault A c (farmOf A c p))).owner = token2022ProgramId)
+      (c (stakeVault A c (farmOf A c p))).data (c (stakeVault A c (farmOf A c p))).len ∧
+    (c (stakeVault A c (farmOf A c p))).u8 108 = 1 ∧ (c (stakeVault A c (farmOf A c p))).u32 109 = 0
+  mintLive : (c (tokenMint (c (stakeVault A c (farmOf A c p))))).owner = (c (stakeVault A c (farmOf A c p))).owner ∧
+    (c (tokenMint (c (stakeVault A c (farmOf A c p))))).u8 45 = 1 ∧
+    (((c (stakeVault A c (farmOf A c p))).owner = tokenProgramId ∧
+        (c (tokenMint (c (stakeVault A c (farmOf A c p))))).len = 82) ∨
+     ((c (stakeVault A c (farmOf A c p))).owner = token2022ProgramId ∧
+        MintLayout2022 (c (tokenMint (c (stakeVault A c (farmOf A c p))))).data
+          (c (tokenMint (c (stakeVault A c (farmOf A c p))))).len ∧
+        Mint2022Ok (c (tokenMint (c (stakeVault A c (farmOf A c p))))).data
+          (c (tokenMint (c (stakeVault A c (farmOf A c p))))).len))
 
 /-- **P4, exit.** Take any chain that can come about, and replace the reward state of every farm and every
 position by anything at all. On any machine that holds an exit of a position, signed by its owner, to a token

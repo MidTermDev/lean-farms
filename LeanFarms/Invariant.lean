@@ -222,35 +222,67 @@ theorem posEq_of_same {a b : Account} (h : a.Same b) (hl : a.len = 96) : PosEq a
 theorem PosEq.tri {a b : Account} (h : PosEq a b) : tri a = tri b := by
   unfold LeanFarms.tri; rw [h.amt, h.mark, h.rew]
 
+theorem SameExcept.t64 (h : SameExcept a b rs) (hl : 165 ≤ a.len) (o : UInt64) (ho : o.toNat + 8 ≤ 165 := by decide)
+    (hr : ∀ r ∈ rs, o.toNat + 8 ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat := by decide) : a.u64 o = b.u64 o :=
+  h.u64 (Nat.le_trans ho (UInt64.le_iff_toNat_le.mp hl)) hr
+
+theorem SameExcept.t32 (h : SameExcept a b rs) (hl : 165 ≤ a.len) (o : UInt64) (ho : o.toNat + 4 ≤ 165 := by decide)
+    (hr : ∀ r ∈ rs, o.toNat + 4 ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat := by decide) : a.u32 o = b.u32 o :=
+  h.u32 (Nat.le_trans ho (UInt64.le_iff_toNat_le.mp hl)) hr
+
+theorem SameExcept.t8 (h : SameExcept a b rs) (hl : 165 ≤ a.len) (o : UInt64) (ho : o.toNat + 1 ≤ 165 := by decide)
+    (hr : ∀ r ∈ rs, o.toNat + 1 ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat := by decide) : a.u8 o = b.u8 o :=
+  h.u8 (Nat.le_trans ho (UInt64.le_iff_toNat_le.mp hl)) hr
+
+theorem SameExcept.tkey (h : SameExcept a b rs) (hl : 165 ≤ a.len) (o : UInt64) (ho : o.toNat + 32 ≤ 165 := by decide)
+    (hr : ∀ r ∈ rs, o.toNat + 32 ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat := by decide) : a.key o = b.key o :=
+  h.key (Nat.le_trans ho (UInt64.le_iff_toNat_le.mp hl)) hr
+
+/-- A token account that is the same but for its balance is a token account as before: the same program, the same
+layout, the same state. -/
+theorem isToken_of_same {a b : Account} {rs : List (Nat × Nat)} (h : SameExcept a b rs)
+    (hr : ∀ r ∈ rs, r = (64, 8)) (hb : IsToken b) : IsToken a := by
+  have hl' : 165 ≤ a.len := h.2.1.symm ▸ hb.le
+  obtain ⟨ho, hl, hs⟩ := hb
+  have r : ∀ (o : UInt64) (n : Nat), (o.toNat + n ≤ 64 ∨ 72 ≤ o.toNat) → ∀ r ∈ rs, o.toNat + n ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat :=
+    fun o n hh r' hin => by rw [hr r' hin]; exact hh
+  refine ⟨h.1.symm ▸ ho, ?_, ?_⟩
+  · rcases hl with e | ⟨e1, e2, e3⟩
+    · exact Or.inl (h.2.1.trans e)
+    · have e1' : 165 < a.len := h.2.1.symm ▸ e1
+      refine Or.inr ⟨e1', h.2.1.symm ▸ e2, ?_⟩
+      rw [h.u8 (o := 165) (Nat.succ_le_of_lt (UInt64.lt_iff_toNat_lt.mp e1')) (r 165 1 (by decide))]; exact e3
+  · rw [h.t8 hl' 108 (by decide) (r _ _ (by decide))]; exact hs
+
 /-- A token account that is the same: held as before, with the same owner, mint and balance. -/
 theorem held_of_same {pid : Key} {a b : Account} {rs : List (Nat × Nat)} (h : SameExcept a b rs)
     (hr : ∀ r ∈ rs, r = (64, 8)) (hb : Sealed pid b) :
     Sealed pid a ∧ tokenOwner a = tokenOwner b ∧ tokenMint a = tokenMint b := by
-  obtain ⟨⟨ho, hl, hs⟩, hp, hd, hc⟩ := hb
-  have hl' : a.len = 165 := h.2.1.trans hl
+  obtain ⟨hb1, hp, hd, hc⟩ := hb
+  have ht := isToken_of_same h hr hb1
+  have hl' : 165 ≤ a.len := ht.le
   have r : ∀ (o : UInt64) (n : Nat), (o.toNat + n ≤ 64 ∨ 72 ≤ o.toNat) → ∀ r ∈ rs, o.toNat + n ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat :=
     fun o n hh r' hin => by rw [hr r' hin]; exact hh
-  have e1 : tokenOwner a = tokenOwner b := h.fkey hl' 32 (by decide) (r _ _ (by decide))
-  have e2 : tokenMint a = tokenMint b := h.fkey hl' 0 (by decide) (r _ _ (by decide))
-  refine ⟨⟨⟨h.1.trans ho, hl', ?_⟩, e1 ▸ hp, ?_, ?_⟩, e1, e2⟩
-  · rw [h.f8 hl' 108 (by decide) (r _ _ (by decide))]; exact hs
-  · rw [h.f32 hl' 72 (by decide) (r _ _ (by decide))]; exact hd
-  · rw [h.f32 hl' 129 (by decide) (r _ _ (by decide))]; exact hc
+  have e1 : tokenOwner a = tokenOwner b := h.tkey hl' 32 (by decide) (r _ _ (by decide))
+  have e2 : tokenMint a = tokenMint b := h.tkey hl' 0 (by decide) (r _ _ (by decide))
+  refine ⟨⟨ht, e1 ▸ hp, ?_, ?_⟩, e1, e2⟩
+  · rw [h.t32 hl' 72 (by decide) (r _ _ (by decide))]; exact hd
+  · rw [h.t32 hl' 129 (by decide) (r _ _ (by decide))]; exact hc
 
 /-- The same for any token account the program holds, with or without a delegate. -/
 theorem heldW_of_same {pid : Key} {a b : Account} {rs : List (Nat × Nat)} (h : SameExcept a b rs)
     (hr : ∀ r ∈ rs, r = (64, 8)) (hb : Held pid b) : Held pid a ∧ tokenMint a = tokenMint b := by
-  obtain ⟨⟨ho, hl, hs⟩, hp⟩ := hb
-  have hl' : a.len = 165 := h.2.1.trans hl
+  obtain ⟨hb1, hp⟩ := hb
+  have ht := isToken_of_same h hr hb1
+  have hl' : 165 ≤ a.len := ht.le
   have r : ∀ (o : UInt64) (n : Nat), (o.toNat + n ≤ 64 ∨ 72 ≤ o.toNat) → ∀ r ∈ rs, o.toNat + n ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat :=
     fun o n hh r' hin => by rw [hr r' hin]; exact hh
-  have e1 : tokenOwner a = tokenOwner b := h.fkey hl' 32 (by decide) (r _ _ (by decide))
-  have e2 : tokenMint a = tokenMint b := h.fkey hl' 0 (by decide) (r _ _ (by decide))
-  refine ⟨⟨⟨h.1.trans ho, hl', ?_⟩, e1 ▸ hp⟩, e2⟩
-  rw [h.f8 hl' 108 (by decide) (r _ _ (by decide))]; exact hs
+  have e1 : tokenOwner a = tokenOwner b := h.tkey hl' 32 (by decide) (r _ _ (by decide))
+  have e2 : tokenMint a = tokenMint b := h.tkey hl' 0 (by decide) (r _ _ (by decide))
+  exact ⟨⟨ht, e1 ▸ hp⟩, e2⟩
 
-theorem amount_of_same {a b : Account} (h : a.Same b) (hl : b.len = 165) : tokenAmount a = tokenAmount b := by
-  unfold tokenAmount; rw [(SameExcept.of_same h []).f64 (h.2.1.trans hl) 64]
+theorem amount_of_same {a b : Account} (h : a.Same b) (hl : 165 ≤ b.len) : tokenAmount a = tokenAmount b := by
+  unfold tokenAmount; rw [(SameExcept.of_same h []).t64 (h.2.1.symm ▸ hl) 64]
 
 /-! ## Everything else keeps the invariant -/
 
@@ -347,26 +379,31 @@ structure Touch (pid : Key) (c c' : Chain) (f p t v : Key) : Prop where
   posSame : ∀ q, PosAcc pid (c q) → q ≠ p → (c' q).Same (c q)
   held : ∀ k, Sealed pid (c k) → Sealed pid (c' k) ∧ tokenOwner (c' k) = tokenOwner (c k) ∧ tokenMint (c' k) = tokenMint (c k)
   heldW : ∀ k, Held pid (c k) → Held pid (c' k) ∧ tokenMint (c' k) = tokenMint (c k)
-  amount : ∀ k, k ≠ t → k ≠ v → (c k).len = 165 → tokenAmount (c' k) = tokenAmount (c k)
+  amount : ∀ k, k ≠ t → k ≠ v → 165 ≤ (c k).len → tokenAmount (c' k) = tokenAmount (c k)
 
 theorem touch_of {pid : Key} {c c' : Chain} {f p t v A : Key} {amt : Nat} {rsF : List (Nat × Nat)}
     (hf : (c f).len = 152) (hf' : SameExcept (c' f) (c f) rsF)
-    (hp : (c p).len = 96) (hp' : (c' p).len = 96) (ht : (c t).len = 165) (hv : (c v).len = 165)
+    (hp : (c p).len = 96) (hp' : (c' p).len = 96) (ht : 165 ≤ (c t).len) (hv : 165 ≤ (c v).len)
     (mv : TokMove c c' t v A amt ∨ TokMove c c' v t A amt)
     (rest : ∀ k, k ≠ f → k ≠ p → k ≠ t → k ≠ v → (c' k).Same (c k)) : Touch pid c c' f p t v := by
   have st : SameExcept (c' t) (c t) [(64, 8)] := mv.elim (fun m => m.src) (fun m => m.dst)
   have sv : SameExcept (c' v) (c v) [(64, 8)] := mv.elim (fun m => m.dst) (fun m => m.src)
   have nf : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 152 → ¬ FarmAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
   have np : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 96 → ¬ PosAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
-  have nh : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 165 → ¬ Sealed pid a := fun h1 h2 h => h2 (h1 ▸ h.1.2.1)
+  have nfT : ∀ {a : Account}, 165 ≤ a.len → ¬ FarmAcc pid a := fun h1 h => by
+    rw [h.2.1] at h1; exact absurd h1 (by decide)
+  have npT : ∀ {a : Account}, 165 ≤ a.len → ¬ PosAcc pid a := fun h1 h => by
+    rw [h.2.1] at h1; exact absurd h1 (by decide)
+  have nh : ∀ {a : Account} {L : UInt64}, a.len = L → L < 165 → ¬ Sealed pid a := fun h1 h2 h =>
+    absurd (h1 ▸ h.1.le) (UInt64.not_le.mpr h2)
   have fS : ∀ g, FarmAcc pid (c g) → g ≠ f → (c' g).Same (c g) := fun g hg hgf =>
-    rest g hgf (fun e => nf hp (by decide) (e ▸ hg)) (fun e => nf ht (by decide) (e ▸ hg))
-      (fun e => nf hv (by decide) (e ▸ hg))
+    rest g hgf (fun e => nf hp (by decide) (e ▸ hg)) (fun e => nfT ht (e ▸ hg))
+      (fun e => nfT hv (e ▸ hg))
   have pS : ∀ q, PosAcc pid (c q) → q ≠ p → (c' q).Same (c q) := fun q hq hqp =>
-    rest q (fun e => np hf (by decide) (e ▸ hq)) hqp (fun e => np ht (by decide) (e ▸ hq))
-      (fun e => np hv (by decide) (e ▸ hq))
+    rest q (fun e => np hf (by decide) (e ▸ hq)) hqp (fun e => npT ht (e ▸ hq))
+      (fun e => npT hv (e ▸ hq))
   have hW : ∀ k, Held pid (c k) → Held pid (c' k) ∧ tokenMint (c' k) = tokenMint (c k) := fun k hk => by
-    have l : (c k).len = 165 := hk.1.2.1
+    have l : 165 ≤ (c k).len := hk.1.le
     by_cases e3 : k = t
     · subst e3; exact heldW_of_same st (by simp) hk
     by_cases e4 : k = v
@@ -379,24 +416,24 @@ theorem touch_of {pid : Key} {c c' : Chain} {f p t v A : Key} {amt : Nat} {rsF :
   · by_cases e2 : k = p
     · subst e2; exact ⟨fun h => absurd h (nf hp' (by decide)), fun h => absurd h (nf hp (by decide))⟩
     by_cases e3 : k = t
-    · subst e3; exact ⟨fun h => absurd h (nf (st.2.1.trans ht) (by decide)), fun h => absurd h (nf ht (by decide))⟩
+    · subst e3; exact ⟨fun h => absurd h (nfT (st.2.1.symm ▸ ht)), fun h => absurd h (nfT ht)⟩
     by_cases e4 : k = v
-    · subst e4; exact ⟨fun h => absurd h (nf (sv.2.1.trans hv) (by decide)), fun h => absurd h (nf hv (by decide))⟩
+    · subst e4; exact ⟨fun h => absurd h (nfT (sv.2.1.symm ▸ hv)), fun h => absurd h (nfT hv)⟩
     exact farmAcc_iff (SameExcept.of_same (rest k e1 e2 e3 e4) [])
   · by_cases e1 : k = f
     · subst e1; exact ⟨fun h => absurd h (np (hf'.2.1.trans hf) (by decide)), fun h => absurd h (np hf (by decide))⟩
     by_cases e3 : k = t
-    · subst e3; exact ⟨fun h => absurd h (np (st.2.1.trans ht) (by decide)), fun h => absurd h (np ht (by decide))⟩
+    · subst e3; exact ⟨fun h => absurd h (npT (st.2.1.symm ▸ ht)), fun h => absurd h (npT ht)⟩
     by_cases e4 : k = v
-    · subst e4; exact ⟨fun h => absurd h (np (sv.2.1.trans hv) (by decide)), fun h => absurd h (np hv (by decide))⟩
+    · subst e4; exact ⟨fun h => absurd h (npT (sv.2.1.symm ▸ hv)), fun h => absurd h (npT hv)⟩
     exact posAcc_iff (SameExcept.of_same (rest k e1 hk e3 e4) [])
   · have e2 : g ≠ p := fun e => nf hp (by decide) (e ▸ hg)
-    have e3 : g ≠ t := fun e => nf ht (by decide) (e ▸ hg)
-    have e4 : g ≠ v := fun e => nf hv (by decide) (e ▸ hg)
+    have e3 : g ≠ t := fun e => nfT ht (e ▸ hg)
+    have e4 : g ≠ v := fun e => nfT hv (e ▸ hg)
     exact farmEq_of_same (rest g hgf e2 e3 e4) ((rest g hgf e2 e3 e4).2.1.trans hg.2.1)
   · have e1 : q ≠ f := fun e => np hf (by decide) (e ▸ hq)
-    have e3 : q ≠ t := fun e => np ht (by decide) (e ▸ hq)
-    have e4 : q ≠ v := fun e => np hv (by decide) (e ▸ hq)
+    have e3 : q ≠ t := fun e => npT ht (e ▸ hq)
+    have e4 : q ≠ v := fun e => npT hv (e ▸ hq)
     exact posEq_of_same (rest q e1 hqp e3 e4) ((rest q e1 hqp e3 e4).2.1.trans hq.2.1)
   · by_cases e3 : k = t
     · subst e3; exact held_of_same st (by simp) hk

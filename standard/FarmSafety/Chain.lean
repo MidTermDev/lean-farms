@@ -4,7 +4,7 @@ import Spec.Layout
 import Spec.Cpi
 
 /-!
-# Farm Safety Standard v1.2: the chain, and what a step is
+# Farm Safety Standard v1.3: the chain, and what a step is
 
 The slots of the standard (`FarmSafety.Standard`) are statements about every sequence of things that can happen to
 the accounts of a chain. This file says what those things are.
@@ -23,7 +23,7 @@ the accounts of a chain. This file says what those things are.
 
 namespace FarmSafety
 
-open LeanSVM Kit
+open LeanSVM Kit LeanSVM.CPI
 
 /-- An address: 32 bytes. -/
 abbrev Key := ByteArray
@@ -54,14 +54,75 @@ end Account
 
 abbrev Chain := Key → Account
 
-/-! ## SPL Token accounts, read from their bytes -/
+/-! ## Token accounts, read from their bytes
+
+A token is a token of SPL Token or of Token-2022. The two programs lay a token account out alike: the mint, the
+token owner, the amount, the delegate, the state, the close authority, in the first 165 bytes. Token-2022 may add
+extensions after them. -/
 
 /-- The SPL Token program's id (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`). -/
 def tokenProgramId : Key := ⟨#[6, 221, 246, 225, 215, 101, 161, 147, 217, 203, 225, 70, 206, 235, 121, 172, 28, 180,
   133, 237, 95, 91, 55, 145, 58, 140, 245, 133, 126, 255, 0, 169]⟩
 
-/-- An initialized SPL Token account: owned by the token program, 165 bytes, state byte not 0. -/
-def IsToken (a : Account) : Prop := a.owner = tokenProgramId ∧ a.len = 165 ∧ a.u8 108 ≠ 0
+/-- The Token-2022 program's id (`TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`). -/
+def token2022ProgramId : Key := ⟨#[6, 221, 246, 225, 238, 117, 143, 222, 24, 66, 93, 188, 228, 108, 205, 218, 182, 26,
+  252, 77, 131, 185, 13, 39, 254, 189, 249, 40, 216, 161, 139, 252]⟩
+
+/-- The same id as the four words lean-svm compares. -/
+def token2022Key : UInt64 × UInt64 × UInt64 × UInt64 := (TOKEN_2022_W0, TOKEN_2022_W1, TOKEN_2022_W2, TOKEN_2022_W3)
+
+/-- One of the two token programs. -/
+def IsTokenProgram (k : Key) : Prop := k = tokenProgramId ∨ k = token2022ProgramId
+
+/-- An initialized token account: owned by one of the two token programs, state byte not 0, and either 165 bytes
+or laid out as Token-2022 lays out an account with extensions (longer, the account type "token account", 2, at
+byte 165, and not the 355 bytes of a multisig). -/
+def IsToken (a : Account) : Prop :=
+  IsTokenProgram a.owner ∧ (a.len = 165 ∨ (165 < a.len ∧ a.len ≠ 355 ∧ a.u8 165 = 2)) ∧ a.u8 108 ≠ 0
+
+theorem IsToken.le {a : Account} (h : IsToken a) : 165 ≤ a.len :=
+  h.2.1.elim (fun e => e ▸ UInt64.le_refl _) (fun e => UInt64.le_of_lt e.1)
+
+/-- A token account's data without extensions (165 bytes), or under Token-2022 with the extension an associated
+token account has and no other: 170 bytes, the account type 2, then one entry of type 7 (immutable owner) and
+length 0. `t22` says whether the account is Token-2022's. -/
+def Plain (t22 : Prop) (data : UInt64 → UInt8) (len : UInt64) : Prop :=
+  len = 165 ∨ (t22 ∧ len = 170 ∧ data 165 = 2 ∧ ({ mem := data } : SvmState).readU32 166 = 7)
+
+/-! ## Token-2022 mints: the extensions the standard allows
+
+A Token-2022 mint lists its extensions from byte 166 of its data: for each, its type (two bytes), the length of
+its value (two bytes), the value; the list ends at the end of the data or at a type 0. The standard allows the
+six that say what a token is called and what it is grouped with: 18 (metadata pointer), 19 (token metadata),
+20 (group pointer), 21 (token group), 22 (group member pointer), 23 (token group member). None of them has any
+part in a transfer. Every other type, known or not, is outside: transfer fee (1), mint close authority (3),
+confidential transfers (4, 16, 24), default account state (6), non-transferable (9), interest-bearing (10),
+permanent delegate (12), transfer hook (14), scaled amounts (25), pausable (26), permissioned burn (28), and so
+on. -/
+
+/-- The two bytes at `o`, as Token-2022 reads a type or a length. -/
+def u16At (data : UInt64 → UInt8) (o : UInt64) : UInt16 := ({ mem := data } : SvmState).readU16 o
+
+/-- An extension type the standard allows on a mint. -/
+def extAllowed (t : UInt16) : Bool := 18 ≤ t && t ≤ 23
+
+/-- The extension list of a mint's `data` (`len` bytes) from offset `off` on has only allowed types, read as
+Token-2022 reads it, within `fuel` entries. -/
+def extsAllowed (data : UInt64 → UInt8) (len : UInt64) : Nat → UInt64 → Bool
+  | 0, _ => false
+  | fuel + 1, off =>
+    if len < off + 4 then true
+    else if u16At data off = 0 then true
+    else extAllowed (u16At data off) && extsAllowed data len fuel (off + 4 + (u16At data (off + 2)).toUInt64)
+
+/-- **The allow-list.** A mint's data lists only allowed extensions: its list from byte 166, at most eight
+entries (a mint has each extension once). A mint of 82 bytes, with no list, is allowed. -/
+def Mint2022Ok (data : UInt64 → UInt8) (len : UInt64) : Prop := extsAllowed data len 8 166 = true
+
+/-- A mint as Token-2022 accepts one, by its layout: 82 bytes, or longer than 165 (and not 355) with bytes 82 to
+165 zero and the account type "mint", 1, at byte 165. -/
+def MintLayout2022 (data : UInt64 → UInt8) (len : UInt64) : Prop :=
+  len = 82 ∨ (165 < len ∧ len ≠ 355 ∧ (∀ k : Nat, k < 165 → 82 ≤ k → data k.toUInt64 = 0) ∧ data 165 = 1)
 
 def tokenMint (a : Account) : Key := a.key 0
 def tokenOwner (a : Account) : Key := a.key 32
@@ -101,6 +162,14 @@ def dataLen (s : SvmState) : UInt64 := s.readU64 (entry s (count s))
 /-- The id the program runs under (the runtime puts it after the instruction data). -/
 def programId (s : SvmState) : Key := bytesAt s.mem (dataPtr s + dataLen s) 32
 
+/-- **Assumed of Token-2022** (an assumption about that program, argued from its source in the README, not
+proven): a `TransferChecked` call of Token-2022 whose mint account's data lists only allowed extensions
+(`Mint2022Ok`), when it succeeds, made the checks SPL Token makes and moved exactly the amount between the two
+balances, changing nothing else. It is the kit's `TransferCheckedSpecFor` at Token-2022's id, for those mints
+only. -/
+def TransferChecked2022Spec (h : Mem → CpiInvocation → UInt64 × Mem) : Prop :=
+  TransferCheckedSpecFor (fun mem p len => Mint2022Ok (fun i => mem (p + i)) len) h token2022Key
+
 /-- A machine the runtime could have set up for an invocation of the program `pid`. What is assumed:
 
 * `laid`: the input is laid out as the runtime serializes it (the kit's `InputLaidOut`);
@@ -108,7 +177,10 @@ def programId (s : SvmState) : Key := bytesAt s.mem (dataPtr s + dataLen s) 32
 * `program`: the program id is `pid`;
 * `distinct`: two accounts in full have different addresses (the runtime writes a repeat as a repeat);
 * `token`: a `TransferChecked` call of SPL Token that succeeds made its checks and moved exactly the amount
-  (the kit's `TransferCheckedSpec`); nothing is assumed of any other call;
+  (the kit's `TransferCheckedSpec`);
+* `token2022`: the same of a `TransferChecked` call of Token-2022 whose mint account lists only allowed
+  extensions (`TransferChecked2022Spec`); nothing is assumed of a call of Token-2022 with any other mint, nor of
+  any other call;
 * `signers`: a call succeeds only if every account it asks to sign signed this invocation or is derived from the
   seeds passed with `pid` (the kit's `AgaveSigners`);
 * `keysHeld`: no signer of this invocation is an address derived from `pid` (no key pair signs for one; only
@@ -119,36 +191,43 @@ structure Machine (s : SvmState) (pid : Key) : Prop where
   program : programId s = pid
   distinct : ∀ i j, Full s i → Full s j → keyAt s (entry s i) = keyAt s (entry s j) → i = j
   token : TransferCheckedSpec s.cpiHandler tokenProgramKey
+  token2022 : TransferChecked2022Spec s.cpiHandler
   signers : AgaveSigners s.cpiHandler (Signed s) pid
   keysHeld : ∀ k, Signed s k → ¬ IsPda pid k
 
-/-- An initialized SPL Token account as a call names it: owned by the token program, 165 bytes, state
-"initialized" (not frozen), not a native (wrapped SOL) account. -/
-def TokenInfo (mem : Mem) (i : CpiAccountInfo) : Prop :=
-  bytesAt mem i.ownerPtr 32 = tokenProgramId ∧ i.dataLen = 165 ∧ mem (i.dataPtr + 108) = 1 ∧
-  ({ mem := mem } : SvmState).readU32 (i.dataPtr + 109) = 0
+/-- An initialized token account of the token program `prog` as a call names it: owned by it, without extensions
+(or, under Token-2022, with immutable owner alone: `Plain`), state "initialized" (not frozen), not a native
+(wrapped SOL) account. -/
+def TokenInfo (prog : Key) (mem : Mem) (i : CpiAccountInfo) : Prop :=
+  bytesAt mem i.ownerPtr 32 = prog ∧ Plain (prog = token2022ProgramId) (fun j => mem (i.dataPtr + j)) i.dataLen ∧
+  mem (i.dataPtr + 108) = 1 ∧ ({ mem := mem } : SvmState).readU32 (i.dataPtr + 109) = 0
 
-/-- An initialized SPL Token mint as a call names it. -/
-def MintInfo (mem : Mem) (i : CpiAccountInfo) : Prop :=
-  bytesAt mem i.ownerPtr 32 = tokenProgramId ∧ i.dataLen = 82 ∧ mem (i.dataPtr + 45) = 1
+/-- An initialized mint of the token program `prog` as a call names it: under SPL Token 82 bytes; under
+Token-2022 laid out as a mint and listing only allowed extensions. -/
+def MintInfo (prog : Key) (mem : Mem) (i : CpiAccountInfo) : Prop :=
+  bytesAt mem i.ownerPtr 32 = prog ∧ mem (i.dataPtr + 45) = 1 ∧
+  ((prog = tokenProgramId ∧ i.dataLen = 82) ∨
+   (prog = token2022ProgramId ∧ MintLayout2022 (fun j => mem (i.dataPtr + j)) i.dataLen ∧
+     Mint2022Ok (fun j => mem (i.dataPtr + j)) i.dataLen))
 
-/-- **Assumed for P4 only**: the token program does not refuse a `TransferChecked` that meets its checks. A call
-of SPL Token with opcode 12 and the four accounts `[source, mint, destination, authority]`, whose metas name those
-accounts (source and destination writable, the authority signing), succeeds when: source and destination are
-initialized, unfrozen, non-native token accounts of the mint, and two different accounts, both writable; the mint
-is initialized and has the decimals given; the source's token owner is the authority; the source holds the amount
-and the destination's balance does not overflow; and the authority signed the invocation or is derived from the
-seeds passed with the program's id. (What the compute budget or the runtime's checks of the call's pointers
-might refuse is not modelled.) -/
+/-- **Assumed for P4 only**: a token program does not refuse a `TransferChecked` that meets its checks. A call of
+SPL Token or of Token-2022 (`prog`) with opcode 12 and the four accounts `[source, mint, destination, authority]`,
+whose metas name those accounts (source and destination writable, the authority signing), succeeds when: source
+and destination are initialized, unfrozen, non-native token accounts of that program and of the mint, without
+extensions that could refuse a transfer (`TokenInfo`), and two different accounts, both writable; the mint is an
+initialized mint of that program, under Token-2022 with allowed extensions only (`MintInfo`), and has the decimals
+given; the source's token owner is the authority; the source holds the amount and the destination's balance does
+not overflow; and the authority signed the invocation or is derived from the seeds passed with the program's id.
+(What the compute budget or the runtime's checks of the call's pointers might refuse is not modelled.) -/
 def TransferCheckedLive (h : Mem → CpiInvocation → UInt64 × Mem) (signed : Key → Prop) (pid : Key) : Prop :=
-  ∀ (mem : Mem) (inv : CpiInvocation) (src mint dst auth : CpiAccountInfo),
-    Kit.key { mem := mem } inv.progKeyPtr = tokenProgramKey → inv.dataLen = 10 → mem inv.dataPtr = 12 →
+  ∀ (mem : Mem) (inv : CpiInvocation) (src mint dst auth : CpiAccountInfo) (prog : Key),
+    IsTokenProgram prog → bytesAt mem inv.progKeyPtr 32 = prog → inv.dataLen = 10 → mem inv.dataPtr = 12 →
     inv.infos = [src, mint, dst, auth] →
     (decodeMetas mem inv.metasPtr inv.metasLen.toNat).map (fun m => (bytesAt mem m.keyPtr 32, m.isWritable, m.isSigner)) =
       [(bytesAt mem src.keyPtr 32, true, false), (bytesAt mem mint.keyPtr 32, false, false),
         (bytesAt mem dst.keyPtr 32, true, false), (bytesAt mem auth.keyPtr 32, false, true)] →
     src.isWritable = true → dst.isWritable = true →
-    TokenInfo mem src → TokenInfo mem dst → MintInfo mem mint →
+    TokenInfo prog mem src → TokenInfo prog mem dst → MintInfo prog mem mint →
     bytesAt mem src.dataPtr 32 = bytesAt mem mint.keyPtr 32 → bytesAt mem dst.dataPtr 32 = bytesAt mem mint.keyPtr 32 →
     mem (mint.dataPtr + 44) = mem (inv.dataPtr + 9) →
     bytesAt mem (src.dataPtr + 32) 32 = bytesAt mem auth.keyPtr 32 →

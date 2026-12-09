@@ -176,7 +176,7 @@ structure ExitStep (pid : Key) (sg : Key → Prop) (c c' : Chain) (f p u t v A :
   signed : sg u
   vault : v = (c f).key 16
   keys : f ≠ p ∧ f ≠ t ∧ f ≠ v ∧ p ≠ t ∧ p ≠ v
-  tokLen : (c t).len = 165
+  tokLen : 165 ≤ (c t).len
   le : ((c p).u64 72).toNat ≤ ((c f).u64 136).toNat
   farm' : SameExcept (c' f) (c f) [(136, 8)]
   total' : ((c' f).u64 136).toNat = ((c f).u64 136).toNat - ((c p).u64 72).toNat
@@ -221,7 +221,7 @@ theorem lift_exit (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hload
   refine ⟨hfarm, hpos, hpf, hpo, (hsg _).mpr hsig, ?_,
     ⟨key_ne hm (hF 0 (by decide)) (hF 1 (by decide)) (by decide), key_ne hm (hF 0 (by decide)) (hF 3 (by decide)) (by decide),
       key_ne hm (hF 0 (by decide)) (hF 4 (by decide)) (by decide), key_ne hm (hF 1 (by decide)) (hF 3 (by decide)) (by decide),
-      key_ne hm (hF 1 (by decide)) (hF 4 (by decide)) (by decide)⟩, (ld_len hload (hF 3 (by decide))).trans hd.tokLen,
+      key_ne hm (hF 1 (by decide)) (hF 4 (by decide)) (by decide)⟩, (ld_len hload (hF 3 (by decide))).symm ▸ hd.tokLen,
     ?_, f', ?_, p', ?_, ?_, fun hns => ?_, fun k h1 h2 h3 h4 => ?_⟩
   · rw [ld_key hload (hF 0 (by decide)) 16 (by rw [lf]; decide), a104]; exact key_eq_iff.mp hd.vaultKey
   · rw [tot, amt]; exact hd.le
@@ -285,7 +285,7 @@ structure ClaimStep (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chai
   signed : sg u
   vault : v = (c f).key 48
   keys : f ≠ p ∧ f ≠ t ∧ f ≠ v ∧ p ≠ t ∧ p ≠ v
-  tokLen : (c t).len = 165
+  tokLen : 165 ≤ (c t).len
   farm' : SameExcept (c' f) (c f) [(144, 8), (128, 8), (120, 8), (112, 8)]
   last' : ((c' f).u64 112).toNat = (sched (c f) slot).1
   acc' : ((c' f).u64 120).toNat = (sched (c f) slot).2.1
@@ -336,7 +336,7 @@ theorem lift_claim (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hloa
   obtain ⟨due, hdue, hmv⟩ := hd.moved
   refine ⟨hfarm, hpos, hpf, hpo, (hsg _).mpr hsig, ?_,
     ⟨key_ne hm F0 F1 (by decide), key_ne hm F0 F3 (by decide), key_ne hm F0 F4 (by decide), key_ne hm F1 F3 (by decide),
-      key_ne hm F1 F4 (by decide)⟩, (ld_len hload F3).trans hd.tokLen, f', ?_, ?_, ?_, ?_, p', ?_, ?_, ?_,
+      key_ne hm F1 F4 (by decide)⟩, (ld_len hload F3).symm ▸ hd.tokLen, f', ?_, ?_, ?_, ?_, p', ?_, ?_, ?_,
     fun hns => ?_, fun k h1 h2 h3 h4 => ?_⟩
   · rw [ld_key hload F0 48 (by rw [lf]; decide), a136]; exact key_eq_iff.mp hd.vaultKey
   · rw [rf' 112 (by decide), hs]; exact hd.last'
@@ -380,7 +380,7 @@ structure StakeStep (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chai
   posAcc : (c p).owner = pid ∧ (c p).len = 96
   posCase : (c p).u64 0 = 0 ∨ ((c p).u64 0 = posMagic ∧ (c p).key 8 = f ∧ (c p).key 40 = u)
   keys : f ≠ p ∧ f ≠ t ∧ f ≠ v ∧ p ≠ t ∧ p ≠ v
-  tokLen : (c t).len = 165
+  tokLen : 165 ≤ (c t).len
   farm' : SameExcept (c' f) (c f) [(136, 8), (128, 8), (120, 8), (112, 8)]
   last' : ((c' f).u64 112).toNat = (sched (c f) slot).1
   acc' : ((c' f).u64 120).toNat = (sched (c f) slot).2.1
@@ -447,7 +447,7 @@ theorem lift_stake (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hloa
     · rw [rp 72 (by decide), rp 80 (by decide), rp 88 (by decide)]; rfl
   refine ⟨hfarm, ?_, (hsg _).mpr ⟨2, F2, hd.userSigned, rfl⟩, hm.keysHeld _ ⟨2, F2, hd.userSigned, rfl⟩, ⟨hpo, hpl⟩, ?_,
     ⟨key_ne hm F0 F1 (by decide), key_ne hm F0 F3 (by decide), key_ne hm F0 F4 (by decide), key_ne hm F1 F3 (by decide),
-      key_ne hm F1 F4 (by decide)⟩, (ld_len hload F3).trans hd.tokLen, f', ?_, ?_, ?_, ?_,
+      key_ne hm F1 F4 (by decide)⟩, (ld_len hload F3).symm ▸ hd.tokLen, f', ?_, ?_, ?_, ?_,
     ⟨⟨p'.1.trans hpo, p'.2.1.trans hpl, ?_⟩, ?_, ?_⟩, ?_, ?_, ?_, ?_,
     fun k h1 h2 h3 h4 => ?_⟩
   · rw [ld_key hload F0 16 (by rw [lf]; decide), a104]; exact key_eq_iff.mp hd.vaultKey
@@ -479,30 +479,48 @@ end
 
 /-! ## Open -/
 
-/-- A vault as Open accepts it: an SPL Token account of 165 bytes whose token owner is `A`, with no delegate,
-initialized and not frozen, not native, with no close authority. -/
+/-- A vault as Open accepts it: a token account of SPL Token or of Token-2022, of 165 bytes or of 170 with the
+immutable-owner extension alone, whose token owner is `A`, with no delegate, initialized and not frozen, not
+native, with no close authority. -/
 def IsVault (a : Account) (A : Key) : Prop :=
-  a.owner = tokenProgramId ∧ a.len = 165 ∧ tokenOwner a = A ∧ a.u32 72 = 0 ∧ a.u8 108 = 1 ∧ a.u32 109 = 0 ∧
-  a.u32 129 = 0
+  IsTokenProgram a.owner ∧ (a.len = 165 ∨ (a.len = 170 ∧ a.u8 165 = 2 ∧ a.u32 166 = 7)) ∧ tokenOwner a = A ∧
+  a.u32 72 = 0 ∧ a.u8 108 = 1 ∧ a.u32 109 = 0 ∧ a.u32 129 = 0
+
+theorem IsVault.le {a : Account} {A : Key} (h : IsVault a A) : 165 ≤ a.len :=
+  h.2.1.elim (fun e => e ▸ UInt64.le_refl _) (fun e => e.1 ▸ (by decide))
+
+theorem le72 {L : UInt64} (h : 165 ≤ L) : 72 ≤ L.toNat := Nat.le_trans (by decide) (UInt64.le_iff_toNat_le.mp h)
+
+/-- A vault is a token account. -/
+theorem IsVault.token {a : Account} {A : Key} (h : IsVault a A) : IsToken a :=
+  ⟨h.1, h.2.1.elim Or.inl (fun e => Or.inr ⟨e.1 ▸ (by decide), e.1 ▸ (by decide), e.2.1⟩),
+    by rw [h.2.2.2.2.1]; decide⟩
 
 section
 variable {c : Chain} {s : SvmState}
 
-theorem vault_of_ok (hload : Loads c s) {i a t : Nat} (hi : Full s i)
-    (htp : Kit.key s (entry s t + 8) = tokenProgramKey) (h : VaultOk s (entry s i) (entry s a) (entry s t + 8)) :
+theorem vault_of_ok (hload : Loads c s) {i a : Nat} (hi : Full s i) (h : VaultOk s (entry s i) (entry s a)) :
     IsVault (c (keyAt s (entry s i))) (keyAt s (entry s a)) := by
   obtain ⟨ho, hlen, hk, hd, hst, hn, hc⟩ := h
-  have l : (s.readU64 (entry s i + 80)).toNat = 165 := by rw [hlen]; rfl
+  have l : 165 ≤ (s.readU64 (entry s i + 80)).toNat := by
+    rcases hlen with e | ⟨e, -⟩ <;> rw [e] <;> decide
   have e : ∀ o v : UInt64, 88 + o = v → entry s i + 88 + o = entry s i + v := fun o v h => by
     rw [UInt64.add_assoc, h]
-  refine ⟨?_, (ld_len hload hi).trans hlen, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [ld_owner hload hi, key_eq_iff.mp ho]; exact tokenProgram_key_iff.mp htp
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [ld_owner hload hi]
+    exact ho.elim (fun h1 => Or.inl (tokenProgram_key_iff.mp h1)) (fun h2 => Or.inr (token2022_key_iff.mp h2))
+  · rcases hlen with e1 | ⟨e1, e2, e3⟩
+    · exact Or.inl ((ld_len hload hi).trans e1)
+    · have l' : (s.readU64 (entry s i + 80)).toNat = 170 := by rw [e1]; rfl
+      refine Or.inr ⟨(ld_len hload hi).trans e1, ?_, ?_⟩
+      · rw [ld_u8 hload hi 165 (by rw [l']; decide), e 165 253 rfl]; exact e2
+      · rw [ld_u32 hload hi 166 (by rw [l']; decide), e 166 254 rfl]; exact e3
   · unfold tokenOwner
-    rw [ld_key hload hi 32 (by rw [l]; decide), e 32 120 rfl]; exact (key_eq_iff.mp hk).symm
-  · rw [ld_u32 hload hi 72 (by rw [l]; decide), e 72 160 rfl]; exact hd
-  · rw [ld_u8 hload hi 108 (by rw [l]; decide), e 108 196 rfl]; exact hst
-  · rw [ld_u32 hload hi 109 (by rw [l]; decide), e 109 197 rfl]; exact hn
-  · rw [ld_u32 hload hi 129 (by rw [l]; decide), e 129 217 rfl]; exact hc
+    rw [ld_key hload hi 32 (Nat.le_trans (by decide) l), e 32 120 rfl]; exact (key_eq_iff.mp hk).symm
+  · rw [ld_u32 hload hi 72 (Nat.le_trans (by decide) l), e 72 160 rfl]; exact hd
+  · rw [ld_u8 hload hi 108 (Nat.le_trans (by decide) l), e 108 196 rfl]; exact hst
+  · rw [ld_u32 hload hi 109 (Nat.le_trans (by decide) l), e 109 197 rfl]; exact hn
+  · rw [ld_u32 hload hi 129 (Nat.le_trans (by decide) l), e 129 217 rfl]; exact hc
 
 end
 
@@ -519,7 +537,7 @@ structure OpenStep (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chain
   stakeVault : IsVault (c sv) A
   rewardVault : IsVault (c v) A
   keys : sv ≠ v ∧ f ≠ t ∧ f ≠ v ∧ f ≠ sv ∧ sv ≠ t
-  tokLen : (c t).len = 165
+  tokLen : 165 ≤ (c t).len
   farm' : IsFarm adapter pid c' f ∧ (c' f).key 16 = sv ∧ (c' f).key 48 = v
   schedule : slot.toNat ≤ ((c' f).u64 88).toNat ∧ ((c' f).u64 88).toNat < ((c' f).u64 96).toNat
   budget : 0 < adapter.funded (c' f) ∧ adapter.funded (c' f) < 2 ^ 64
@@ -571,9 +589,9 @@ theorem lift_open (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hload
   obtain ⟨b, hb, hmv⟩ := hd.funded
   refine ⟨⟨ho, hlen, ?_⟩, fun h => huns ((hsg _).mp h),
     ⟨(hsg _).mpr ⟨1, F1, hd.funderSigned, rfl⟩, hm.keysHeld _ ⟨1, F1, hd.funderSigned, rfl⟩⟩, ?_,
-    vault_of_ok hload F7 hd.tokenProgram hd.stakeVaultOk, vault_of_ok hload F3 hd.tokenProgram hd.rewardVaultOk,
+    vault_of_ok hload F7 hd.stakeVaultOk, vault_of_ok hload F3 hd.rewardVaultOk,
     ⟨key_ne hm F7 F3 (by decide), key_ne hm F0 F2 (by decide), key_ne hm F0 F3 (by decide), key_ne hm F0 F7 (by decide),
-      key_ne hm F7 F2 (by decide)⟩, (ld_len hload F2).trans hd.tokLen,
+      key_ne hm F7 F2 (by decide)⟩, (ld_len hload F2).symm ▸ hd.tokLen,
     ⟨⟨f'.1.trans ho, f'.2.1.trans hlen, ?_⟩, ?_, ?_⟩, ?_, ?_, ?_, ?_, ⟨?_, ?_, ?_, ?_⟩, ?_, fun k h1 h2 h3 => ?_⟩
   · rw [ld_u64 hload F0 0 (by rw [lf]; decide), UInt64.add_zero]; exact hd.farmNew
   · have := hd.pda (Signed s) pid hm.signers huns
@@ -614,7 +632,7 @@ inductive FarmStep (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chain
 theorem lift {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
     (h : Step (ofSource entrypoint) pid sg slot c c') : FarmStep pid sg slot c c' := by
   obtain ⟨s, s', hm, hsg, rfl, hload, -, hrun, hstore, -⟩ := h
-  obtain ⟨a0, a1, a2, a3, a4, a5, a6, a7, ix, progId, hparse, hout⟩ := entrypoint_ok hm.token hrun
+  obtain ⟨a0, a1, a2, a3, a4, a5, a6, a7, ix, progId, hparse, hout⟩ := entrypoint_ok hm.token hm.token2022 hrun
   obtain ⟨hF, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hix, -, rfl⟩ := parse8_entries hparse
   rcases hout (layout_of_machine hm hF) with ⟨-, -, hd⟩ | ⟨-, -, hd⟩ | ⟨-, -, hd⟩ | ⟨-, -, hd⟩
   · rw [hix] at hd; exact .openFarm (lift_open hm hsg hload hstore hF hd)

@@ -11,7 +11,7 @@ the accounts changed (`Frame`). Assumed: the token program's `TransferChecked` a
 
 namespace LeanFarms
 
-open LeanSVM Kit LeanSVM.CPI LeanSVM.Math
+open LeanSVM Kit LeanSVM.CPI LeanSVM.Math FarmSafety
 
 /-- Where the loader puts things: the stack (with 2,048 bytes of it) below the first account, each account at
 least 10,336 bytes after the one before (an account's entry is that long before its data), the last well below
@@ -30,6 +30,7 @@ structure Layout (s : SvmState) (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) : Prop w
   len2 : s.readU64 (a2 + 80) ≤ 10485760
   len3 : s.readU64 (a3 + 80) ≤ 10485760
   len4 : s.readU64 (a4 + 80) ≤ 10485760
+  len5 : s.readU64 (a5 + 80) ≤ 10485760
 
 /-! ## The checks -/
 
@@ -47,10 +48,14 @@ def PosOk (s : SvmState) (pos farm user : AccountView) (progId : Ptr) : Prop :=
   PosAccountOk s pos progId ∧ s.readU64 (pos + 88) = posMagic ∧ key s (farm + 8) = key s (pos + 96) ∧
   key s (user + 8) = key s (pos + 128) ∧ s.readU8 (user + 1) ≠ 0
 
-/-- A vault as Open accepts it: an SPL Token account of 165 bytes, owned by the authority, with no delegate,
-initialized and not frozen, not native, with no close authority. -/
-def VaultOk (s : SvmState) (vault auth : AccountView) (tokKey : Ptr) : Prop :=
-  key s (vault + 40) = key s tokKey ∧ s.readU64 (vault + 80) = 165 ∧ key s (auth + 8) = key s (vault + 120) ∧
+/-- A vault as Open accepts it: a token account of SPL Token or of Token-2022, of 165 bytes or of 170 with the
+immutable-owner extension alone, owned by the authority, with no delegate, initialized and not frozen, not native,
+with no close authority. -/
+def VaultOk (s : SvmState) (vault auth : AccountView) : Prop :=
+  (key s (vault + 40) = tokenProgramKey ∨ key s (vault + 40) = token2022Key) ∧
+  (s.readU64 (vault + 80) = 165 ∨
+    (s.readU64 (vault + 80) = 170 ∧ s.readU8 (vault + 253) = 2 ∧ s.readU32 (vault + 254) = 7)) ∧
+  key s (auth + 8) = key s (vault + 120) ∧
   s.readU32 (vault + 160) = 0 ∧ s.readU8 (vault + 196) = 1 ∧ s.readU32 (vault + 197) = 0 ∧
   s.readU32 (vault + 217) = 0
 
@@ -91,26 +96,140 @@ theorem checkPos_ok {pos farm user : AccountView} {progId : Ptr} {s s' : SvmStat
   obtain ⟨hsig, hs⟩ := requireSigner_ok h
   exact ⟨⟨hp, by simpa using hm, hf, ho, hsig⟩, hs⟩
 
-theorem checkVault_ok {vault auth : AccountView} {tokKey : Ptr} {s s' : SvmState} {u : Unit}
-    (h : checkVault vault auth tokKey s = .ok u s') : VaultOk s vault auth tokKey ∧ s' = s := by
-  unfold checkVault AccountView.dataLen AccountView.readDataU32 AccountView.readDataU8 AccountView.dataPtr at h
-  simp only [ABI.accDataLenOffset, ABI.accDataOffset, UInt64.reduceAdd, UInt64.add_assoc] at h
-  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨ho, hs⟩ := requireOwner_ok h1; rw [hs] at h
+theorem load16_ok {β : Type} {p : Ptr} {f : UInt16 → SolanaM β} {s s' : SvmState} {b : β}
+    (h : (rawLoadU16 p >>= f) s = .ok b s') : f (s.readU16 p) s = .ok b s' := h
+
+/-- `tokenKind` changes nothing and answers 1 only for SPL Token's id, 2 only for Token-2022's. -/
+theorem tokenKind_ok {p : Ptr} {k : UInt64} {s s' : SvmState} (h : tokenKind p s = .ok k s') :
+    s' = s ∧ ((k = 1 ∧ key s p = tokenProgramKey) ∨ (k = 2 ∧ key s p = token2022Key) ∨ k = 0) := by
+  unfold tokenKind loadU64 at h
+  replace h := load64_ok h; replace h := load64_ok h; replace h := load64_ok h; replace h := load64_ok h
+  simp only [UInt64.add_zero] at h
+  split at h
+  · rename_i hc
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    obtain ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩ := hc
+    cases h
+    exact ⟨rfl, Or.inl ⟨rfl, by unfold key tokenProgramKey; rw [h0, h1, h2, h3]⟩⟩
+  · split at h
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      obtain ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩ := hc
+      cases h
+      exact ⟨rfl, Or.inr (Or.inl ⟨rfl, by unfold key token2022Key; rw [h0, h1, h2, h3]⟩)⟩
+    · cases h; exact ⟨rfl, Or.inr (Or.inr rfl)⟩
+
+theorem mintExts_ok {d : Ptr} {len : UInt64} {s s' : SvmState} {u : Unit} :
+    ∀ (n : Nat) (off fuel : UInt64), fuel.toNat = n → mintExts d len off fuel s = .ok u s' →
+      s' = s ∧ extsAllowed (fun i => s.mem (d + i)) len n off = true := by
+  intro n
+  induction n with
+  | zero =>
+    intro off fuel hf h
+    have e : fuel = 0 := UInt64.toNat_inj.mp hf
+    rw [mintExts] at h
+    simp only [e, dite_true] at h
+    cases h
+  | succ n ih =>
+    intro off fuel hf h
+    have hne : fuel ≠ 0 := fun e => by rw [e] at hf; cases hf
+    rw [mintExts] at h
+    simp only [hne, dite_false] at h
+    unfold extsAllowed
+    split at h
+    · rename_i hlt
+      cases h
+      exact ⟨rfl, by simp only [hlt, ite_true]⟩
+    · rename_i hlt
+      unfold loadU16 at h
+      replace h := load16_ok h
+      simp only [hlt, ite_false, u16At_view]
+      split at h
+      · rename_i ht
+        cases h
+        exact ⟨rfl, by simp only [beq_iff_eq] at ht; simp only [ht, ite_true]⟩
+      · rename_i ht
+        have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hr, hs⟩ := require_ok h1; rw [hs] at h
+        replace h := load16_ok h
+        have hf' : (fuel - 1).toNat = n := by
+          rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by show (1 : UInt64).toNat ≤ _; simp; omega))]
+          simp; omega
+        obtain ⟨e, hrec⟩ := ih _ _ hf' h
+        refine ⟨e, ?_⟩
+        have ht' : ¬ s.readU16 (d + off) = 0 := by simpa using ht
+        simp only [ht', ite_false]
+        unfold extAllowed
+        rw [hr, hrec]; rfl
+
+/-- What `checkToken` establishes, changing nothing. -/
+theorem checkToken_ok {tp mint : AccountView} {s s' : SvmState} {u : Unit} (h : checkToken tp mint s = .ok u s') :
+    TokOk s tp mint ∧ s' = s := by
+  unfold checkToken AccountView.keyPtr AccountView.dataLen AccountView.dataPtr at h
+  simp only [ABI.accKeyOffset, ABI.accDataLenOffset, ABI.accDataOffset] at h
+  have hb := bind_ok h; clear h; obtain ⟨k, s1, h1, h⟩ := hb; obtain ⟨hs, hk⟩ := tokenKind_ok h1; rw [hs] at h
+  split at h
+  · rename_i hk1
+    cases h
+    have : k = 1 := by simpa using hk1
+    rcases hk with ⟨-, h1⟩ | ⟨e, -⟩ | e
+    · exact ⟨Or.inl h1, rfl⟩
+    · rw [e] at this; cases this
+    · rw [e] at this; cases this
+  · have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hr, hs⟩ := require_ok h1; rw [hs] at h
+    replace h := load64_ok h
+    have : k = 2 := by simpa using hr
+    obtain ⟨e, hall⟩ := mintExts_ok 8 166 8 rfl h
+    rcases hk with ⟨e1, -⟩ | ⟨-, h2⟩ | e0
+    · rw [e1] at this; cases this
+    · exact ⟨Or.inr ⟨h2, hall⟩, e⟩
+    · rw [e0] at this; cases this
+
+theorem checkVault_ok {vault auth : AccountView} {s s' : SvmState} {u : Unit}
+    (h : checkVault vault auth s = .ok u s') : VaultOk s vault auth ∧ s' = s := by
+  unfold checkVault AccountView.dataLen AccountView.readDataU32 AccountView.readDataU8 AccountView.dataPtr
+    AccountView.ownerPtr at h
+  simp only [ABI.accDataLenOffset, ABI.accDataOffset, ABI.accOwnerOffset, UInt64.reduceAdd, UInt64.add_assoc] at h
+  have hb := bind_ok h; clear h; obtain ⟨k, s1, h1, h⟩ := hb; obtain ⟨hs, hk⟩ := tokenKind_ok h1; rw [hs] at h
+  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hk0, hs⟩ := require_ok h1; rw [hs] at h
+  have ho : key s (vault + 40) = tokenProgramKey ∨ key s (vault + 40) = token2022Key := by
+    rcases hk with ⟨-, e⟩ | ⟨-, e⟩ | e
+    · exact Or.inl e
+    · exact Or.inr e
+    · rw [e] at hk0; cases hk0
   replace h := load64_ok h
-  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hl, hs⟩ := require_ok h1; rw [hs] at h
-  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hk, hs⟩ := requireKey_ok h1; rw [hs] at h
-  replace h := load32_ok h
-  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hd, hs⟩ := require_ok h1; rw [hs] at h
-  replace h := load8_ok h
-  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hst, hs⟩ := require_ok h1; rw [hs] at h
-  replace h := load32_ok h
-  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hn, hs⟩ := require_ok h1; rw [hs] at h
-  replace h := load32_ok h
-  obtain ⟨hc, hs⟩ := require_ok h
-  exact ⟨⟨ho, by simpa using hl, hk, by simpa using hd, by simpa using hst, by simpa using hn, by simpa using hc⟩, hs⟩
+  split at h
+  · replace h := load64_ok h
+    have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hl, hs⟩ := require_ok h1; rw [hs] at h
+    replace h := load8_ok h
+    have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨ht, hs⟩ := require_ok h1; rw [hs] at h
+    replace h := load32_ok h
+    have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨he, hs⟩ := require_ok h1; rw [hs] at h
+    have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hkey, hs⟩ := requireKey_ok h1; rw [hs] at h
+    replace h := load32_ok h
+    have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hd, hs⟩ := require_ok h1; rw [hs] at h
+    replace h := load8_ok h
+    have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hst, hs⟩ := require_ok h1; rw [hs] at h
+    replace h := load32_ok h
+    have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hn, hs⟩ := require_ok h1; rw [hs] at h
+    replace h := load32_ok h
+    obtain ⟨hc, hs⟩ := require_ok h
+    exact ⟨⟨ho, Or.inr ⟨by simpa using hl, by simpa using ht, by simpa using he⟩, hkey, by simpa using hd,
+      by simpa using hst, by simpa using hn, by simpa using hc⟩, hs⟩
+  · rename_i hl
+    have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hkey, hs⟩ := requireKey_ok h1; rw [hs] at h
+    replace h := load32_ok h
+    have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hd, hs⟩ := require_ok h1; rw [hs] at h
+    replace h := load8_ok h
+    have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hst, hs⟩ := require_ok h1; rw [hs] at h
+    replace h := load32_ok h
+    have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hn, hs⟩ := require_ok h1; rw [hs] at h
+    replace h := load32_ok h
+    obtain ⟨hc, hs⟩ := require_ok h
+    exact ⟨⟨ho, Or.inl (by simpa using hl), hkey, by simpa using hd, by simpa using hst, by simpa using hn,
+      by simpa using hc⟩, hs⟩
 
 theorem checkTokenAccount_ok {acc : AccountView} {s s' : SvmState} {u : Unit}
-    (h : checkTokenAccount acc s = .ok u s') : s.readU64 (acc + 80) = 165 ∧ s' = s := by
+    (h : checkTokenAccount acc s = .ok u s') : 165 ≤ s.readU64 (acc + 80) ∧ s' = s := by
   unfold checkTokenAccount AccountView.dataLen at h
   simp only [ABI.accDataLenOffset] at h
   replace h := load64_ok h
@@ -180,7 +299,7 @@ structure ExitDone (farm pos user userTok vault mint auth : AccountView) (progId
     Prop where
   farmOk : FarmOk s farm progId
   vaultKey : key s (vault + 8) = key s (farm + 104)
-  tokLen : s.readU64 (userTok + 80) = 165
+  tokLen : 165 ≤ s.readU64 (userTok + 80)
   posOk : PosOk s pos farm user progId
   le : (s.readU64 (pos + 160)).toNat ≤ (s.readU64 (farm + 224)).toNat
   total' : (s'.readU64 (farm + 224)).toNat = (s.readU64 (farm + 224)).toNat - (s.readU64 (pos + 160)).toNat
@@ -194,16 +313,18 @@ structure ExitDone (farm pos user userTok vault mint auth : AccountView) (progId
 
 theorem exit_ok {farm pos user userTok vault mint auth tokProg : AccountView} {progId : Ptr} {s s' : SvmState}
     {u : Unit} (hT : TransferCheckedSpec s.cpiHandler tokenProgramKey)
+    (hT2 : TransferChecked2022Spec s.cpiHandler)
     (hl : Layout s farm pos user userTok vault mint auth tokProg)
     (h : exit farm pos user userTok vault mint auth tokProg progId s = .ok u s') :
     ExitDone farm pos user userTok vault mint auth progId s s' := by
-  obtain ⟨hsp, h0, h01, h12, h23, h34, h45, h56, h67, hi, -, len3, len4⟩ := hl
+  obtain ⟨hsp, h0, h01, h12, h23, h34, h45, h56, h67, hi, -, len3, len4, len5⟩ := hl
   unfold exit loadU64 loadU8 storeU64 AccountView.readDataU8 AccountView.dataPtr AccountView.keyPtr at h
   simp only [ABI.accDataOffset, ABI.accKeyOffset, fStakeVault, fBump, fTotal, pAmount, UInt64.reduceAdd,
     UInt64.add_assoc] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hfarm, hs⟩ := checkFarm_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hv, hs⟩ := requireKey_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨htl, hs⟩ := checkTokenAccount_ok h1; rw [hs] at h
+  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨htok, hs⟩ := checkToken_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hpos, hs⟩ := checkPos_ok h1; rw [hs] at h
   replace h := load64_ok h
   replace h := load8_ok h
@@ -215,11 +336,11 @@ theorem exit_ok {farm pos user userTok vault mint auth tokProg : AccountView} {p
   have hf : Frame s ((s.writeU64 (farm + 224) tot').writeU64 (pos + 160) 0) s.stackSp
       [(pos + 160, 8), (farm + 224, 8)] := ((Frame.refl s _).write64 _ _ (by addr)).write64 _ _ (by addr)
   have hh : ((s.writeU64 (farm + 224) tot').writeU64 (pos + 160) 0).cpiHandler = s.cpiHandler := rfl
-  obtain ⟨hmv, hf2, hpda, -, -⟩ := transferSigned_frame hT hh (by simp only [stackSp_writeU64]; omega)
+  obtain ⟨hmv, hf2, hpda, -, -⟩ := transferSigned_frame hT hT2 htok hh (by simp only [stackSp_writeU64]; omega)
     (by simp only [stackSp_writeU64]; omega) hf ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
     ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by addr, by addr⟩ (by omega) ⟨len4, len3⟩
     (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges)
-    (by ranges) h
+    (by unfold Clear; ranges) (by ranges) (UInt64.le_iff_toNat_le.mp len5) (by ranges) h
   refine ⟨hfarm, hv, htl, hpos, hle, ?_, ?_, hmv, hpda, hf.trans hf2⟩
   · rw [hf2.read64 (by addr) (by addr) (by ranges), rd_w64 _ _ _ _ (by addr) (by addr) (by addr),
       readU64_writeU64_same, ht]
@@ -256,7 +377,7 @@ structure ClaimDone (farm pos user userTok vault mint auth : AccountView) (progI
     Prop where
   farmOk : FarmOk s farm progId
   vaultKey : key s (vault + 8) = key s (farm + 136)
-  tokLen : s.readU64 (userTok + 80) = 165
+  tokLen : 165 ≤ s.readU64 (userTok + 80)
   posOk : PosOk s pos farm user progId
   last' : (s'.readU64 (farm + 200)).toNat = (accrued s farm s.slot.toNat).1
   acc' : (s'.readU64 (farm + 208)).toNat = (accrued s farm s.slot.toNat).2.1
@@ -275,16 +396,18 @@ structure ClaimDone (farm pos user userTok vault mint auth : AccountView) (progI
 set_option maxHeartbeats 1000000 in
 theorem claim_ok {farm pos user userTok vault mint auth tokProg : AccountView} {progId : Ptr} {s s' : SvmState}
     {u : Unit} (hT : TransferCheckedSpec s.cpiHandler tokenProgramKey)
+    (hT2 : TransferChecked2022Spec s.cpiHandler)
     (hl : Layout s farm pos user userTok vault mint auth tokProg)
     (h : claim farm pos user userTok vault mint auth tokProg progId s = .ok u s') :
     ClaimDone farm pos user userTok vault mint auth progId s s' := by
-  obtain ⟨hsp, h0, h01, h12, h23, h34, h45, h56, h67, hi, -, len3, len4⟩ := hl
+  obtain ⟨hsp, h0, h01, h12, h23, h34, h45, h56, h67, hi, -, len3, len4, len5⟩ := hl
   unfold claim loadU64 loadU8 storeU64 AccountView.readDataU8 AccountView.dataPtr AccountView.keyPtr at h
   simp only [ABI.accDataOffset, ABI.accKeyOffset, fRewardVault, fBump, fRate, fEnd, fScale, fLast, fAcc, fCarry,
     fTotal, fPaid, pAmount, pMark, pRewards, UInt64.reduceAdd, UInt64.add_assoc] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hfarm, hs⟩ := checkFarm_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hv, hs⟩ := requireKey_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨htl, hs⟩ := checkTokenAccount_ok h1; rw [hs] at h
+  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨htok, hs⟩ := checkToken_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hpos, hs⟩ := checkPos_ok h1; rw [hs] at h
   replace h := load64_ok h
   replace h := load64_ok h
@@ -323,11 +446,11 @@ theorem claim_ok {farm pos user userTok vault mint auth tokProg : AccountView} {
       _ _ (by addr)).write64 _ _ (by addr)).write64 _ _ (by addr))
   have hh : t.cpiHandler = s.cpiHandler := by rw [← ht]; exact sc.handler
   have hts : t.stackSp = s3.stackSp := by rw [← ht]; rfl
-  obtain ⟨hmv, hf2, hpda, -, -⟩ := transferSigned_frame hT hh (by rw [hts]; omega) (by rw [hts]; omega) hf
+  obtain ⟨hmv, hf2, hpda, -, -⟩ := transferSigned_frame hT hT2 htok hh (by rw [hts]; omega) (by rw [hts]; omega) hf
     ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
     ⟨by addr, by addr⟩ (by omega) ⟨len4, len3⟩
     (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges)
-    (by ranges) h
+    (by unfold Clear; ranges) (by ranges) (UInt64.le_iff_toNat_le.mp len5) (by ranges) h
   have rb : t.readU64 (farm + 200) = l' ∧ t.readU64 (farm + 208) = a' ∧ t.readU64 (farm + 216) = c' ∧
       t.readU64 (farm + 232) = paid' ∧ t.readU64 (pos + 168) = a' ∧ t.readU64 (pos + 176) = 0 := by
     rw [← ht]
@@ -388,7 +511,7 @@ structure StakeDone (farm pos user userTok vault mint : AccountView) (progId : P
     (s s' : SvmState) : Prop where
   farmOk : FarmOk s farm progId
   vaultKey : key s (vault + 8) = key s (farm + 104)
-  tokLen : s.readU64 (userTok + 80) = 165
+  tokLen : 165 ≤ s.readU64 (userTok + 80)
   posAccount : PosAccountOk s pos progId
   userSigned : s.readU8 (user + 1) ≠ 0
   posCase : (s.readU64 (pos + 88) = 0 ∧ s.readU8 (pos + 1) ≠ 0) ∨ PosOk s pos farm user progId
@@ -412,16 +535,18 @@ structure StakeDone (farm pos user userTok vault mint : AccountView) (progId : P
 set_option maxHeartbeats 2000000 in
 theorem stake_ok {farm pos user userTok vault mint tokProg : AccountView} {progId : Ptr} {amount : UInt64}
     {s s' : SvmState} {u : Unit} {a6 : AccountView} (hT : TransferCheckedSpec s.cpiHandler tokenProgramKey)
+    (hT2 : TransferChecked2022Spec s.cpiHandler)
     (hl : Layout s farm pos user userTok vault mint a6 tokProg)
     (h : stake farm pos user userTok vault mint tokProg progId amount s = .ok u s') :
     StakeDone farm pos user userTok vault mint progId amount s s' := by
-  obtain ⟨hsp, h0, h01, h12, h23, h34, h45, h56, h67, hi, -, len3, len4⟩ := hl
+  obtain ⟨hsp, h0, h01, h12, h23, h34, h45, h56, h67, hi, -, len3, len4, len5⟩ := hl
   unfold stake loadU64 storeU64 AccountView.readDataU8 AccountView.dataPtr AccountView.keyPtr at h
   simp only [ABI.accDataOffset, ABI.accKeyOffset, fStakeVault, fRate, fEnd, fScale, fLast, fAcc, fCarry,
     fTotal, pFarm, pOwner, pAmount, pMark, pRewards, UInt64.reduceAdd, UInt64.add_assoc, UInt64.add_zero] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hfarm, hs⟩ := checkFarm_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hv, hs⟩ := requireKey_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨htl, hs⟩ := checkTokenAccount_ok h1; rw [hs] at h
+  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨htok, hs⟩ := checkToken_ok h1; rw [hs] at h
   obtain ⟨⟨a, mark, rewards⟩, s1, h1, h⟩ := bind_ok h
   obtain ⟨hprior, hs, hpa, hsu, hcase⟩ := stakePos_ok h1; rw [hs] at h
   replace h := load64_ok h
@@ -475,10 +600,11 @@ theorem stake_ok {farm pos user userTok vault mint tokProg : AccountView} {progI
     (hf1.trans hf13).trans hf3t
   have hh : t.cpiHandler = s.cpiHandler := by rw [← ht]; exact hh3
   have hts : t.stackSp = s3.stackSp := by rw [← ht]; exact hsp3
-  obtain ⟨hmv, hf2, -, -⟩ := transfer_frame hT hh (by rw [hts]; omega) (by rw [hts]; omega) hf
+  obtain ⟨hmv, hf2, -, -⟩ := transfer_frame hT hT2 htok hh (by rw [hts]; omega) (by rw [hts]; omega) hf
     ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
     (by omega) ⟨len3, len4⟩
-    (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges) h
+    (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges)
+    (by unfold Clear; ranges) (UInt64.le_iff_toNat_le.mp len5) (by ranges) h
   -- the stored words, read back
   have r1 : ∀ p : UInt64, s.stackSp.toNat ≤ p.toNat → p.toNat + 8 < 2 ^ 64 →
       (p.toNat + 8 ≤ pos.toNat + 96 ∨ pos.toNat + 160 ≤ p.toNat) → t3.readU64 p = t1.readU64 p := fun p h1 h2 h3 =>

@@ -9,7 +9,7 @@ between. So the slots are not statements about nothing.
 
 * `s0`: the machine. Its memory is given byte by byte (`segments`: eight accounts as the runtime serializes them,
   the 26 bytes of Open's instruction data, the program id), its clock is at slot 1000, and its call handler is the
-  token model of `Sanity.lean` (`tokenModel sg pid`), proven there to meet `TransferCheckedSpec`, `AgaveSigners` and
+  token model of `Sanity.lean` (`tokenModel sg pid`), proven there to meet `TransferCheckedSpec`, `TransferChecked2022Spec`, `AgaveSigners` and
   `TransferCheckedLive` together.
 * `machine : Machine s0 pid`. The two signers' keys are points of ed25519 (`signers_on_curve`), and no seeds derive
   a point of the curve (`derived_off_curve`).
@@ -52,8 +52,15 @@ def vOf {α : Type} [Inhabited α] : SvmStep α → α
 
 /-! ## A call of the token model, forwards -/
 
-instance (mem : Mem) (i : CpiAccountInfo) : Decidable (TokenInfo mem i) := by unfold TokenInfo; infer_instance
-instance (mem : Mem) (i : CpiAccountInfo) : Decidable (MintInfo mem i) := by unfold MintInfo; infer_instance
+instance (k : Key) : Decidable (IsTokenProgram k) := by unfold IsTokenProgram; infer_instance
+instance (p : Prop) [Decidable p] (d : UInt64 → UInt8) (l : UInt64) : Decidable (Plain p d l) := by
+  unfold Plain; infer_instance
+instance (d : UInt64 → UInt8) (l : UInt64) : Decidable (Mint2022Ok d l) := by unfold Mint2022Ok; infer_instance
+instance (d : UInt64 → UInt8) (l : UInt64) : Decidable (MintLayout2022 d l) := by unfold MintLayout2022; infer_instance
+instance (prog : Key) (mem : Mem) (i : CpiAccountInfo) : Decidable (TokenInfo prog mem i) := by
+  unfold TokenInfo; infer_instance
+instance (prog : Key) (mem : Mem) (i : CpiAccountInfo) : Decidable (MintInfo prog mem i) := by
+  unfold MintInfo; infer_instance
 instance (mem : Mem) (inv : CpiInvocation) (p k : ByteArray) : Decidable (Derived mem inv p k) := by
   unfold Derived; infer_instance
 
@@ -132,7 +139,7 @@ def framed (tokProg : AccountView) (accs4Ptr : Ptr) (amount : UInt64) (decimals 
   writeInstruction buf (AccountView.keyPtr tokProg) metas 4 data 10
   return (buf, infos)
 
-/-- What `transferTokens` does before its call: the four accounts on the stack, then the frame. Gives the
+/-- What `tokenTransferChecked` does before its call: the four accounts on the stack, then the frame. Gives the
 instruction, the infos, and the signer seeds (none). -/
 def frameU (tp src mint dst auth : AccountView) (amt : UInt64) (dec : UInt8) : SolanaM (Ptr × Ptr × Ptr) := do
   let accs4 ← stackAlloc 32
@@ -143,7 +150,7 @@ def frameU (tp src mint dst auth : AccountView) (amt : UInt64) (dec : UInt8) : S
   let p ← framed tp accs4 amt dec
   return (p.1, p.2, 0)
 
-/-- What `transferTokensSigned` does before its call: the four accounts and the seeds `[tag, key, bump]` on the
+/-- What `tokenTransferCheckedSigned` does before its call: the four accounts and the seeds `[tag, key, bump]` on the
 stack, then the frame. -/
 def frameS (tp src mint dst pda : AccountView) (amt : UInt64) (dec : UInt8) (tag : UInt32) (keySeed : Ptr)
     (bump : UInt8) : SolanaM (Ptr × Ptr × Ptr) := do
@@ -190,18 +197,15 @@ theorem frameS_handler (tp src mint dst pda : AccountView) (amt : UInt64) (dec :
     (bump : UInt8) (s : SvmState) :
     (stOf (frameS tp src mint dst pda amt dec tag keySeed bump s)).cpiHandler = s.cpiHandler := rfl
 
-theorem transferTokens_split (tp src mint dst auth : AccountView) (amt : UInt64) (dec : UInt8) (s : SvmState) :
-    transferTokens tp src mint dst auth amt dec s =
-      (checkTokenProg tp >>= fun _ => frameU tp src mint dst auth amt dec >>= callOf) s := by
-  unfold transferTokens
+theorem transfer_split (tp src mint dst auth : AccountView) (amt : UInt64) (dec : UInt8) (s : SvmState) :
+    tokenTransferChecked tp src mint dst auth amt dec s = (frameU tp src mint dst auth amt dec >>= callOf) s := by
   rw [tokenTransferChecked_eq]
   rfl
 
-theorem transferTokensSigned_split (tp src mint dst pda : AccountView) (amt : UInt64) (dec : UInt8) (tag : UInt32)
+theorem transferSigned_split (tp src mint dst pda : AccountView) (amt : UInt64) (dec : UInt8) (tag : UInt32)
     (keySeed : Ptr) (bump : UInt8) (s : SvmState) :
-    transferTokensSigned tp src mint dst pda amt dec tag keySeed bump s =
-      (checkTokenProg tp >>= fun _ => frameS tp src mint dst pda amt dec tag keySeed bump >>= callOf) s := by
-  unfold transferTokensSigned
+    tokenTransferCheckedSigned tp src mint dst pda amt dec tag keySeed bump s =
+      (frameS tp src mint dst pda amt dec tag keySeed bump >>= callOf) s := by
   rw [tokenTransferCheckedSigned_eq]
   rfl
 
@@ -212,26 +216,48 @@ def okB {α : Type} : SvmStep α → Bool
   | .ok _ _ => true
   | .err _ _ => false
 
-theorem checkVault_run {vault auth : AccountView} {tokKey : Ptr} {s : SvmState} (h : VaultOk s vault auth tokKey) :
-    checkVault vault auth tokKey s = .ok () s := by
+theorem checkVault_run {vault auth : AccountView} {s : SvmState} (h : VaultOk s vault auth) :
+    checkVault vault auth s = .ok () s := by
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  suffices H : ∀ r, checkVault vault auth tokKey s = r → r = .ok () s from (H _ rfl)
+  suffices H : ∀ r, checkVault vault auth s = r → r = .ok () s from (H _ rfl)
   intro r h
-  unfold checkVault AccountView.dataLen AccountView.readDataU32 AccountView.readDataU8 AccountView.dataPtr at h
-  simp only [ABI.accDataLenOffset, ABI.accDataOffset, UInt64.reduceAdd, UInt64.add_assoc] at h
-  replace h := bind_run (requireOwner_run h1) h
-  replace h := bind_run rfl h
-  replace h := bind_run (require_run (by rw [h2]; rfl)) h
-  replace h := bind_run (requireKey_run h3) h
-  replace h := bind_run rfl h
-  replace h := bind_run (require_run (by rw [h4]; rfl)) h
-  replace h := bind_run rfl h
-  replace h := bind_run (require_run (by rw [h5]; rfl)) h
-  replace h := bind_run rfl h
-  replace h := bind_run (require_run (by rw [h6]; rfl)) h
-  replace h := bind_run rfl h
-  rw [require_run (by rw [h7]; rfl)] at h
-  exact h.symm
+  unfold checkVault AccountView.dataLen AccountView.readDataU32 AccountView.readDataU8 AccountView.dataPtr
+    AccountView.ownerPtr at h
+  simp only [ABI.accDataLenOffset, ABI.accDataOffset, ABI.accOwnerOffset, UInt64.reduceAdd, UInt64.add_assoc] at h
+  obtain ⟨k, hk1, hk2⟩ : ∃ k, tokenKind (vault + 40) s = .ok k s ∧ (k != 0) = true :=
+    h1.elim (fun e => ⟨1, tokenKind_run_spl e, rfl⟩) (fun e => ⟨2, tokenKind_run_2022 e, rfl⟩)
+  replace h := bind_run hk1 h
+  replace h := bind_run (require_run hk2) h
+  run1 h
+  rcases h2 with e | ⟨e1, e2, e3⟩
+  · rw [e, if_neg (by decide)] at h
+    replace h := bind_run (requireKey_run h3) h
+    run1 h
+    replace h := bind_run (require_run (by rw [h4]; rfl)) h
+    run1 h
+    replace h := bind_run (require_run (by rw [h5]; rfl)) h
+    run1 h
+    replace h := bind_run (require_run (by rw [h6]; rfl)) h
+    run1 h
+    rw [require_run (by rw [h7]; rfl)] at h
+    exact h.symm
+  · rw [e1, if_pos (by decide)] at h
+    run1 h
+    replace h := bind_run (require_run (by rw [e1]; rfl)) h
+    run1 h
+    replace h := bind_run (require_run (by rw [e2]; rfl)) h
+    run1 h
+    replace h := bind_run (require_run (by rw [e3]; rfl)) h
+    replace h := bind_run (requireKey_run h3) h
+    run1 h
+    replace h := bind_run (require_run (by rw [h4]; rfl)) h
+    run1 h
+    replace h := bind_run (require_run (by rw [h5]; rfl)) h
+    run1 h
+    replace h := bind_run (require_run (by rw [h6]; rfl)) h
+    run1 h
+    rw [require_run (by rw [h7]; rfl)] at h
+    exact h.symm
 
 theorem requireDistinct_run {a b : AccountView} {e : UInt64} {s : SvmState}
     (h : Kit.key s (a + 8) ≠ Kit.key s (b + 8)) : requireDistinct a b e s = .ok () s := by
@@ -277,9 +303,9 @@ theorem open_run {farm funder funderTok rewardVault rewardMint auth tokProg stak
     {progId ixPtr : Ptr} {s : SvmState} {bump dec : UInt8} {rate start endSlot : UInt64}
     (c1 : s.readU8 (farm + 1) ≠ 0) (c2 : s.readU8 (farm + 2) ≠ 0) (c3 : Kit.key s (farm + 40) = Kit.key s progId)
     (c4 : s.readU64 (farm + 80) = 152) (c5 : s.readU64 (farm + 88) = 0) (c6 : s.readU8 (funder + 1) ≠ 0)
-    (c7 : s.readU64 (funderTok + 80) = 165) (c8 : s.readU8 (auth + 1) = 0)
-    (c9 : Kit.key s (tokProg + 8) = tokenProgramKey)
-    (c10 : VaultOk s stakeVault auth (tokProg + 8)) (c11 : VaultOk s rewardVault auth (tokProg + 8))
+    (c7 : 165 ≤ s.readU64 (funderTok + 80)) (c8 : s.readU8 (auth + 1) = 0)
+    (c9 : TokOk s tokProg rewardMint)
+    (c10 : VaultOk s stakeVault auth) (c11 : VaultOk s rewardVault auth)
     (c12 : Kit.key s (stakeVault + 8) ≠ Kit.key s (rewardVault + 8))
     (hb : s.readU8 (ixPtr + 1) = bump) (hr : s.readU64 (ixPtr + 2) = rate) (hs : s.readU64 (ixPtr + 10) = start)
     (he : s.readU64 (ixPtr + 18) = endSlot) (hd : s.readU8 (rewardMint + 132) = dec)
@@ -287,8 +313,8 @@ theorem open_run {farm funder funderTok rewardVault rewardMint auth tokProg stak
     (c13 : (s.slot <= start && start < endSlot) = true) (c14 : rate.toNat * (endSlot - start).toNat < 2 ^ 64)
     (c15 : (rate * (endSlot - start) != 0) = true) :
     openFarm farm funder funderTok rewardVault rewardMint auth tokProg stakeVault progId ixPtr s =
-      (transferTokens tokProg funderTok rewardMint rewardVault funder (rate * (endSlot - start)) dec >>= fun _ =>
-        transferTokensSigned tokProg rewardVault rewardMint funderTok auth 0 dec tagAuth (farm + 8) bump)
+      (tokenTransferChecked tokProg funderTok rewardMint rewardVault funder (rate * (endSlot - start)) dec >>= fun _ =>
+        tokenTransferCheckedSigned tokProg rewardVault rewardMint funderTok auth 0 dec tagAuth (farm + 8) bump)
         (openState farm stakeVault rewardVault bump rate start endSlot s) := by
   suffices H : ∀ r, openFarm farm funder funderTok rewardVault rewardMint auth tokProg stakeVault progId ixPtr s = r →
       r = _ from (H _ rfl)
@@ -310,7 +336,7 @@ theorem open_run {farm funder funderTok rewardVault rewardMint auth tokProg stak
   replace h := bind_run rfl h
   simp only [ABI.accIsSignerOffset] at h
   replace h := bind_run (require_run (by rw [c8]; rfl)) h
-  replace h := bind_run (checkTokenProg_run c9) h
+  replace h := bind_run (checkToken_run c9) h
   replace h := bind_run (checkVault_run c10) h
   replace h := bind_run (checkVault_run c11) h
   replace h := bind_run (requireDistinct_run c12) h
@@ -431,7 +457,7 @@ abbrev a6 : UInt64 := 0x40000f488
 abbrev a7 : UInt64 := 0x400011ce8
 
 instance (s : SvmState) (i : Nat) : Decidable (Full s i) := by unfold Full; infer_instance
-instance (s : SvmState) (v a : AccountView) (k : Ptr) : Decidable (VaultOk s v a k) := by unfold VaultOk; infer_instance
+instance (s : SvmState) (v a : AccountView) : Decidable (VaultOk s v a) := by unfold VaultOk; infer_instance
 
 theorem cnt : count s0 = 8 := by decide +kernel
 theorem full8 : ∀ i < 8, Full s0 i := by decide +kernel
@@ -443,29 +469,27 @@ theorem dlen : dataLen s0 = 26 := by decide +kernel
 /-! ## The run -/
 
 theorem transfer_run {sg : Key → Prop} {pid : Key} {tp src mint dst auth : AccountView} {amt : UInt64} {dec : UInt8}
-    {s : SvmState} (hk : Kit.key s (tp + 8) = tokenProgramKey) (hH : s.cpiHandler = tokenModel sg pid)
+    {s : SvmState} (hH : s.cpiHandler = tokenModel sg pid)
     (hg : ((vOf (frameU tp src mint dst auth amt dec s)).1 == 0 ||
       ((4 : UInt64) != 0 && (vOf (frameU tp src mint dst auth amt dec s)).2.1 == 0) || (4 : UInt64) > 255) = false)
     (hA : AcceptsCall sg pid (stOf (frameU tp src mint dst auth amt dec s))
       (vOf (frameU tp src mint dst auth amt dec s)).1 (vOf (frameU tp src mint dst auth amt dec s)).2.1
       (vOf (frameU tp src mint dst auth amt dec s)).2.2
       (if (vOf (frameU tp src mint dst auth amt dec s)).2.2 == 0 then 0 else 1)) :
-    transferTokens tp src mint dst auth amt dec s =
+    tokenTransferChecked tp src mint dst auth amt dec s =
       .ok () (afterCall (stOf (frameU tp src mint dst auth amt dec s))
         (vOf (frameU tp src mint dst auth amt dec s)).1 (vOf (frameU tp src mint dst auth amt dec s)).2.1
         (vOf (frameU tp src mint dst auth amt dec s)).2.2
         (if (vOf (frameU tp src mint dst auth amt dec s)).2.2 == 0 then 0 else 1)) := by
-  rw [transferTokens_split]
+  rw [transfer_split]
   simp only [bind_apply]
-  rw [checkTokenProg_run hk]
-  simp only
   rw [frameU_eq]
   simp only
   exact invoke_run (by rw [frameU_handler]; exact hH) hg hA
 
 theorem transferSigned_run {sg : Key → Prop} {pid : Key} {tp src mint dst pda : AccountView} {amt : UInt64}
     {dec : UInt8} {tag : UInt32} {keySeed : Ptr} {bump : UInt8}
-    {s : SvmState} (hk : Kit.key s (tp + 8) = tokenProgramKey) (hH : s.cpiHandler = tokenModel sg pid)
+    {s : SvmState} (hH : s.cpiHandler = tokenModel sg pid)
     (hg : ((vOf (frameS tp src mint dst pda amt dec tag keySeed bump s)).1 == 0 ||
       ((4 : UInt64) != 0 && (vOf (frameS tp src mint dst pda amt dec tag keySeed bump s)).2.1 == 0) ||
       (4 : UInt64) > 255) = false)
@@ -474,16 +498,14 @@ theorem transferSigned_run {sg : Key → Prop} {pid : Key} {tp src mint dst pda 
       (vOf (frameS tp src mint dst pda amt dec tag keySeed bump s)).2.1
       (vOf (frameS tp src mint dst pda amt dec tag keySeed bump s)).2.2
       (if (vOf (frameS tp src mint dst pda amt dec tag keySeed bump s)).2.2 == 0 then 0 else 1)) :
-    transferTokensSigned tp src mint dst pda amt dec tag keySeed bump s =
+    tokenTransferCheckedSigned tp src mint dst pda amt dec tag keySeed bump s =
       .ok () (afterCall (stOf (frameS tp src mint dst pda amt dec tag keySeed bump s))
         (vOf (frameS tp src mint dst pda amt dec tag keySeed bump s)).1
         (vOf (frameS tp src mint dst pda amt dec tag keySeed bump s)).2.1
         (vOf (frameS tp src mint dst pda amt dec tag keySeed bump s)).2.2
         (if (vOf (frameS tp src mint dst pda amt dec tag keySeed bump s)).2.2 == 0 then 0 else 1)) := by
-  rw [transferTokensSigned_split]
+  rw [transferSigned_split]
   simp only [bind_apply]
-  rw [checkTokenProg_run hk]
-  simp only
   rw [frameS_eq]
   simp only
   exact invoke_run (by rw [frameS_handler]; exact hH) hg hA
@@ -500,13 +522,13 @@ theorem openState_handler (farm stakeVault rewardVault : AccountView) (bump : UI
 noncomputable def sP : SvmState := openState a0 a7 a3 255 5 1000 2000 s0
 
 theorem open_s0 : entrypoint Spec.inputStart s0 =
-    (transferTokens a6 a2 a4 a3 a1 (5 * (2000 - 1000)) 6 >>= fun _ =>
-      transferTokensSigned a6 a3 a4 a2 a5 0 6 tagAuth (a0 + 8) 255) sP := by
+    (tokenTransferChecked a6 a2 a4 a3 a1 (5 * (2000 - 1000)) 6 >>= fun _ =>
+      tokenTransferCheckedSigned a6 a3 a4 a2 a5 0 6 tagAuth (a0 + 8) 255) sP := by
   rw [entrypoint_open full8 dlen (by decide +kernel)]
   obtain ⟨e0, e1, e2, e3, e4, e5, e6, e7⟩ := ent
   rw [e0, e1, e2, e3, e4, e5, e6, e7, dptr, dlen]
   exact open_run (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl (by decide +kernel)) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel)
@@ -526,8 +548,8 @@ theorem accepts1 : AcceptsCall sg pid (stOf f1) (vOf f1).1 (vOf f1).2.1 (vOf f1)
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   all_goals decide +kernel
 
-theorem call1 : transferTokens a6 a2 a4 a3 a1 (5 * (2000 - 1000)) 6 sP = .ok () s2 :=
-  transfer_run (sg := sg) (pid := pid) (by decide +kernel) (openState_handler _ _ _ _ _ _ _ _) (by decide +kernel)
+theorem call1 : tokenTransferChecked a6 a2 a4 a3 a1 (5 * (2000 - 1000)) 6 sP = .ok () s2 :=
+  transfer_run (sg := sg) (pid := pid) (openState_handler _ _ _ _ _ _ _ _) (by decide +kernel)
     accepts1
 
 /-- The frame of the second call: the authority's transfer of nothing, signed with the seeds
@@ -555,8 +577,8 @@ theorem s2_handler : s2.cpiHandler = tokenModel sg pid := by
   rw [frameU_handler]
   exact openState_handler _ _ _ _ _ _ _ _
 
-theorem call2 : transferTokensSigned a6 a3 a4 a2 a5 0 6 tagAuth (a0 + 8) 255 s2 = .ok () s1 :=
-  transferSigned_run (sg := sg) (pid := pid) (by decide +kernel) s2_handler (by decide +kernel) accepts2
+theorem call2 : tokenTransferCheckedSigned a6 a3 a4 a2 a5 0 6 tagAuth (a0 + 8) 255 s2 = .ok () s1 :=
+  transferSigned_run (sg := sg) (pid := pid) s2_handler (by decide +kernel) accepts2
 
 /-- **The Open succeeds**: the entrypoint, run on the machine, ends in `s1`. -/
 theorem run : entrypoint Spec.inputStart s0 = .ok () s1 := by
@@ -618,6 +640,7 @@ theorem machine : Machine s0 pid where
     rw [keys i hi', keys j hj'] at h
     exact keys_distinct i hi' j hj' h
   token := model_spec sg pid
+  token2022 := model_spec2022 sg pid
   signers := by
     have e : Signed s0 = sg := funext fun k => propext (signed_iff k).symm
     rw [e]

@@ -32,7 +32,7 @@ theorem inv_exit {pid : Key} {sg : Key → Prop} {c c' : Chain} {f p u t v A : K
   have hF : FarmAcc pid (c f) := h.farm
   have hP : PosAcc pid (c p) := h.pos
   have If := hi.farm f hF
-  have hv165 : (c v).len = 165 := by rw [h.vault]; exact If.svHeld.1.2.1
+  have hv165 : 165 ≤ (c v).len := by rw [h.vault]; exact If.svHeld.1.le
   have T : Touch pid c c' f p t v :=
     touch_of hF.2.1 h.farm' hP.2.1 (h.pos'.2.1.trans hP.2.1) h.tokLen hv165 (Or.inr h.move) h.rest
   have farmAcc : ∀ k, FarmAcc pid (c' k) ↔ FarmAcc pid (c k) := fun k => by
@@ -137,7 +137,7 @@ theorem inv_exit {pid : Key} {sg : Key → Prop} {c c' : Chain} {f p u t v A : K
     have pv : (c ((c p).key 8)).key 16 = v := by rw [h.posFarm, h.vault]
     by_cases ev : vv = v
     · subst ev
-      have bal' : tokenAmount (c' vv) = tokenAmount (c vv) - qAmt (c p) := (h.move.took (by rw [hv165]; decide)).2
+      have bal' : tokenAmount (c' vv) = tokenAmount (c vv) - qAmt (c p) := (h.move.took (le72 hv165)).2
       rw [bal']
       by_cases hin : p ∈ ps
       · have : (ps.map fun q => qAmt (c' q)).sum + qAmt (c p) = (ps.map fun q => qAmt (c q)).sum + qAmt (c' p) :=
@@ -161,9 +161,9 @@ theorem inv_exit {pid : Key} {sg : Key → Prop} {c c' : Chain} {f p u t v A : K
       · exact Nat.zero_le _
       · by_cases et : vv = t
         · subst et
-          have : tokenAmount (c' vv) = tokenAmount (c vv) + qAmt (c p) := h.move.gave (by rw [h.tokLen]; decide)
+          have : tokenAmount (c' vv) = tokenAmount (c vv) + qAmt (c p) := h.move.gave (le72 h.tokLen)
           omega
-        · rw [T.amount vv et ev hh.1.2.1]; exact I1
+        · rw [T.amount vv et ev hh.1.le]; exact I1
 
 /-! ## Claim -/
 
@@ -172,7 +172,7 @@ theorem inv_claim {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
   have hF : FarmAcc pid (c f) := h.farm
   have hP : PosAcc pid (c p) := h.pos
   have If := hi.farm f hF
-  have hv165 : (c v).len = 165 := by rw [h.vault]; exact If.rvHeld.1.2.1
+  have hv165 : 165 ≤ (c v).len := by rw [h.vault]; exact If.rvHeld.1.le
   have T : Touch pid c c' f p t v :=
     touch_of hF.2.1 h.farm' hP.2.1 (h.pos'.2.1.trans hP.2.1) h.tokLen hv165 (Or.inr h.move) h.rest
   have farmAcc : ∀ k, FarmAcc pid (c' k) ↔ FarmAcc pid (c k) := fun k => by
@@ -315,7 +315,7 @@ theorem inv_claim {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
     by_cases ev : vv = v
     · rw [ev] at h1' h2' ⊢
       have bal' : tokenAmount (c' v) = tokenAmount (c v) - adapter.owed (c f) (c p) slot :=
-        (h.move.took (by rw [hv165]; decide)).2
+        (h.move.took (le72 hv165)).2
       rw [bal']
       by_cases hin : f ∈ fs
       · have := sum_map_update (g := fun g => aFunded (c g) - aPaid (c g))
@@ -340,9 +340,9 @@ theorem inv_claim {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
       · by_cases et : vv = t
         · rw [et] at I1 ⊢
           have : tokenAmount (c' t) = tokenAmount (c t) + adapter.owed (c f) (c p) slot :=
-            h.move.gave (by rw [h.tokLen]; decide)
+            h.move.gave (le72 h.tokLen)
           omega
-        · rw [T.amount vv et ev hh.1.2.1]; exact I1
+        · rw [T.amount vv et ev hh.1.le]; exact I1
 
 /-! ## Stake -/
 
@@ -350,7 +350,7 @@ theorem inv_stake {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
     (hi : Inv pid c) (h : StakeStep pid sg slot c c' f p u t v amt) : Inv pid c' := by
   have hF : FarmAcc pid (c f) := h.farm
   have If := hi.farm f hF
-  have hv165 : (c v).len = 165 := by rw [h.vault]; exact If.svHeld.1.2.1
+  have hv165 : 165 ≤ (c v).len := by rw [h.vault]; exact If.svHeld.1.le
   have T : Touch pid c c' f p t v :=
     touch_of hF.2.1 h.farm' h.posAcc.2 h.pos'.1.2.1 h.tokLen hv165 (Or.inl h.move) h.rest
   have farmAcc : ∀ k, FarmAcc pid (c' k) ↔ FarmAcc pid (c k) := fun k => by
@@ -392,7 +392,7 @@ theorem inv_stake {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
     ⟨(T.posAcc q hq).mp h1, (key8 q ((T.posAcc q hq).mp h1) hq) ▸ h2⟩
   have pv : (c f).key 16 = v := h.vault.symm
   have tNotHeld : ¬ Sealed pid (c t) := fun hh =>
-    h.userKey ((h.move.owner (by rw [h.tokLen]; decide)) ▸ hh.2.1)
+    h.userKey ((h.move.owner (le72 h.tokLen)) ▸ hh.2.1)
   -- the position before: nothing, or a position of this farm
   have prior : (priorOf (c p) = (0, 0, 0) ∧ ¬ PosAcc pid (c p)) ∨ (priorOf (c p) = tri (c p) ∧ PosOf pid c f p) := by
     rcases h.posCase with h0 | ⟨hm, hfk, -⟩
@@ -515,7 +515,7 @@ theorem inv_stake {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
     rw [eF]
     by_cases ev : vv = v
     · rw [ev] at h1 h1' h2' ⊢
-      have bal' : tokenAmount (c' v) = tokenAmount (c v) + amt := h.move.gave (by rw [hv165]; decide)
+      have bal' : tokenAmount (c' v) = tokenAmount (c v) + amt := h.move.gave (le72 hv165)
       rw [bal']
       by_cases hin : p ∈ ps
       · have hne : ∀ q ∈ others p ps, q ≠ p := fun q hq => (mem_others.mp hq).2
@@ -542,29 +542,35 @@ theorem inv_stake {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
       rcases vault_held hi hL h2' with ⟨rfl, rfl⟩ | hh
       · exact Nat.zero_le _
       · have et : vv ≠ t := fun e => tNotHeld (e ▸ hh)
-        rw [T.amount vv et ev hh.1.2.1]; exact I1
+        rw [T.amount vv et ev hh.1.le]; exact I1
 
 /-! ## Open -/
 
 /-- A vault under an address the program derives is a token account the program holds. -/
 theorem held_of_vault {pid : Key} {a : Account} {A : Key} (h : IsVault a A) (hA : IsPda pid A) : Sealed pid a := by
-  obtain ⟨ho, hl, hk, hd, hs, -, hc⟩ := h
-  exact ⟨⟨ho, hl, by rw [hs]; decide⟩, hk ▸ hA, hd, hc⟩
+  have ht := h.token
+  obtain ⟨-, -, hk, hd, -, -, hc⟩ := h
+  exact ⟨ht, hk ▸ hA, hd, hc⟩
 
 theorem touch_open {pid : Key} {c c' : Chain} {f t v A : Key} {amt : Nat} (hf : (c f).len = 152)
-    (hf' : (c' f).len = 152) (ht : (c t).len = 165) (hv : (c v).len = 165) (mv : TokMove c c' t v A amt)
+    (hf' : (c' f).len = 152) (ht : 165 ≤ (c t).len) (hv : 165 ≤ (c v).len) (mv : TokMove c c' t v A amt)
     (rest : ∀ k, k ≠ f → k ≠ t → k ≠ v → (c' k).Same (c k)) : Touch pid c c' f f t v := by
   have st := mv.src
   have sv := mv.dst
   have nf : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 152 → ¬ FarmAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
   have np : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 96 → ¬ PosAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
-  have nh : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 165 → ¬ Sealed pid a := fun h1 h2 h => h2 (h1 ▸ h.1.2.1)
+  have nfT : ∀ {a : Account}, 165 ≤ a.len → ¬ FarmAcc pid a := fun h1 h => by
+    rw [h.2.1] at h1; exact absurd h1 (by decide)
+  have npT : ∀ {a : Account}, 165 ≤ a.len → ¬ PosAcc pid a := fun h1 h => by
+    rw [h.2.1] at h1; exact absurd h1 (by decide)
+  have nh : ∀ {a : Account} {L : UInt64}, a.len = L → L < 165 → ¬ Sealed pid a := fun h1 h2 h =>
+    absurd (h1 ▸ h.1.le) (UInt64.not_le.mpr h2)
   have fS : ∀ g, FarmAcc pid (c g) → g ≠ f → (c' g).Same (c g) := fun g hg hgf =>
-    rest g hgf (fun e => nf ht (by decide) (e ▸ hg)) (fun e => nf hv (by decide) (e ▸ hg))
+    rest g hgf (fun e => nfT ht (e ▸ hg)) (fun e => nfT hv (e ▸ hg))
   have pS : ∀ q, PosAcc pid (c q) → q ≠ f → (c' q).Same (c q) := fun q hq hqp =>
-    rest q hqp (fun e => np ht (by decide) (e ▸ hq)) (fun e => np hv (by decide) (e ▸ hq))
+    rest q hqp (fun e => npT ht (e ▸ hq)) (fun e => npT hv (e ▸ hq))
   have hW : ∀ k, Held pid (c k) → Held pid (c' k) ∧ tokenMint (c' k) = tokenMint (c k) := fun k hk => by
-    have l : (c k).len = 165 := hk.1.2.1
+    have l : 165 ≤ (c k).len := hk.1.le
     by_cases e3 : k = t
     · subst e3; exact heldW_of_same st (by simp) hk
     by_cases e4 : k = v
@@ -574,20 +580,20 @@ theorem touch_open {pid : Key} {c c' : Chain} {f t v A : Key} {amt : Nat} (hf : 
   refine ⟨fun k e1 => ?_, fun k e1 => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fS, pS, fun k hk => ?_, hW,
     fun k h1 h2 hl => ?_⟩
   · by_cases e3 : k = t
-    · subst e3; exact ⟨fun h => absurd h (nf (st.2.1.trans ht) (by decide)), fun h => absurd h (nf ht (by decide))⟩
+    · subst e3; exact ⟨fun h => absurd h (nfT (st.2.1.symm ▸ ht)), fun h => absurd h (nfT ht)⟩
     by_cases e4 : k = v
-    · subst e4; exact ⟨fun h => absurd h (nf (sv.2.1.trans hv) (by decide)), fun h => absurd h (nf hv (by decide))⟩
+    · subst e4; exact ⟨fun h => absurd h (nfT (sv.2.1.symm ▸ hv)), fun h => absurd h (nfT hv)⟩
     exact farmAcc_iff (SameExcept.of_same (rest k e1 e3 e4) [])
   · by_cases e3 : k = t
-    · subst e3; exact ⟨fun h => absurd h (np (st.2.1.trans ht) (by decide)), fun h => absurd h (np ht (by decide))⟩
+    · subst e3; exact ⟨fun h => absurd h (npT (st.2.1.symm ▸ ht)), fun h => absurd h (npT ht)⟩
     by_cases e4 : k = v
-    · subst e4; exact ⟨fun h => absurd h (np (sv.2.1.trans hv) (by decide)), fun h => absurd h (np hv (by decide))⟩
+    · subst e4; exact ⟨fun h => absurd h (npT (sv.2.1.symm ▸ hv)), fun h => absurd h (npT hv)⟩
     exact posAcc_iff (SameExcept.of_same (rest k e1 e3 e4) [])
-  · have e3 : g ≠ t := fun e => nf ht (by decide) (e ▸ hg)
-    have e4 : g ≠ v := fun e => nf hv (by decide) (e ▸ hg)
+  · have e3 : g ≠ t := fun e => nfT ht (e ▸ hg)
+    have e4 : g ≠ v := fun e => nfT hv (e ▸ hg)
     exact farmEq_of_same (rest g hgf e3 e4) ((rest g hgf e3 e4).2.1.trans hg.2.1)
-  · have e3 : q ≠ t := fun e => np ht (by decide) (e ▸ hq)
-    have e4 : q ≠ v := fun e => np hv (by decide) (e ▸ hq)
+  · have e3 : q ≠ t := fun e => npT ht (e ▸ hq)
+    have e4 : q ≠ v := fun e => npT hv (e ▸ hq)
     exact posEq_of_same (rest q hqp e3 e4) ((rest q hqp e3 e4).2.1.trans hq.2.1)
   · by_cases e3 : k = t
     · subst e3; exact held_of_same st (by simp) hk
@@ -602,7 +608,7 @@ theorem inv_open {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain} 
     (h : OpenStep pid sg slot c c' f u t v sv A) : Inv pid c' := by
   have hF' : FarmAcc pid (c' f) := h.farm'.1
   have notF : ¬ FarmAcc pid (c f) := fun hf => farmMagic_ne (hf.2.2.symm.trans h.wasNew.2.2)
-  have hv165 : (c v).len = 165 := h.rewardVault.2.1
+  have hv165 : 165 ≤ (c v).len := h.rewardVault.le
   have T : Touch pid c c' f f t v := touch_open h.wasNew.2.1 hF'.2.1 h.tokLen hv165 h.move h.rest
   have hpda : IsPda pid A := ⟨_, h.pda⟩
   have np : ∀ {a : Account}, a.len = 152 → ¬ PosAcc pid a := fun h1 hp => by
@@ -614,7 +620,7 @@ theorem inv_open {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain} 
   have pne : ∀ q, PosAcc pid (c q) → q ≠ f := fun q hq e => np h.wasNew.2.1 (e ▸ hq)
   have gne : ∀ g, FarmAcc pid (c g) → g ≠ f := fun g hg e => notF (e ▸ hg)
   have tNotHeld : ¬ Sealed pid (c t) := fun hh =>
-    h.funder.2 ((h.move.owner (by rw [h.tokLen]; decide)) ▸ hh.2.1)
+    h.funder.2 ((h.move.owner (le72 h.tokLen)) ▸ hh.2.1)
   -- positions and their farms are as before
   have posC : ∀ q, PosAcc pid (c' q) → PosAcc pid (c q) ∧ (c' q).key 8 = (c q).key 8 ∧ qAmt (c' q) = qAmt (c q) ∧
       (c ((c q).key 8)).key 16 = (c' ((c' q).key 8)).key 16 := fun q hq => by
@@ -682,7 +688,7 @@ theorem inv_open {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain} 
     have z144 : aPaid (c' f) = 0 := by unfold aPaid; rw [h.zero'.2.2.2]; rfl
     by_cases ev : vv = v
     · rw [ev] at h1' h2' ⊢
-      have bal' : tokenAmount (c' v) = tokenAmount (c v) + aFunded (c' f) := h.move.gave (by rw [hv165]; decide)
+      have bal' : tokenAmount (c' v) = tokenAmount (c v) + aFunded (c' f) := h.move.gave (le72 hv165)
       rw [bal']
       by_cases hin : f ∈ fs
       · have hne : ∀ g ∈ others f fs, g ≠ f := fun g hg => (mem_others.mp hg).2
@@ -706,7 +712,7 @@ theorem inv_open {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain} 
       rcases vault_held hi h1' hL with ⟨rfl, rfl⟩ | hh
       · exact Nat.zero_le _
       · have et : vv ≠ t := fun e => tNotHeld (e ▸ hh)
-        rw [T.amount vv et ev hh.1.2.1]; exact I1
+        rw [T.amount vv et ev hh.1.le]; exact I1
 
 /-! ## Every chain that can come about -/
 
