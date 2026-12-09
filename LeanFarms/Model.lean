@@ -15,6 +15,9 @@ open LeanSVM Kit FarmSafety
 /-- The farm's records, for the standard: a farm is a 152-byte account tagged "LFARM001" with its stake vault at
 16 and its reward vault at 48; a position a 96-byte account tagged "LFPOS001" with its farm at 8, its owner at 40
 and its amount at 72. A farm's parameters are bytes 8 to 112 (the bump, the two vaults, rate, start, end, scale).
+The exit is instruction 3 with the eight accounts in the program's order; the reward state an exit does not depend
+on is a farm's bytes 48 to 136 (the reward vault, the schedule and its state) and 144 to 152 (paid), and a
+position's bytes 80 to 96 (mark, rewards).
 What a position is owed at a slot is its settled rewards plus `amount * (acc - mark) / scale`, with `acc` as the
 schedule brings it up to that slot; a farm was funded with `rate * (end - start)` and has paid its `paid`. -/
 def adapter : Adapter where
@@ -33,6 +36,18 @@ def adapter : Adapter where
       (f.u64 128).toNat (f.u64 136).toNat slot.toNat).2.1 (f.u64 104).toNat
   funded := fun f => (f.u64 80).toNat * ((f.u64 96).toNat - (f.u64 88).toNat)
   paid := fun f => (f.u64 144).toNat
+  exitData := [3]
+  exitCount := 8
+  xFarm := 0
+  xPos := 1
+  xOwner := 2
+  xDest := 3
+  xVault := 4
+  xMint := 5
+  xAuth := 6
+  xToken := 7
+  farmRewards := [(48, 88), (144, 8)]
+  posRewards := [(80, 16)]
 
 /-- The farm's schedule brought up to `slot`, from its record: `(last, acc, carry)`. -/
 def sched (f : Account) (slot : UInt64) : Nat × Nat × Nat :=

@@ -41,6 +41,22 @@ structure Adapter where
   /-- The reward a farm was funded with, and what it has paid out, from its record. -/
   funded : Account → Nat
   paid : Account → Nat
+  /-- The instruction that returns a position's whole stake: its data, and which of its accounts (by index; the
+  first `exitCount` are used) are the farm, the position, the position's owner, the token account the stake goes to,
+  the stake vault, the stake mint, the vault's authority and the token program. -/
+  exitData : List UInt8
+  exitCount : Nat
+  xFarm : Nat
+  xPos : Nat
+  xOwner : Nat
+  xDest : Nat
+  xVault : Nat
+  xMint : Nat
+  xAuth : Nat
+  xToken : Nat
+  /-- The reward state: byte ranges (offset, length) of a farm and of a position that an exit must not depend on. -/
+  farmRewards : List (UInt64 × UInt64)
+  posRewards : List (UInt64 × UInt64)
 
 section
 variable (A : Adapter) (pid : Key) (c : Chain)
@@ -140,6 +156,68 @@ def P5 (sem : Sem) (A : Adapter) : Prop :=
               stakeOf A c p = stakeOf A c' p + (tokenAmount (c v) - tokenAmount (c' v))) ∨
            (rewardVault A c (farmOf A c p) = v ∧
               A.paid (c' (farmOf A c p)) = A.paid (c (farmOf A c p)) + (tokenAmount (c v) - tokenAmount (c' v))))))
+
+/-! ## P4 -/
+
+/-- `a` is `b` but for the data bytes in the ranges `rs` (offset, length), which may hold anything. -/
+def Except (a b : Account) (rs : List (UInt64 × UInt64)) : Prop :=
+  a.owner = b.owner ∧ a.len = b.len ∧
+  ∀ i : UInt64, i < a.len → (∀ r ∈ rs, i.toNat < r.1.toNat ∨ r.1.toNat + r.2.toNat ≤ i.toNat) → a.data i = b.data i
+
+/-- A tagged position record of the program (whatever its farm). -/
+def IsPosTagged (A : Adapter) (pid : Key) (c : Chain) (p : Key) : Prop :=
+  (c p).owner = pid ∧ (c p).len = A.posLen ∧ (c p).u64 0 = A.posTag
+
+/-- `c₂` is `c` with the reward state of every farm and every position replaced by anything at all. -/
+def SameButRewards (A : Adapter) (pid : Key) (c c₂ : Chain) : Prop :=
+  ∀ k, (IsFarm A pid c k → Except (c₂ k) (c k) A.farmRewards) ∧
+    (IsPosTagged A pid c k → Except (c₂ k) (c k) A.posRewards) ∧
+    (¬ IsFarm A pid c k → ¬ IsPosTagged A pid c k → c₂ k = c k)
+
+/-- The machine `s` holds an exit of the position `p` to the token account `d`, as the adapter lays the
+instruction out: the instruction data; the position, its farm, its owner (who signed), the farm's stake vault, the
+vault's mint (an initialized mint), the vault's token owner as authority, the token program; `d` an initialized,
+unfrozen, non-native token account of the vault's mint that can hold the stake more; the vault unfrozen and
+non-native; farm, position, vault and `d` writable. -/
+structure ExitCall (A : Adapter) (pid : Key) (c : Chain) (s : SvmState) (p d : Key) : Prop where
+  full : ∀ i < A.exitCount, Full s i
+  roles : A.xFarm < A.exitCount ∧ A.xPos < A.exitCount ∧ A.xOwner < A.exitCount ∧ A.xDest < A.exitCount ∧
+    A.xVault < A.exitCount ∧ A.xMint < A.exitCount ∧ A.xAuth < A.exitCount ∧ A.xToken < A.exitCount
+  dataLen : (dataLen s).toNat = A.exitData.length
+  data : ∀ i (hi : i < A.exitData.length), s.mem (dataPtr s + i.toUInt64) = A.exitData[i]
+  pos : keyAt s (entry s A.xPos) = p ∧ IsPos A pid c p
+  farm : keyAt s (entry s A.xFarm) = farmOf A c p
+  owner : keyAt s (entry s A.xOwner) = ownerOf A c p ∧ s.readU8 (entry s A.xOwner + 1) ≠ 0
+  vault : keyAt s (entry s A.xVault) = stakeVault A c (farmOf A c p)
+  dest : keyAt s (entry s A.xDest) = d
+  mint : keyAt s (entry s A.xMint) = tokenMint (c (stakeVault A c (farmOf A c p)))
+  auth : keyAt s (entry s A.xAuth) = tokenOwner (c (stakeVault A c (farmOf A c p)))
+  token : keyAt s (entry s A.xToken) = tokenProgramId
+  writable : s.readU8 (entry s A.xFarm + 2) ≠ 0 ∧ s.readU8 (entry s A.xPos + 2) ≠ 0 ∧
+    s.readU8 (entry s A.xVault + 2) ≠ 0 ∧ s.readU8 (entry s A.xDest + 2) ≠ 0
+  destToken : IsToken (c d) ∧ (c d).u8 108 = 1 ∧ (c d).u32 109 = 0 ∧
+    tokenMint (c d) = tokenMint (c (stakeVault A c (farmOf A c p))) ∧
+    tokenAmount (c d) + stakeOf A c p < 2 ^ 64
+  vaultLive : (c (stakeVault A c (farmOf A c p))).u8 108 = 1 ∧ (c (stakeVault A c (farmOf A c p))).u32 109 = 0
+  mintLive : (c (tokenMint (c (stakeVault A c (farmOf A c p))))).owner = tokenProgramId ∧
+    (c (tokenMint (c (stakeVault A c (farmOf A c p))))).len = 82 ∧
+    (c (tokenMint (c (stakeVault A c (farmOf A c p))))).u8 45 = 1
+
+/-- **P4, exit.** Take any chain that can come about, and replace the reward state of every farm and every
+position by anything at all. On any machine that holds an exit of a position, signed by its owner, to a token
+account that can receive the stake, with a token program that does not refuse a transfer meeting its checks
+(`TransferCheckedLive`): the program succeeds, and afterwards the position's stake is 0 and the token account
+holds the whole stake more.
+
+So the principal comes back whatever the reward state is: no value of it, reachable or not, can make an exit
+fail. This slot asks that a run exists; of a build that needs termination, which the kit's refinement does not
+give: it is proven of sources only. -/
+def P4 (sem : Sem) (A : Adapter) : Prop :=
+  ∀ (pid : Key) (c : Chain), Reach sem pid c → ∀ c₂, SameButRewards A pid c c₂ →
+    ∀ (s : SvmState) (p d : Key), Machine s pid → Loads c₂ s → TransferCheckedLive s.cpiHandler (Signed s) pid →
+      ExitCall A pid c₂ s p d →
+      ∃ s', sem s s' ∧ ∀ c', Stores c₂ s s' c' →
+        stakeOf A c' p = 0 ∧ tokenAmount (c' d) = tokenAmount (c₂ d) + stakeOf A c₂ p
 
 /-! ## Slots transfer from a source to its build -/
 

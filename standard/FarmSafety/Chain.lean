@@ -116,6 +116,42 @@ structure Machine (s : SvmState) (pid : Key) : Prop where
   signers : AgaveSigners s.cpiHandler (Signed s) pid
   keysHeld : ∀ k, Signed s k → ¬ IsPda pid k
 
+/-- An initialized SPL Token account as a call names it: owned by the token program, 165 bytes, state
+"initialized" (not frozen), not a native (wrapped SOL) account. -/
+def TokenInfo (mem : Mem) (i : CpiAccountInfo) : Prop :=
+  bytesAt mem i.ownerPtr 32 = tokenProgramId ∧ i.dataLen = 165 ∧ mem (i.dataPtr + 108) = 1 ∧
+  ({ mem := mem } : SvmState).readU32 (i.dataPtr + 109) = 0
+
+/-- An initialized SPL Token mint as a call names it. -/
+def MintInfo (mem : Mem) (i : CpiAccountInfo) : Prop :=
+  bytesAt mem i.ownerPtr 32 = tokenProgramId ∧ i.dataLen = 82 ∧ mem (i.dataPtr + 45) = 1
+
+/-- **Assumed for P4 only**: the token program does not refuse a `TransferChecked` that meets its checks. A call
+of SPL Token with opcode 12 and the four accounts `[source, mint, destination, authority]`, whose metas name those
+accounts (source and destination writable, the authority signing), succeeds when: source and destination are
+initialized, unfrozen, non-native token accounts of the mint, and two different accounts, both writable; the mint
+is initialized and has the decimals given; the source's token owner is the authority; the source holds the amount
+and the destination's balance does not overflow; and the authority signed the invocation or is derived from the
+seeds passed with the program's id. (What the compute budget or the runtime's checks of the call's pointers
+might refuse is not modelled.) -/
+def TransferCheckedLive (h : Mem → CpiInvocation → UInt64 × Mem) (signed : Key → Prop) (pid : Key) : Prop :=
+  ∀ (mem : Mem) (inv : CpiInvocation) (src mint dst auth : CpiAccountInfo),
+    Kit.key { mem := mem } inv.progKeyPtr = tokenProgramKey → inv.dataLen = 10 → mem inv.dataPtr = 12 →
+    inv.infos = [src, mint, dst, auth] →
+    (decodeMetas mem inv.metasPtr inv.metasLen.toNat).map (fun m => (bytesAt mem m.keyPtr 32, m.isWritable, m.isSigner)) =
+      [(bytesAt mem src.keyPtr 32, true, false), (bytesAt mem mint.keyPtr 32, false, false),
+        (bytesAt mem dst.keyPtr 32, true, false), (bytesAt mem auth.keyPtr 32, false, true)] →
+    src.isWritable = true → dst.isWritable = true →
+    TokenInfo mem src → TokenInfo mem dst → MintInfo mem mint →
+    bytesAt mem src.dataPtr 32 = bytesAt mem mint.keyPtr 32 → bytesAt mem dst.dataPtr 32 = bytesAt mem mint.keyPtr 32 →
+    mem (mint.dataPtr + 44) = mem (inv.dataPtr + 9) →
+    bytesAt mem (src.dataPtr + 32) 32 = bytesAt mem auth.keyPtr 32 →
+    bytesAt mem src.keyPtr 32 ≠ bytesAt mem dst.keyPtr 32 →
+    (rd mem (inv.dataPtr + 1)).toNat ≤ (rd mem (src.dataPtr + 64)).toNat →
+    (rd mem (dst.dataPtr + 64)).toNat + (rd mem (inv.dataPtr + 1)).toNat < 2 ^ 64 →
+    (signed (bytesAt mem auth.keyPtr 32) ∨ Derived mem inv pid (bytesAt mem auth.keyPtr 32)) →
+    (h mem inv).1 = 0
+
 /-! ## Programs -/
 
 /-- What a successful run of a program does: from the machine `s` it ends in `s'`. -/
