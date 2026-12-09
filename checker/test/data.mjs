@@ -7,8 +7,8 @@
 //   3. checks of export uploads to such a bounty under an allow-list that lists NOBODY (nothing is built, so it
 //      does not apply): the honest export is accepted and its Award is due; sorry is refused by the binding
 //      program; an export the binding program passes and whose proof is wrong is refused by Lean's kernel; a
-//      kernel stopped by its memory limit is a final refusal; another adapter than the bounty fixes is refused;
-//      and a source submission to a package bounty still waits for the allow-list;
+//      kernel stopped by its memory limit is a final refusal; another adapter than the bounty fixes is refused
+//      (that a source submission still waits for the allow-list is test/api.mjs's);
 //   4. --farm DIR (or LF_EXPORTS): the reference farm's seven v1.4 exports, DIR/P1.ndjson … P7.ndjson (a prover's
 //      exports of Solution.target; scripts/lf-prove.mjs makes them): each is bound to its slot and accepted by both
 //      kernels, all under one adapter hash. They are statements about the farm's Lean SOURCE, so they are bound
@@ -153,6 +153,7 @@ if (farm) {
     const r = node([join(root, 'data.mjs'), 'check', 'farm-safety-v1.4', f, '--allow-source'], env);
     let o = null; try { o = JSON.parse(r.out.trim().split('\n').pop()); } catch {}
     ok(`farm P${i}: bound to its slot (source level, test flag) and accepted by both kernels (${Math.round((Date.now() - t0) / 1000)} s)`, r.rc === 0 && o?.result === 'accept' && o.slot === `P${i}` && o.level === 'source' && o.tools.leanchecker === 'accept' && o.tools.nanoda === 'accept', r.out.slice(-600) + r.err);
+    ok(`farm P${i}: the normal form the kernels were given is the exporter's own bytes`, o?.norm_sha256 === C.hex(C.sha256(readFileSync(f))), o?.norm_sha256);
     if (o?.adapter) adapters.add(o.adapter);
   }
   ok('the seven statements have one adapter hash', adapters.size === 1, [...adapters].join(' '));

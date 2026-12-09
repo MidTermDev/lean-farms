@@ -819,6 +819,7 @@ bounty no longer OPEN fails.
 | compromised checker key | veto window + watchdog (§6.1); key rotation by the admin |
 | sponsor upgrades its program to dodge payout | the statement is about the pinned bytes |
 | sponsor cancels when a proof arrives | cancel only with zero submissions |
+| (data-only path) an export crafted against the readers, a redefined pinned name, a forged slot or build, smuggled axioms, a file made to exhaust the checker | §3.12: strict records and a normal form, trusted tables by hash, the binding rules, CPU and memory limits as final refusals |
 
 ### 3.10 Where it runs, and what it needs
 
@@ -839,6 +840,9 @@ Provers run the same pipeline locally: `checker/local-check.sh STATEMENT ARCHIVE
 environment image (no signing), so a prover knows the verdict before committing.
 
 ### 3.11 The devnet beta: checking by allow-list
+
+(This rule is about uploads that are *built*. A standard-slot statement given as a descriptor, and an export
+submitted to its bounty, are read as data and are open to any wallet: §3.12.)
 
 The public devnet deployment (§5.1) keeps its checker on this box, whose sandbox is rootful Docker next to a
 validator and wallets (§3.6, §3.10). The owner's rule for it (2026-12-09): anyone may browse, post and submit, but
@@ -882,6 +886,319 @@ for the checker (devnet beta: checking is by invitation)" until the checker has 
   payee with an unlisted signer, the list growing and shrinking, restart), `checker/test/api.mjs` (jobs for
   unlisted wallets handed to both processes with a stand-in `docker` first on `PATH`: it is never called; then a
   listed wallet's jobs through the real sandbox), and the outsider of `scripts/e2e.mjs`.
+
+### 3.12 Proof as data: standard slots checked without running anything of a stranger's
+
+*Built 2026-12-09 on branch `export-proofs`; not deployed. `checker/inside/bind.mjs` (the binding program),
+`checker/inside/data.sh`, `checker/data.mjs`, `checker/sign.mjs` (`preflightData`, `checkData`),
+`web/src/standard.js`, `server/index.mjs`, `scripts/lf-prove.mjs`; tests `checker/test/bind.mjs`,
+`checker/test/data.mjs`, `server/test/data.mjs`.*
+
+Everywhere above, checking means building: a prover uploads Lean sources, and elaborating Lean is running code, so
+the checker needs a sandbox it can trust and, on this machine, an allow-list (§3.11). This section adds a second
+path, for statements of a pinned standard (§9.4) about a program's bytes on chain, in which **nothing a sponsor or a
+prover supplies is elaborated, imported or run**. The prover builds on their own machine and uploads the *export*
+of the proof (what `leanexport` writes: the kernel terms of the theorem and of everything it depends on, as
+lines of JSON). The checker reads that file as data with three fixed programs: a binding program of ours, Lean's
+kernel and nanoda. The path is open to any wallet. Every path that still builds sources stays as it is, allow-list
+included.
+
+**The statement is a descriptor, not a package.** A standard-slot bounty is defined by eleven fields
+(`web/src/standard.js`), in this order, without whitespace:
+
+```
+{"v":1,"kind":"standard-slot","standard":"farm-safety-v1.4","trusted":"<64 hex>","slot":"P3",
+ "cluster":"devnet","program":"<base58>","code_sha256":"<64 hex>","code_length":16000,
+ "adapter":"<64 hex>"|"any","env":"lean-4.36.0-kit-0.2.0"}
+```
+
+It means: `<slot's constant> (<ofBuild> Spec.Built.prog) A`, where the slot's constant and `ofBuild` are the pinned
+standard's, `Spec.Built.prog` is the decoding of that program's code, and `A` is the adapter with that hash, or any
+adapter. `trusted` is the hash of the standard's trusted table (below), so the statement hash fixes every
+definition the slot is made of. `code_sha256` and `code_length` are of the code on chain with trailing zeros
+trimmed (the directory's digest, §9.3). The market program and its formats are unchanged; a bounty is posted with
+
+| On-chain field | Value for a standard-slot bounty |
+|---|---|
+| `statement_hash` | sha256(`"lean-farms standard statement v1\n"` ‖ the descriptor's bytes). A package's statement hash is over lines `<sha256>  <path>`, so one can never be taken for the other |
+| `env_hash` | the digest of `env` (`checker/envs.json`), as for any bounty: the image that holds the two kernels |
+| `build_hash` | `code_sha256` |
+| `program_id` | `program` |
+
+The checker reads the descriptor, never the on-chain `build_hash` or `program_id`, to decide what a proof must
+prove; the directory shows a property on a program's row only if the descriptor names that program and cluster.
+
+**Who brings the adapter.** Either. The sponsor can fix it (`adapter`: its hash, which
+`scripts/lf-prove.mjs adapter` prints from the sponsor's own Lean definition), and then only an export whose
+adapter has that hash is accepted. Or the sponsor leaves it open (`"any"`), and the accepted record says which
+adapter the proof used. Fixing is the right choice for a bounty that pays: under `"any"` the first proof with *any*
+adapter wins, and an adapter that leaves the real vault out can make a slot easy; the preflight flags such a
+statement `ANY_ADAPTER` and the app says so before posting. `"any"` exists because the adapter of a third party's
+program is often written together with the proof, by the prover. Either way the directory's rule is unchanged: the
+top tier needs all seven slots under one adapter hash (§9.5), and the page shows the adapter. A sponsor that fixes
+an adapter publishes its source itself; the page can show it only once a proof arrives (there is no upload of an
+adapter alone yet).
+
+**Trusted tables.** Two tables decide what a name means. Both are made by us, from our files, and hold one line per
+declaration: the hash of its name and the hash of its content.
+
+* *The standard's table* (`node checker/data.mjs pin ID`): in the sandbox, the pinned standard's files (checked
+  byte for byte against `standards.json` first) are built in the pinned environment and `leanexport` writes every
+  declaration in scope of them: Lean's core, the kit, the standard (for `farm-safety-v1.4`: 180,635 declarations,
+  857 MB of export, 70 s; the table is 23 MB). Its sha256 is pinned in `checker/standards.json` (`data.trusted`:
+  `0244c8c2…94a2` for v1.4) and is in every descriptor. The table itself is not committed: any checker, and any
+  prover's machine, makes it again and must get that hash (made three times here, in the sandbox image and with the
+  host's toolchain: the same bytes). A standard without `data.trusted` takes no descriptor.
+* *The build's table*, per program code: `Spec.Built.prog` as the kit's generator (`spec-gen.mjs`, in the
+  environment image) writes it from the bytes the checker read from the chain: the instruction words, the read-only
+  bytes, the entry, as numerals. Only that definition is elaborated (the generator's lemmas about it are cut off:
+  they are a prover's business), in the sandbox, once per code, kept by the code's hash. The table holds what the
+  standard's table lacks: one declaration.
+
+What is elaborated on the checker is therefore: the pinned standard, once; and a list of numerals our generator
+wrote. No text of a sponsor or a prover reaches Lean's elaborator.
+
+**Hashes.** A name is hashed component by component (strings and numbers apart), so `«FarmSafety.P3»`, a
+one-component name, is not `FarmSafety.P3`, and a private name is its whole mangled self. A universe level and an
+expression are hashed over their structure: bound variable index, sort, constant name with its universe levels,
+application, binder type and body, let, projection, literals. Binder *names* and binder *kinds* are left out:
+`leanexport` itself gives one index to terms that differ only there, so they are not a function of the declaration
+(and no kernel reads them). A declaration's hash covers every field of its record: kind, name, universe
+parameters, type, value, reducibility hint, the mutual-block list, and for inductive types, constructors and
+recursors every count, flag and rule. "Identical" below always means: the same name hash and the same content
+hash.
+
+**File rules** (`bind.mjs` `read`, `fileRules`), which hold of the whole upload whatever it claims to prove. The
+file is read as a stream, never whole, and never with `eval` or an importer:
+
+1. Size: 48 MB compressed, 256 MB unpacked (the gzip stream is cut at the limit, not unpacked first), a line at
+   most 4 MB, numerals at most 100,000 digits, and counts of names, levels, expressions and declarations.
+2. Every line is one record of export format 3.1.0 with *exactly* its keys and types. Unknown records (`mdata`
+   among them: the exporter leaves it out), extra or missing keys, non-integer or negative indices, strings that
+   are not well-formed Unicode, bytes that are not UTF-8, a last line that does not end: refused.
+3. Indices are dense and in order (names from 1, levels from 1, expressions from 0), so a record can only name
+   records before it, and no table can be forged by skipping or repeating an index.
+4. A name is declared at most once in the file (constructors and recursors included).
+5. Every name mentioned as a constant, as a projection's structure or as a member of an inductive block is declared
+   in the file. An export that leaves a declaration out is refused here, not by a kernel's error.
+6. The first line is byte for byte the trusted table's: the same exporter, format and Lean commit.
+7. No declaration is unsafe or partial. (Lean's replay skips those instead of checking them; `leanexport` does not
+   write them.)
+8. **Every declaration whose name is in a trusted table is identical to the table's.** A stranger cannot give
+   another body to `FarmSafety.P3`, `Nat.add`, `Eq`, the build, or any other of the 180,636 names.
+9. Axioms: a declaration of kind axiom must be `propext`, `Classical.choice` or `Quot.sound` *and* identical to
+   the table's. So `sorryAx` is refused although it is the pinned environment's own, and an axiom named `propext`
+   with another type is refused although its name is allowed.
+10. A quotient declaration must be one of the pinned four. A name some kernel gives a meaning of its own (literal
+    arithmetic, string literals, native evaluation) that the pinned environment does *not* declare may not be
+    declared by a stranger (a fixed list in `bind.mjs`; Lean 4.36 no longer has `Lean.reduceBool`, for one), and
+    `Lean.reduceBool`/`reduceNat` may not appear at all.
+
+The reader also writes the file's content back out in **normal form**: our own serialization, one spelling per
+record. The kernels are given the normal form, never the upload. Whatever two JSON readers could read differently
+(a key given twice, `1.0` or `1e0` for `1`, escapes, spacing) is read once, by us, and the kernels see one
+spelling; for an honest export the normal form is the exporter's bytes exactly (tested on the farm's seven and on
+the fixtures).
+
+**Binding rules** (`bind.mjs` `bind`), on the tables the reader built:
+
+* (a) *The theorem.* The file declares `Solution.target` as a theorem without universe parameters. Its type is
+  either the statement itself, or the constant `Bounty.Target` without universe levels, where `Bounty.Target` is a
+  definition of the file's own, without universe parameters; then the statement is that definition's value (one
+  unfolding, which the kernel also performs).
+* (b) *The slot.* The statement is an application of a constant to exactly two arguments, with no loose bound
+  variable; the constant has no universe levels and is, by its name hash, one of the standard's slot constants, and
+  is in the standard's table. By file rules 5 and 8 the slot's definition and everything it depends on are then in
+  the file and identical to the pinned ones (the table is closed: made from a closed export, checked when made).
+* (c) *The program.* The first argument is the standard's `ofBuild` (pinned, no levels) applied to exactly the
+  constant `Spec.Built.prog` (no levels), and that name is in the build's table, so by rule 8 it is the decoding of
+  the bytes the checker read. A program written in place, another constant, a function of the prover's own in
+  `ofBuild`'s place, `ofSource`: no slot. (Statements about a Lean source keep going through the source path only.
+  The binding program can bind them under a flag the checker never passes: tests use it, below.)
+* (d) *The adapter.* The second argument, any closed term. The kernel checks it has the adapter's type when it
+  checks the theorem's type. Its **hash** is sha256 over the term's hash and, sorted, the name hash and content
+  hash of every declaration of the stranger's it depends on (found by walking the terms; a trusted declaration
+  depends on trusted ones only and is not entered). Two statements with one adapter hash apply their slots to the
+  same term under the same definitions. If that closure holds an `opaque` constant (which is also what a `partial`
+  function becomes), the export is refused: its value would be hidden from the statement. The adapter is
+  **rendered** for the page by a fixed printer over kernel terms (applications, binders, literals, projections;
+  output and depth bounded, a cut marked): no source is read, and binder names, which the hash does not cover,
+  are shown only when they are plain identifiers.
+* (e) *Axioms.* File rule 9, of the whole file: the statement, the adapter and the proof alike. nanoda is given
+  the same list with `unpermitted_axiom_hard_error`.
+
+Then both kernels check the normal form: `leanchecker --from-export` must exit 0 saying "Lean default kernel
+accepts the solution", and `nanoda_bin` must exit 0 with no errors. The proof may use anything: the kernels check
+it. The signer accepts when the bound slot is the descriptor's, the level is bytecode, and the adapter is the
+descriptor's (or the descriptor says `any`).
+
+**What does not matter to a kernel, checked anyway.** `@[implemented_by]` and `@[extern]` are not in an export: a
+kernel sees the definition's value, and so does the adapter's hash (fixture `ImplementedBy`: the replacement
+function is not even in the file). Reducibility hints are part of a declaration's hash: for a trusted name they must
+be the pinned ones; for a stranger's they only steer unfolding. Universe levels: the theorem and `Bounty.Target`
+have no parameters, the slot, `ofBuild` and the build no levels.
+
+**Sandboxes and limits.** Each of the three programs runs in a fresh container of §3.6 (no network, read-only
+root and input, uid 65534, no capabilities), one after another, with limits well under a build's:
+
+| | CPU | memory (tmpfs included) | wall | processes |
+|---|---|---|---|---|
+| binding program (Node) | 300 s | 3 GB | 900 s | 64 |
+| each kernel | 900 s | 6 GB | 2700 s | 64 |
+| a build (§3.6), for comparison | (wall only) | 16 GB | 3600 s | 512 |
+
+Measured on the farm's exports (84 to 101 MB): binding 7 to 9 s and 0.5 GB; Lean's kernel 51 s and 0.3 GB; nanoda
+36 s and 0.2 GB; a whole check about 100 s. A limit in CPU seconds does not depend on how busy the machine is, so
+running out of CPU or memory is a **final refusal** (the prover can test against the same limits beforehand); only
+our wall clock or a sandbox that did not start is an error, retried. If Lean's kernel accepts and nanoda refuses,
+the verdict is a refusal too (both must accept), with the log kept for the owner: a stranger's file must not be
+able to hold a queue open by making two kernels disagree. A kernel is separated from the binding program and from
+the other kernel by containers, so one exploited parser cannot write another's answer.
+
+**Preflight** (`sign.mjs preflightData`), with no package: the descriptor must name a pinned standard, its table,
+one of its slots and this checker's environment; the signer reads the program's code from the chain itself
+(finalized) and its digest must be the descriptor's (else `refused`, `CHAIN_DIFFERS`: a statement is preflighted
+about the code that is on chain now); it scans the build as §3.4 does (`NOT_SBPF_V3`, `UNMODELLED_SYSCALL`), makes
+the build's table, and signs a tagged preflight record (§9.4's four keys): `standard`, `slot`, `level: "bytecode"`,
+`adapter` (the hash, or `"any"`), `x_s_sha256` the build table's hash, `kernel_print` the statement in the
+standard's own names, `chain_match: "match"`. After that the statement is about the named code whatever the chain
+does later, as in §3.3.
+
+**What replaces the vacuity probes.** The probes of §3.4 elaborate `Target` and its negation with Lean's
+automation. Here that would mean loading a stranger's declarations into an elaborator, which this path exists to
+avoid, so no probe runs. What they were for, and what stands in:
+
+* `REFUTED` warned a sponsor that nobody could win. A standard slot of some program is false more often than not
+  (that is what an unproven row means), and a false statement gets no accepted export. Nothing is lost that a
+  record could carry.
+* `TRIVIAL` warned that the statement says nothing. A standard-slot statement has two free parts. *The program*
+  is the bytes on chain, not anyone's choice: if a slot holds of a program because the program does nothing, that
+  is a true and relevant fact about it. *The adapter* is the one place a statement can be made empty (an adapter
+  no account matches). Against that: the bounty can fix the adapter, and should (`ANY_ADAPTER` is flagged); the
+  adapter is rendered from the kernel term on the page with its hash; the top tier needs one adapter across the
+  seven slots, and the slots constrain each other (an adapter empty for custody is the same adapter solvency and
+  exit are read through). None of this is a mechanical verdict, and the page does not present it as one.
+* Designed, not built: a *triviality certificate*. With the same machinery anyone could upload an export of
+  `∀ sem, <slot> sem A` for an adapter hash (the slot holds of every program under this adapter); the binding
+  program would recognise that shape and the checker would sign a record that flags every property using that
+  adapter. It turns the probe into a proof anyone can supply, and needs a record kind of its own.
+
+`NO_SANITY`/`NO_SATISFIABLE` do not apply: the hypotheses are the standard's, and their witnesses are the
+standard's business (§9.4), not each statement's.
+
+**Abuse that is left: resource exhaustion.** Nothing uploaded is run, so what a stranger can spend is the checker's
+time and the backend's disk.
+
+* An upload exists only for an on-chain `Submit` by its wallet (the commitment binds the bytes), within the reveal
+  window, at most 48 MB, from one address at a time (4 uploads at once in all).
+* At most 2 exports of one wallet and 32 in all wait for a check (`DATA_QUEUE_MAX`); beyond that the upload is
+  refused, and it can be tried again within its window. The global bound can be filled by many wallets; each
+  costs its transaction, and a refused or unrevealed commitment only lapses, as before.
+* After an export of a wallet is refused, that wallet's next export is taken only after 10 minutes, doubling with
+  each refusal within a day, a day at most. `lf-prove verify` exists so that an honest prover is never refused.
+* A refused export's bytes are deleted from the volume; an accepted one's are kept.
+* Descriptors: 12 in ten minutes from one address, only for programs listed in the directory (which has its own
+  limits and has read the chain), at most 16 waiting for a preflight; the decoding is made once per code, and a
+  program over 1 MB is refused.
+* A check that ends in an error is retried at most five times, as before; CPU and memory exhaustion are not
+  errors.
+
+**Records.** A check record of this path carries five more keys after `tools` (`CHECK_KEYS_STD`): `standard`,
+`slot`, `level`, `adapter` (what the export was bound to) and `adapter_text_sha256` (the rendering, kept by the
+backend at `/api/adapters/:sha256`). `tools` is `{bind, leanchecker, nanoda}`; `archive_sha256` is the upload's,
+`export_sha256` the normal form's, `log_sha256` the three programs' output (`/api/logs/:hash`). Other records are
+byte for byte as before. The job for an export goes straight to the signer (`role: "sign"`, with the descriptor):
+there is no build host on this path. A job that carries neither the descriptor nor the package of the bounty's
+statement gets no record at all (a compromised backend cannot turn an honest export into a signed "not a
+tar archive").
+
+**API.** `POST /api/standard-statements` (the descriptor as JSON) → `{statement_hash, job, post: {statement_hash,
+env_hash, build_hash, program_id}}`; `POST /api/submissions/:bounty/:index/archive` takes an export (gzip) when
+the bounty's statement is a descriptor; `GET /api/adapters/:sha256`; `/api/config` has `data_checking` and
+`data_limits`; internal: `POST /internal/files?kind=log|adapter`.
+
+**The prover's side** (`scripts/lf-prove.mjs`, README): `init` puts the pinned standard and the decoding of the
+program's code into a Lake project; `export` builds a module, exports `Solution.target`, compresses it and writes
+a manifest (the upload's sha256, the slot and adapter it binds to); `verify` runs the three programs with the
+checker's arguments and limits, directly or (`--docker`) in the checker's own sandbox; `adapter` prints an
+adapter's hash and rendering; `statement` makes a descriptor from the chain. The tool makes the trusted table from
+the prover's own environment and refuses to go on unless its hash is the pinned one, which is also the check that
+the project is built with the pinned toolchain and kit.
+
+**The trust argument.**
+
+*Trusted now, for a verdict of this path:*
+
+1. **Two kernels and their readers**: `leanchecker --from-export` (Lean 4.36.0's kernel, its export reader and
+   its replay) and `nanoda_bin` 0.4.17. Both must accept. They read only our normal form.
+2. **The binding program** (`bind.mjs`, under 600 lines of Node with no dependencies, and Node itself): that it
+   reads a record the way the kernels do, hashes what it says it hashes, and applies the rules above. It is the
+   one new piece of trusted code, and it is where a mistake would be a wrong verdict rather than a crash.
+3. **The trusted tables and how they are made**: the pinned standard's files (their hashes in `standards.json`),
+   the environment image (Lean, the kit, lean-svm at pinned commits), `leanexport`, the kit's `spec-gen.mjs` (that
+   its numerals are the program's instructions; the same generator the source path trusts), and Lean's elaborator
+   on those two inputs of ours. The standard's table is pinned by hash and reproducible; the build's table is
+   reproducible from the bytes.
+4. **The read of the chain**: the signer's RPC node, for the program's code (compared with the hash in the
+   statement) and for the bounty and the `Submit` (as before).
+5. As before: the checker key, the standard's own definitions and assumptions (§9.4), the kit's sBPF model.
+
+*No longer trusted on this path:* anything from a prover or a sponsor as code. No upload is elaborated, built,
+imported or run; no `.olean` is read; no statement package exists. The sandbox is no longer what stands between a
+stranger's program and this machine: it contains fixed programs reading data, and guards against a bug in a
+reader. The build host is not involved. The backend still cannot forge a verdict (it does not hold the key), and
+on this path cannot make the checker build anything.
+
+*What a second party needs to reproduce a verdict offline:* the upload (the record's `archive_sha256`; the backend
+keeps accepted ones), the descriptor (public, hashes to the bounty's `statement_hash`), this repository at the
+record's `checker_commit` (the binding program, `standards.json`, the pinned standard's files), the official Lean
+4.36.0 release and the kit at the pinned commit (to make the standard's table and compare its hash with
+`trusted`), and the program's bytes (from any node, or any copy whose digest is `code_sha256`; to make the build's
+table). Then `bind.mjs check` must print the record's slot, adapter and `export_sha256`, and the two kernels must
+accept the normal form. `scripts/lf-prove.mjs verify` does this in one command for a prover; nothing in it needs
+the checker, its key, the backend or Docker.
+
+**What is not sound, or not known to be.**
+
+* *A name a kernel treats specially that is neither in the pinned environment nor on the list of rule 10.* A
+  stranger could then declare it with a body of their choosing, and that kernel might compute with its built-in
+  meaning. The list is written from the kernels' documented extensions (literal arithmetic, strings, native
+  evaluation), not derived from their source; both kernels would have to be misled the same way.
+* *The readers agree.* The binding program and the two kernels each parse the normal form. The format is small
+  and the normal form has one spelling, but that the three read every record alike is tested (the farm's seven
+  exports, the fixtures), not proven.
+* *Trailing zeros.* The build's table is kept by the code's digest with trailing zeros trimmed, as the directory
+  compares builds. Two deployments that differ only in zeros after the file share a table; the generator reads
+  the file's own section table, so they decode alike unless a section lies in those zeros.
+* *Rendering.* The printer is plain and verbose (it prints `OfNat.ofNat Nat 1 (instOfNatNat 1)` for `1`), and cuts
+  long adapters. The hash covers everything; the page may not show everything.
+* **No slot of the Farm Safety Standard is proven of a build yet.** The reference farm's seven proofs are of its
+  Lean source (`ofSource`), so they stay on the source path; on this path they are refused, and that is tested.
+  The path is exercised end to end, through both kernels and the signer, with a stand-in standard
+  (`checker/corpus/standards/demo-sem-v0`) whose slot is provable of a small build, and the binding rules are
+  exercised on the farm's seven real exports under the test flag (each binds to its slot, one adapter hash, both
+  kernels accept: `node checker/test/data.mjs --farm DIR`).
+
+**Tests.** `node checker/test/bind.mjs` (no Docker, no Lean; 92 cases): the honest export and three honest
+variants bind; every attack below is refused for the reason expected. From Lean builds (`test/fixtures/src`):
+`sorry`; the statement as an axiom; `native_decide`; a slot of the same last names in another namespace; a
+one-component name that reads like the slot's; the slot inside a larger statement; `ofBuild` of the prover's own
+program; a function of the prover's own in `ofBuild`'s place; a source statement; an adapter reading an `opaque`
+constant or a `partial` function; a universe-polymorphic theorem. By editing records: the slot, `ofBuild`, the
+build, `Nat.add`, an inductive type, a recursor redefined under their names; `propext` with another type; a new
+axiom; the theorem as an axiom, a definition, an opaque constant; a declaration left out; a declaration given
+twice; unsafe and partial declarations; a quotient of the stranger's; a specially treated name; `Bounty.Target`
+opaque or universe-polymorphic; the slot applied to one or three arguments or with a universe level; a loose bound
+variable; and malformed files: empty, not JSON, a last line that does not end, no meta line, another format or
+toolchain, unknown and `mdata` records, extra and missing keys, string, negative, fractional, forward and skipped
+indices, oversized numbers and numerals, a lone surrogate, invalid UTF-8, a line nested 10,000 deep, an over-long
+line, an over-size file, a gzip bomb, a truncated gzip; and two files spelled unlike the exporter (a repeated key;
+`1.0`, `0e0`, spaces, an escaped letter), which must give the exporter's own normal form.
+`node checker/test/data.mjs` (Docker): the standard's table made in the sandbox is the pinned one; preflights and
+their refusals; under an allow-list that lists nobody an honest export is accepted and its Award due; `sorry`
+refused by the binding program; a well-formed export with a wrong proof refused by Lean's kernel; a kernel out of
+memory is a final refusal; a fixed adapter. `node server/test/data.mjs`: the backend's routes, bounds, the wait
+after a refusal, the directory.
 
 ---
 
@@ -986,6 +1303,8 @@ never crash-test production.
 | GET | `/api/bounties?state=&kind=&program=&wallet=` | list with live reward; `wallet`: the bounties it sponsored or committed to, with `mine: {sponsor, claims}` |
 | GET | `/api/bounties/:bounty` | detail: fields, live reward, submissions and their status, verdicts, preflight record |
 | POST | `/api/statements` | upload a package (`.tar.gz` ≤ 5 MB), optionally signed by a wallet (headers `X-Wallet`, `X-Signature`, §3.11) → `{statement_hash, job, waiting}`; starts preflight, or stores the package to wait (`job: null`, `waiting`: the note to show) |
+| POST | `/api/standard-statements` | a standard-slot statement as JSON (§3.12: no package; the program must be listed) → `{statement_hash, job, post}`; starts its preflight for anyone |
+| GET | `/api/adapters/:sha256` | an adapter as the binding program rendered it (text), named by an accepted record of §3.12 |
 | GET | `/api/allowed?wallet=` | `{allowed}`: does the checker build for this wallet (§3.11) |
 | GET | `/api/statements/:hash` | file list and sources, preflight record, the kernel's print, `subject` (`bytecode` or `model`) |
 | GET | `/api/statements/:hash/package` | the package as uploaded (for `checker/local-check.sh`) |
@@ -1005,6 +1324,7 @@ never crash-test production.
 | GET | `/internal/files/:sha256` | a package (`statement_file`: the sha256 of its `.tar.gz`; `statement_hash` is a manifest hash), archive, export or log |
 | POST | `/internal/jobs/:id/export` | build host: `application/octet-stream`, headers `X-Exit-Code` and `X-Log-Length`, the body the build log (≤ 8 MiB) followed by the export (≤ 2 GB; empty: none) → `{ok, log_sha256, export_sha256}` (`null`: no export); the job moves to the signer |
 | PUT | `/internal/allow` | the checker's allow-list, JSON `{wallets: [base58]}` (§3.11) → `{ok, wallets}`; jobs are then made for stored uploads that now pass |
+| POST | `/internal/files?kind=log\|adapter` | signer, data-only path (§3.12): a check's log or an adapter's rendering (≤ 1 MiB) → `{ok, sha256}`; a job of that path carries `descriptor` and goes to `role=sign` only |
 | POST | `/internal/jobs/:id/result` | signer: JSON `{record, verdict_hash, signature, checker}` (§3.8) → `{ok, hash}`. Accepted only if signed by the checker in force, chained onto the last stored record (the signer reads it from `/api/verdicts?limit=1` before each job), and about this job's bounty, index and archive (or statement). The signer sends an Award only after its record is stored, and takes a record the backend refused back out of its log; the backend learns of Awards from the chain |
 
 One client implements this for both sides, `api()` in `checker/common.mjs`: the build host and the signer use it,
@@ -1437,6 +1757,15 @@ like any other, under `Bounty/`, and must pass the lint). One word left the lint
 was pinned: `init`, which the standard uses as a constructor's name (`Reach.init`). As an attribute it can only be
 written inside `@[…]`, where the lint's list of allowed attributes decides, or after the command `attribute`,
 which stays refused, as do `initialize` and `builtin_initialize` (`checker/test/api.mjs` has the cases).
+
+**Data-only slots (§3.12).** A statement may also be a descriptor (the standard, the slot, the program's code by
+hash, an adapter's hash or `any`) with proofs uploaded as exports. Its preflight record carries the same four keys
+(`level` is always `bytecode`; `adapter` may be the word `any`), and the accepted check record carries what the
+binding program bound the export to: `standard`, `slot`, `level`, `adapter`, and the hash of the adapter's
+rendering. The directory takes the slot from the two records (they must agree), the adapter from the check record,
+and shows the property only on the row of the program and cluster the descriptor names, with the build verdict
+of the descriptor's code digest against the chain. The adapter shown is the binding program's rendering of the
+kernel term, not a source file.
 
 **Pinning.** A standard with `"files": {}` fills no slot (the page says so). `farm-safety-v1.1` is pinned since
 2026-12-09 from `farm/standard/` (three files: `Bounty/FarmSafety.lean`, `Bounty/FarmSafety/Chain.lean`,

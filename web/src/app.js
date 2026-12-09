@@ -8,6 +8,7 @@ import { Connection, Keypair, PublicKey, SystemProgram, Transaction, Transaction
 import { getWallets } from "@wallet-standard/app";
 import * as M from "./market.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "./pkg.js";
+import { descriptor as stdDescriptor, descriptorHash } from "./standard.js";
 import { farmPage } from "./farmpage.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
@@ -312,7 +313,11 @@ function renderBounty() {
   const files = st?.files || [];
   const tabs = [["kernel", "Kernel's view"], ...files.filter((f) => f.text != null || f.path === "program.so").sort((x, y) => (x.path === "Bounty.lean" ? -1 : y.path === "Bounty.lean" ? 1 : x.path.localeCompare(y.path))).map((f) => [f.path, f.path])];
   const chainMatch = pf?.chain_match;
-  const band = subject === "bytecode"
+  const dat = st?.data || b.statement?.data || null; // a standard-slot statement (no package): DESIGN.md §3.12
+  const band = dat ? `<div class="kindband"><span class="chip bytecode">bytecode</span><div><b>A slot of ${esc(dat.standard)}, of the program's bytes on chain.</b><p>The statement is a few fields, not a package: slot <b>${esc(dat.slot)}</b> of program <code>${short(dat.program)}</code> (${esc(dat.cluster)}),
+       whose code was ${dat.code_length} bytes with sha256 <code>${shortHash(dat.code_sha256)}</code> at preflight, ${dat.adapter === "any" ? "with <b>any adapter</b>: the prover brings it, and the record shows which" : `with the adapter whose hash is <code>${shortHash(dat.adapter)}</code>`}.
+       A proof is uploaded as an <b>export</b>, which the checker reads as data: nothing a prover uploads is built or run, so checking this bounty is open to any wallet.</p></div></div>`
+    : subject === "bytecode"
     ? `<div class="kindband"><span class="chip bytecode">bytecode</span><div><b>A statement about the deployed build.</b><p>It speaks of the exact <code>program.so</code> whose sha256 is pinned in the bounty (<code>${shortHash(b.build_hash)}</code>), under the kit's sBPF v3 model.
        ${chainMatch === "match" ? "At preflight the program on chain was this build, followed by zeros." : chainMatch === "differs" ? '<span class="bad">At preflight the program on chain was not this build.</span>' : "The program on chain was not compared at preflight."} An upgrade later does not change what the statement is about.</p></div></div>`
     : subject === "source" ? `<div class="kindband model"><span class="chip source">source level</span><div><b>A statement about the program's Lean source, not the deployed bytes.</b><p>A slot of the standard applied to a Lean source (<code>ofSource</code>). A proof shows the source has the property; it does not show that a compiled program does what the source says, and it never counts towards the top tier.
@@ -335,8 +340,8 @@ function renderBounty() {
     const mine = me && (s.prover === me || s.payee === me), canReveal = s.status === "committed" && s.reveal_by > now();
     return `<tr><td class="num">#${s.index}</td><td>${acctLink(s.payee)}${mine ? ' <span class="chip">you</span>' : ""}</td><td class="hide-s">${rel(s.time)}</td>
       <td>${pill(s.status)}${s.status === "committed" ? `<br><small class="note">reveal ${clock(s.reveal_by)}</small>` : ""}${s.waiting ? `<br><small class="note">${esc(s.waiting)}</small>` : ""}${s.verdict?.reason ? `<br><small class="note">${esc(s.verdict.reason)}</small>` : ""}</td>
-      <td>${s.verdict ? `<button class="linkbtn" data-record="${s.verdict.hash}">record</button>${s.verdict.log_sha256 ? ` · <a href="${API}/api/logs/${s.verdict.log_sha256}" target="_blank" rel="noopener">log</a>` : ""}` : ""}
-        ${canReveal && (mine || myPending.some((p) => p.index === s.index)) ? `<button class="smallbtn" data-reveal="${s.index}">Upload archive</button>` : ""}
+      <td>${s.verdict ? `<button class="linkbtn" data-record="${s.verdict.hash}">record</button>${s.verdict.log_sha256 ? ` · <a href="${API}/api/logs/${s.verdict.log_sha256}" target="_blank" rel="noopener">log</a>` : ""}${s.verdict.adapter_text_sha256 ? ` · <a href="${API}/api/adapters/${s.verdict.adapter_text_sha256}" target="_blank" rel="noopener" title="adapter ${esc(s.verdict.adapter || "")}">adapter</a>` : ""}` : ""}
+        ${canReveal && (mine || myPending.some((p) => p.index === s.index)) ? `<button class="smallbtn" data-reveal="${s.index}">Upload ${dat ? "export" : "archive"}</button>` : ""}
         ${s.archive_sha256 && b.state === "closed" ? ` · <a href="${API}/api/archives/${s.archive_sha256}">archive</a>` : ""} ${txLink(s.sig)}</td></tr>`;
   }).join("");
   const events = [
@@ -345,7 +350,8 @@ function renderBounty() {
     ...(b.topups || []).filter((e) => e.sig === b.posted?.sig).map((e) => ({ t: e.time, html: `Funded with ${amount(e.amount, b.kind)}`, sig: e.sig })),
     ...(b.verdicts || []).map((r) => ({ t: JSON.parse(r.record).finished || r.at, html: `Checker: #${r.index} ${pill(r.result)}`, rec: r.hash })),
   ].sort((x, y) => (y.t ?? 0) - (x.t ?? 0));
-  const cmd = `curl -fo statement.tar.gz ${API || location.origin}/api/statements/${b.statement_hash}/package\nchecker/local-check.sh statement.tar.gz solution.tar.gz`;
+  const cmd = dat ? `node scripts/lf-prove.mjs init PROJECT --standard ${dat.standard} --program ${dat.program} --cluster ${dat.cluster}\nnode scripts/lf-prove.mjs export PROJECT YourModule --standard ${dat.standard} --out upload.ndjson.gz\nnode scripts/lf-prove.mjs verify upload.ndjson.gz --project PROJECT --standard ${dat.standard}`
+    : `curl -fo statement.tar.gz ${API || location.origin}/api/statements/${b.statement_hash}/package\nchecker/local-check.sh statement.tar.gz solution.tar.gz`;
   $("bounty").innerHTML = `
     <a class="back" href="#bounties">← All bounties</a>
     <div class="bhead"><h1>${esc(titleOf(b))}</h1>
@@ -397,6 +403,7 @@ function renderBounty() {
       </aside>
     </div>`;
   const fileBody = (k) => {
+    if (k === "kernel" && dat) return pf?.kernel_print ? `<pre class="src kernel">${esc(pf.kernel_print)}</pre><p class="note">The standard's own constants, applied to the decoding of the program's code, which the checker made itself from the bytes on chain. An accepted export proves exactly this, with the adapter its record names.</p>` : `<pre class="src">The statement is printed with the preflight.</pre>`;
     if (k === "kernel") return pf?.kernel_print ? `<pre class="src kernel">${esc(pf.kernel_print)}</pre><p class="note">Printed by nanoda from the statement's own export: what the kernel checks a proof against. The sources are in the other tabs.</p>` : `<pre class="src">${st ? "The kernel's print arrives with the preflight." : "–"}</pre>`;
     const f = files.find((x) => x.path === k);
     if (k === "program.so") return `<div class="facts"><div><span>program.so</span><b>${(f.size / 1024).toFixed(1)} KiB</b></div><div><span>sha256</span><b><code>${esc(f.sha256)}</code></b></div></div><p class="note">The statement generates <code>Bounty/Built.lean</code> from these bytes (the kit's <code>spec-gen.mjs</code>).</p>`;
@@ -444,7 +451,10 @@ function openSubmit(b, index = null) {
   $("arcInfo").innerHTML = ""; $("subInfo").innerHTML = ""; $("arcFile").value = "";
   $("payeeField").hidden = index != null;
   $("payee").value = user ? (b.kind === "lean" ? ataOf(user, C.lean_mint).toBase58() : user.toBase58()) : "";
-  if (user && invited === false) $("subInfo").innerHTML = `<div class="msg warn">This wallet is not invited to the devnet beta's checker: your proof will be committed and stored, then it waits (${esc(WAITING())}).</div>`;
+  const isData = !!b.statement?.data;
+  $("arcDrop").querySelector("b").textContent = isData ? "Choose the export" : "Choose the archive";
+  $("arcDrop").querySelector("span").textContent = isData ? `the .ndjson.gz that scripts/lf-prove.mjs export wrote (${(C.data_limits?.export_gz ?? 48 << 20) >> 20} MB at most)` : "a .tar.gz of Solution.lean and Solution/**/*.lean";
+  if (user && invited === false && !isData) $("subInfo").innerHTML = `<div class="msg warn">This wallet is not invited to the devnet beta's checker: your proof will be committed and stored, then it waits (${esc(WAITING())}).</div>`;
   subStep(0);
   renderSubmit();
   $("submitDialog").showModal();
@@ -458,6 +468,16 @@ function renderSubmit() {
 }
 dropZone($("arcDrop"), $("arcFile"), async (file) => {
   try {
+    if (sub.b?.statement?.data) {
+      // a standard-slot bounty takes an export: hashed here, read by nobody but the checker's binding program
+      const bytes = new Uint8Array(await file.arrayBuffer()), max = C.data_limits?.export_gz ?? 48 << 20;
+      if (!isGzip(bytes)) throw new Error("not a gzip file: choose the .ndjson.gz that scripts/lf-prove.mjs export wrote");
+      if (bytes.length > max) throw new Error(`over ${max >> 20} MB compressed`);
+      sub.file = { bytes, sha256: M.hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))) };
+      $("arcInfo").innerHTML = `<div class="msg ok">An export, ${(bytes.length / 1048576).toFixed(1)} MB · sha256 <code>${shortHash(sub.file.sha256)}</code>. Check it first with <code>scripts/lf-prove.mjs verify</code>: a refused export makes this wallet wait before its next one.</div>`;
+      subStep(1); renderSubmit();
+      return;
+    }
     const f = await readFile(file, LIMITS.archive);
     const files = checkArchive(f.entries);
     sub.file = f;
@@ -503,7 +523,7 @@ $("subGo").onclick = () => runButton($("subGo"), async () => {
       const r = await postGzip(`/api/submissions/${b.address}/${index}/archive`, f.bytes);
       subStep(4);
       $("subInfo").innerHTML = r.waiting ? `<div class="msg warn">Revealed as #${index} at ${date(r.receipt.uploaded)} and stored: ${esc(r.waiting)}.</div>`
-        : `<div class="msg ok">Revealed as #${index} at ${date(r.receipt.uploaded)}. The checker builds it next; its verdict appears on the bounty page.</div>`;
+        : `<div class="msg ok">Revealed as #${index} at ${date(r.receipt.uploaded)}. The checker ${b.statement?.data ? "reads it as data and runs both kernels on it" : "builds it"} next; its verdict appears on the bounty page.</div>`;
       $("subGo").hidden = true;
       setTimeout(() => { $("subGo").hidden = false; }, 4000);
       break;
@@ -535,6 +555,37 @@ dropZone($("pkgDrop"), $("pkgFile"), async (file) => {
   } catch (e) { $("pkgInfo").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; }
   renderPost();
 });
+// A standard-slot statement (DESIGN.md §3.12): a few fields instead of a package. The program's code is the one the
+// directory last read (the program must be listed); the checker's preflight reads the chain itself.
+async function useStandardSlot() {
+  Object.assign(post, { file: null, pkg: null, statement: null, pf: null, waiting: null, signed: false });
+  $("pkgInfo").innerHTML = ""; $("pfInfo").innerHTML = ""; $("terms").hidden = true;
+  try {
+    const program = $("sdProgram").value.trim(), cluster = $("sdCluster").value, adapter = $("sdAdapter").value.trim().toLowerCase() || "any";
+    const dir = await getJson("/api/programs"), id = dir.standard?.id, std = dir.standard?.data?.[id];
+    if (!std) throw new Error("no standard takes statements without a package here yet");
+    if (!M.isKey(program)) throw new Error("the program is not an address");
+    let row; try { row = (await getJson(`/api/programs/${program}?cluster=${cluster}`)).program; } catch { throw new Error("that program is not listed on that cluster: list it on the front page first"); }
+    if (!row.facts?.code_sha256) throw new Error("the program's code has not been read yet: try again in a minute");
+    const env = C.environments[0];
+    const d = stdDescriptor({ standard: id, trusted: std.trusted, slot: $("sdSlot").value, cluster, program, code_sha256: row.facts.code_sha256, code_length: row.facts.code_length, adapter, env: env.name });
+    const r = await (await fetch(`${API}/api/standard-statements`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(d) })).json();
+    if (r.error) throw new Error(r.error);
+    if (r.statement_hash !== descriptorHash(d)) throw new Error("the backend answered with another statement hash");
+    Object.assign(post, { pkg: { statementHash: r.statement_hash, buildHash: d.code_sha256, meta: { program, env: env.name, cluster }, files: [], data: d }, statement: r.statement_hash });
+    $("pkgInfo").innerHTML = `<div class="msg ok">Slot <b>${esc(d.slot)}</b> of ${esc(id)}, of program <code>${short(program)}</code> (${esc(cluster)}): ${d.code_length} bytes, sha256 <code>${shortHash(d.code_sha256)}</code> · ${adapter === "any" ? "any adapter" : `adapter <code>${shortHash(adapter)}</code>`} · statement <code>${shortHash(r.statement_hash)}</code></div>
+      ${adapter === "any" ? `<div class="msg warn">With <b>any adapter</b>, the first proof under any adapter wins, a degenerate one included (an adapter that leaves the real vault out can make a slot easy). To pay for a proof about the accounts you mean, fix the adapter: <code>scripts/lf-prove.mjs adapter</code> prints its hash.</div>` : ""}`;
+    postStep(1);
+    pollPreflight(++post.polling);
+  } catch (e) { $("pkgInfo").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; }
+  renderPost();
+}
+if ($("sdGo")) $("sdGo").onclick = () => useStandardSlot();
+async function fillStandardSlots() {
+  if (!$("sdSlot") || $("sdSlot").options.length) return;
+  try { const dir = await getJson("/api/programs"), std = dir.standard?.data?.[dir.standard?.id]; $("sdBox").hidden = !std; if (std) $("sdSlot").innerHTML = Object.entries(std.slots).map(([k, v]) => `<option value="${esc(k)}">${esc(k)} ${esc(v.title)}</option>`).join(""); } catch {}
+}
+
 /** Uploads the chosen package, signed by the connected wallet when it can sign a message (that signature is what
  * ties the package to a wallet for the checker's allow-list), then follows its preflight. */
 async function uploadPackage() {
@@ -557,7 +608,7 @@ async function pollPreflight(n) {
         if ($("pkgSign")) $("pkgSign").onclick = () => uploadPackage().catch((e) => { $("pfInfo").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; });
         $("terms").hidden = false;
         renderPost();
-      } else $("pfInfo").innerHTML = `<div class="msg"><span class="spin"></span>Waiting for the checker's preflight (${esc(s.job_state || "queued")}). It builds the statement, has both kernels check it, and probes it for 120 s each way: usually a few minutes.</div>`;
+      } else $("pfInfo").innerHTML = `<div class="msg"><span class="spin"></span>Waiting for the checker's preflight (${esc(s.job_state || "queued")}). ${post.pkg?.data ? "It reads the program's code from the chain and decodes it: a minute or two." : "It builds the statement, has both kernels check it, and probes it for 120 s each way: usually a few minutes."}</div>`;
     } catch (e) { $("pfInfo").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; }
     await sleep(post.waiting ? 15000 : 4000);
   }
@@ -574,7 +625,7 @@ function renderPost() {
   const pf = post.pf, go = $("postGo");
   if (pf) {
     postStep(2);
-    $("pfInfo").innerHTML = `<div class="msg ${pf.result === "refused" ? "bad" : "ok"}">${pf.result === "refused" ? `Refused: ${esc(pf.reason)}` : "Both kernels accept the statement."} ${kindChip(pf.subject)}</div>
+    $("pfInfo").innerHTML = `<div class="msg ${pf.result === "refused" ? "bad" : "ok"}">${pf.result === "refused" ? `Refused: ${esc(pf.reason)}` : post.pkg?.data ? "The code on chain is the code this statement names, and the checker has decoded it." : "Both kernels accept the statement."} ${kindChip(pf.subject)}</div>
       ${pf.kernel_print ? `<pre class="src kernel" style="max-height:200px">${esc(pf.kernel_print)}</pre>` : ""}${flagList(pf.flags)}
       ${pf.subject === "bytecode" && pf.chain_match === "differs" ? `<div class="msg bad">The program on chain is not the pinned build: a bytecode bounty needs a match to post.</div>` : ""}`;
     $("terms").hidden = !!postBlock();
@@ -795,7 +846,7 @@ function renderProgram() {
   const adapters = [...new Set(stdProps.map((x) => x.adapter))].map((hsh) => {
     const of = stdProps.filter((x) => x.adapter === hsh), files = new Map();
     for (const x of of) for (const fl of x.files || []) if (fl.path !== "Bounty.lean") files.set(fl.sha256 + fl.path, fl);
-    return { hash: hsh, slots: of.map((x) => x.slot), files: [...files.values()], inPlace: ![...files.values()].length };
+    return { hash: hsh, slots: of.map((x) => x.slot), files: [...files.values()], inPlace: ![...files.values()].length, text: of.find((x) => x.adapter_text)?.adapter_text ?? null };
   });
   const fileBlock = (fl) => `<details class="file" open><summary><code>${esc(fl.path)}</code> <small class="note">sha256 ${esc(fl.sha256.slice(0, 16))}… · ${fl.size} bytes</small></summary>${fl.text != null ? `<pre class="src">${esc(fl.text)}</pre>` : `<p class="note">Too large to show here: it is in the statement package.</p>`}</details>`;
   const adapterHtml = adapters.length ? `<div class="sec"><h2>The adapter</h2><div class="card panel">
@@ -803,7 +854,8 @@ function renderProgram() {
       ${p.adapters_differ ? `<div class="msg bad">The slots are proven with different adapters, so they are not properties of one thing. This program cannot be Pure until all of them use the same adapter.</div>` : ""}
       ${adapters.map((a) => `<div class="facts"><div><span>Adapter hash</span><b><code title="${esc(a.hash)}">${shortHash(a.hash)}</code></b></div><div><span>Used by</span><b>${esc(a.slots.sort().join(", "))}</b></div></div>
         <p class="note">The hash is in each of those slots' signed preflight records: the same hash means the same adapter files and the same named constants.</p>
-        ${a.files.length ? a.files.map(fileBlock).join("") : `<p class="note">This adapter is written inside the statement itself (<code>Bounty.lean</code>): open the statement of each slot below.</p>`}`).join('<hr style="border:0;border-top:1px solid var(--paper-3);width:100%">')}
+        ${a.text ? `<p class="note">This adapter came with a proof uploaded as an export. What follows is printed by the checker's binding program from the kernel's terms (no source was read; names of bound variables are labels): <a href="${API}/api/adapters/${esc(a.text)}" target="_blank" rel="noopener">the adapter as the kernel has it</a>.</p>`
+          : a.files.length ? a.files.map(fileBlock).join("") : `<p class="note">This adapter is written inside the statement itself (<code>Bounty.lean</code>): open the statement of each slot below.</p>`}`).join('<hr style="border:0;border-top:1px solid var(--paper-3);width:100%">')}
     </div></div>` : "";
   // what the code depends on from outside: the programs its build names, the mints named for it
   const d = p.depends, frz = (x) => (x == null ? '<span class="note">not read yet</span>' : x === "frozen" ? '<span class="good">frozen</span>' : x === "upgradeable" ? '<span class="bad">upgradeable</span>' : `<span class="warn">${esc(x)}</span>`);
@@ -925,7 +977,7 @@ async function refreshView(force = false) {
     if (v === "mine") await renderMine();
     if (v === "checker") await renderChecker();
     if (v === "treasury") await renderTreasury();
-    if (v === "post") renderPost();
+    if (v === "post") { renderPost(); fillStandardSlots(); }
   } catch (e) {
     if (v === "bounty") $("bounty").innerHTML = `<a class="back" href="#bounties">← All bounties</a><div class="empty-state">${esc(e.message)}</div>`;
     else if (v === "program") $("program").innerHTML = `<a class="back" href="#">← The directory</a><div class="empty-state">${esc(e.message)}</div>`;

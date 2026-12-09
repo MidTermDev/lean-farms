@@ -511,6 +511,14 @@
         <h3>New bounty</h3>
         <ol class="steps" id="postSteps"><li>Statement package</li><li>Preflight by the checker</li><li>Reward and expiry</li><li>One transaction</li></ol>
         <label class="drop" id="pkgDrop"><input type="file" id="pkgFile" accept=".gz,.tgz,application/gzip" hidden><b>Choose the package</b><span>or drop a .tar.gz here (5 MB at most)</span></label>
+        <details id="sdBox" hidden style="margin:10px 0"><summary><b>Or: a slot of the standard, of a listed program's bytes (no package)</b></summary>
+          <p class="note">The statement is the standard's slot applied to the program's code on chain. Proofs are uploaded as exports and checked as data, by anyone: nothing is built.</p>
+          <div class="field"><label for="sdSlot">Slot</label><select id="sdSlot"></select></div>
+          <div class="field" style="margin-top:8px"><label for="sdProgram">Program (listed in the directory)</label><input id="sdProgram" spellcheck="false" autocomplete="off"></div>
+          <div class="field" style="margin-top:8px"><label for="sdCluster">Cluster</label><select id="sdCluster"><option value="devnet">devnet</option><option value="mainnet-beta">mainnet-beta</option></select></div>
+          <div class="field" style="margin-top:8px"><label for="sdAdapter">Adapter hash (empty: any adapter, the prover's)</label><input id="sdAdapter" spellcheck="false" autocomplete="off" placeholder="64 hex digits"></div>
+          <button class="smallbtn" id="sdGo" type="button" style="margin-top:10px">Use this statement</button>
+        </details>
         <div id="pkgInfo"></div>
         <div id="pfInfo"></div>
         <div id="terms" hidden>

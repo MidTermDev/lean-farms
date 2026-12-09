@@ -76,6 +76,7 @@ const server = createServer(async (req, res) => {
     results[m[1]] = JSON.parse(body); last = results[m[1]].verdict_hash; res.end(JSON.stringify({ ok: true, hash: last }));
   }
   else if (req.method === 'PUT' && u.pathname === '/internal/allow') { allowSeen.push(JSON.parse(body).wallets); res.end(JSON.stringify({ ok: true })); }
+  else if (req.method === 'POST' && u.pathname === '/internal/files') { const h = put(body); (results.files ??= []).push({ kind: u.searchParams.get('kind'), sha256: h, type: req.headers['content-type'] }); res.end(JSON.stringify({ ok: true, sha256: h })); }
   else res.writeHead(404).end();
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -241,6 +242,35 @@ expect('allow-list: and checked: an accepted record', results[j1.id]?.record?.re
   runEnv = { ...env, LPM_STATE: join(scratch, 'state-std2') }; last = null;
   const c = await pf('pf-unpinned', 'std-bytecode');
   expect('standard: under a configuration that does not pin that standard, the same package gets no slot', c?.record?.result === 'ok' && !('standard' in c.record));
+}
+
+// ---- the data-only path (DESIGN.md §3.12) through `sign.mjs serve`: a statement that is a descriptor, a submission
+// that is an export. The allow-list lists one wallet, and it is not the prover's: nothing is built, so the jobs are
+// done all the same, and the only sandboxes are the binding program's and the kernels'. ----
+{
+  const D = await import('../data.mjs'), { digest } = await import('../../server/programdata.mjs');
+  const std = JSON.parse(readFileSync(join(root, 'corpus/standards.json'), 'utf8'))['demo-sem-v0'];
+  const so = Buffer.concat([readFileSync(join(root, 'corpus/statements/std-sem-bytecode/program.so')), Buffer.alloc(64)]), code = digest(so), program = k58();
+  const desc = { v: 1, kind: 'standard-slot', standard: 'demo-sem-v0', trusted: std.data.trusted, slot: 'S1', cluster: 'devnet', program, code_sha256: code.sha256, code_length: code.length, adapter: 'any', env: 'lean-4.36.0-kit-0.2.0' };
+  const upload = readFileSync(join(root, 'test/fixtures/demo-proof.ndjson.gz')), upSha = put(upload), dBounty = k58(), dPayee = k58(), hash = D.descriptorHash(desc);
+  const acc = Buffer.from(d); acc.writeUInt32LE(1, 12); Buffer.from(hash, 'hex').copy(acc, 272);
+  writeFileSync(join(scratch, 'chain-data.json'), JSON.stringify({ now, programs: { [program]: so.toString('base64') }, accounts: { [dBounty]: { owner: market, data: acc.toString('base64') } },
+    submits: { [`${dBounty}:0`]: { commitment: C.commitment(dBounty, dPayee, upSha), payee: dPayee, blockTime: now - 100, prover: N } } }));
+  runEnv = { ...allowEnv, LPM_CHAIN_FIXTURE: join(scratch, 'chain-data.json'), LPM_STANDARDS: join(root, 'corpus/standards.json'), LPM_STATE: join(scratch, 'state-data') };
+  queue.build.length = queue.sign.length = 0; last = null; results.files = [];
+  queue.sign.push({ id: 'pf-data', type: 'preflight', statement_hash: hash, descriptor: desc, statement_file: null, statement_auth: [] });
+  await run('sign.mjs', 'serve');
+  const p = results['pf-data'];
+  expect('data-only: a descriptor is preflighted with no package and no listed wallet (ok; standard, slot, bytecode level)', p?.record?.result === 'ok' && p.record.statement_hash === hash && p.record.standard === 'demo-sem-v0' && p.record.slot === 'S1'
+    && p.record.level === 'bytecode' && p.record.adapter === 'any' && p.record.chain_match === 'match' && Object.keys(p.record).join() === C.PREFLIGHT_KEYS_STD.join() && C.verifySigned(p));
+  queue.sign.push({ id: 'ck-data', type: 'check', bounty: dBounty, index: 0, statement_hash: hash, env_hash: envHash, archive_sha256: upSha, descriptor: desc, statement_auth: [],
+    upload_receipt: C.signReceipt({ bounty: dBounty, index: 0, archive_sha256: upSha, uploaded: now - 50 }, backend) });
+  await run('sign.mjs', 'serve');
+  const c = results['ck-data'];
+  expect('data-only: an export from a wallet that is not listed is checked: accepted, with what it was bound to in the record', c?.record?.result === 'accepted' && c.record.slot === 'S1' && c.record.level === 'bytecode' && /^[0-9a-f]{64}$/.test(c.record.adapter)
+    && c.record.tools.bind === 'accept' && c.record.tools.leanchecker === 'accept' && c.record.tools.nanoda === 'accept' && Object.keys(c.record).join() === C.CHECK_KEYS_STD.join() && C.verifySigned(c) && c.record.prev === p.verdict_hash);
+  expect('data-only: the log and the adapter\'s rendering reach the backend before the record, by the hashes the record names',
+    results.files.some((f) => f.kind === 'log' && f.sha256 === c?.record?.log_sha256) && results.files.some((f) => f.kind === 'adapter' && f.sha256 === c?.record?.adapter_text_sha256 && /Demo\.adapter/.test(files.get(f.sha256).toString())));
 }
 server.close(); rmSync(scratch, { recursive: true, force: true });
 process.exit(ok ? 0 : 1);
