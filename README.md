@@ -51,7 +51,9 @@ To invite a wallet, add its address to `~/.config/lean-proof-market/devnet/allow
 per line). The checker reads the file again for every job and tells the backend; uploads of that wallet that were
 waiting are then checked.
 
-To check the checker yourself: `node scripts/watch.mjs --rpc <a devnet RPC URL> --api https://lpm-api-production.up.railway.app --market DV2gez4b5g35QkViJkAH4yju9rQJAAqWUC5rZ97oAhzJ --config GWdY798feiFuXCmGT4YUQffEoNjvZzrHtPEyRdtYw4qs --once`.
+To check the checker yourself: `node scripts/watch.mjs --rpc <a devnet RPC URL> --api https://lpm-api-production.up.railway.app --market DV2gez4b5g35QkViJkAH4yju9rQJAAqWUC5rZ97oAhzJ --config GWdY798feiFuXCmGT4YUQffEoNjvZzrHtPEyRdtYw4qs --from 1796783000 --once`
+(`--from`: the published record log begins on 2026-12-09; the config's few earlier Awards were made by test runs
+against a local backend and are counted, not checked).
 
 ## Tests
 

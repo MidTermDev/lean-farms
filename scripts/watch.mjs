@@ -7,7 +7,10 @@
 // next_from, after the veto window). It trusts the backend for nothing it can check.
 //
 //   node scripts/watch.mjs --rpc URL --api URL --market PROGRAM --config CONFIG [--once] [--interval 60] [--webhook URL]
-//   (or RPC_URL, API_URL, MARKET_PROGRAM, MARKET_CONFIG, WEBHOOK_URL in the environment)
+//                          [--from UNIX_TIME]
+//   (or RPC_URL, API_URL, MARKET_PROGRAM, MARKET_CONFIG, WEBHOOK_URL, WATCH_FROM in the environment)
+// --from: Awards before that time are counted but not checked (a config whose first Awards were made by test runs
+// against another backend, whose record log is not the one published now).
 //
 // Exit code with --once: 0 when everything matches, 1 when there is an alert, 2 when it could not check.
 
@@ -17,6 +20,7 @@ import * as M from "../web/src/market.js";
 const arg = (name, envName) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : process.env[envName]; };
 const RPC_URL = arg("rpc", "RPC_URL"), API = (arg("api", "API_URL") || "").replace(/\/$/, ""), MARKET = arg("market", "MARKET_PROGRAM"), CONFIG = arg("config", "MARKET_CONFIG");
 const ONCE = process.argv.includes("--once"), INTERVAL = Number(arg("interval", "WATCH_INTERVAL") || 60), WEBHOOK = arg("webhook", "WEBHOOK_URL");
+const FROM = Number(arg("from", "WATCH_FROM") || 0);
 if (!RPC_URL || !API || !MARKET || !CONFIG) { console.error("usage: node scripts/watch.mjs --rpc URL --api URL --market PROGRAM --config CONFIG [--once]"); process.exit(2); }
 const rpc = rpcClient(RPC_URL);
 const getJson = async (p) => { const r = await fetch(API + p, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw Object.assign(new Error(`${p}: ${r.status}`), { status: r.status }); return r.json(); };
@@ -85,7 +89,9 @@ async function checkOnce() {
   for (const e of seen.setConfigs) alerts.push({ what: `SetConfig at ${e.sig}: admin ${e.accounts.newAdmin}, checker ${e.accounts.checker} (a new one is in force after the veto window), fee vault ${e.accounts.feeVault}, delay ${e.delay}, grace ${e.grace}`, notice: true });
   seen.setConfigs = [];
   const now = Math.floor(Date.now() / 1000);
+  let earlier = 0;
   for (const a of seen.awards) {
+    if (FROM && a.time != null && a.time < FROM) { earlier++; continue; }
     const where = `Award of bounty ${a.accounts.bounty} index ${a.index} (${a.sig})`;
     const wrong = [];
     const s = seen.submits.get(`${a.accounts.bounty}:${a.index}`);
@@ -122,12 +128,12 @@ async function checkOnce() {
     const open = d && d.state === M.AWARDED && d.awardIndex === a.index && now < d.awardTime + d.delay;
     alerts.push({ what: `${where}: ${wrong.join("; ")}`, veto: open ? { until: d.awardTime + d.delay, instruction: await vetoIx(a.accounts.bounty, config) } : null });
   }
-  return { alerts, awards: seen.awards.length, records: records.length, checker: M.checkerAt(config, now) + (config.nextChecker && now < config.nextFrom ? ` (pending: ${config.nextChecker} from ${new Date(config.nextFrom * 1000).toISOString()})` : "") };
+  return { alerts, awards: seen.awards.length - earlier, earlier, records: records.length, checker: M.checkerAt(config, now) + (config.nextChecker && now < config.nextFrom ? ` (pending: ${config.nextChecker} from ${new Date(config.nextFrom * 1000).toISOString()})` : "") };
 }
 
 async function report(r) {
   const t = new Date().toISOString();
-  console.log(`${t}  ${r.awards} awards, ${r.records} records checked against checker ${r.checker}: ${r.alerts.length ? `${r.alerts.length} ALERTS` : "all match"}`);
+  console.log(`${t}  ${r.awards} awards${r.earlier ? ` (and ${r.earlier} before ${new Date(FROM * 1000).toISOString()}, not checked)` : ""}, ${r.records} records checked against checker ${r.checker}: ${r.alerts.length ? `${r.alerts.length} ALERTS` : "all match"}`);
   for (const a of r.alerts) {
     console.log(`${a.notice ? "NOTICE" : "ALERT "}  ${a.what}`);
     if (a.veto) console.log(`        veto window open until ${new Date(a.veto.until * 1000).toISOString()}; the admin can sign:\n        ${JSON.stringify(a.veto.instruction)}`);
