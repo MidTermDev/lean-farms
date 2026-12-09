@@ -1169,8 +1169,11 @@ the checker, its key, the backend or Docker.
 
 * *A name a kernel treats specially that is neither in the pinned environment nor on the list of rule 10.* A
   stranger could then declare it with a body of their choosing, and that kernel might compute with its built-in
-  meaning. The list is written from the kernels' documented extensions (literal arithmetic, strings, native
-  evaluation), not derived from their source; both kernels would have to be misled the same way.
+  meaning. For nanoda 0.4.17 the names were read out of its binary (`Nat` and its arithmetic, `String.ofList`,
+  `Char.ofNat`, `List.cons`, `Bool.true`/`false`, `Quot.mk`/`lift`, `eagerReduce`): every one is in the pinned
+  table, so rule 8 decides. For Lean's kernel the list is from its documented extensions and a search of the
+  release's library for the names (4.36 no longer carries `Lean.reduceBool`), not from its source, which the
+  release does not ship; both kernels would have to be misled the same way.
 * *What a replay does with the records.* Rule 8 compares records; a kernel checks what its front end builds from
   them. `leanchecker`'s replay was read for this (rules 7 and 11 come from it: it skips unsafe and partial
   constants, and it builds inductive declarations from the records' own lists); nanoda's front end was not read,

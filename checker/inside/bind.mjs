@@ -23,9 +23,11 @@ import { createGunzip } from 'node:zlib';
 
 export const VERSION = 'bind-1';
 export const AXIOMS = [['propext'], ['Classical', 'choice'], ['Quot', 'sound']];
-// names some kernel gives a meaning of its own (arithmetic on literals, string literals, native reduction). The
-// pinned environment declares most of them, and then the table decides; one it does not declare may not be declared
-// by a stranger, and the two that ask a kernel to run compiled code may not be mentioned at all.
+// names some kernel gives a meaning of its own (arithmetic on literals, string literals, eager reduction, native
+// reduction). The pinned environment declares most of them, and then the table decides; one it does not declare may
+// not be declared by a stranger, and the two that ask a kernel to run compiled code may not be mentioned at all.
+// (Every name nanoda 0.4.17's binary carries for its extensions is on this list and in the pinned table of
+// farm-safety-v1.4; Lean 4.36's library no longer carries Lean.reduceBool or Lean.reduceNat.)
 const SPECIAL = ['Nat', 'Nat.zero', 'Nat.succ', 'Nat.add', 'Nat.sub', 'Nat.mul', 'Nat.div', 'Nat.mod', 'Nat.gcd', 'Nat.beq', 'Nat.ble', 'Nat.land', 'Nat.lor',
   'Nat.xor', 'Nat.shiftLeft', 'Nat.shiftRight', 'Nat.pow', 'Nat.log2', 'Nat.pred', 'Nat.dec_eq', 'Nat.decEq', 'Nat.decLe', 'Nat.decLt', 'Bool', 'Bool.true', 'Bool.false',
   'String', 'String.mk', 'String.ofList', 'String.ofByteArray', 'String.toList', 'String.data', 'Char', 'Char.mk', 'Char.ofNat', 'Char.ofNatAux', 'List', 'List.nil', 'List.cons',
@@ -33,7 +35,7 @@ const SPECIAL = ['Nat', 'Nat.zero', 'Nat.succ', 'Nat.add', 'Nat.sub', 'Nat.mul',
   'Int', 'Int.ofNat', 'Int.negSucc', 'Int.add', 'Int.sub', 'Int.mul', 'Int.neg', 'Int.div', 'Int.mod', 'Int.emod', 'Int.ediv', 'Int.natAbs',
   'Eq', 'Eq.refl', 'Eq.rec', 'HEq', 'HEq.refl', 'Quot', 'Quot.mk', 'Quot.lift', 'Quot.ind', 'Quot.sound', 'propext', 'Classical.choice', 'Nonempty', 'Acc', 'Acc.rec', 'WellFounded',
   'Decidable', 'Decidable.isTrue', 'Decidable.isFalse', 'Decidable.decide', 'True', 'False', 'And', 'Or', 'Not', 'Iff', 'PUnit', 'Unit', 'Prod', 'Sigma', 'Subtype',
-  'Lean.reduceBool', 'Lean.reduceNat', 'Lean.ofReduceBool', 'Lean.ofReduceNat', 'Lean.trustCompiler', 'sorryAx', 'lcProof', 'lcUnreachable', 'lcErased', 'lcAny'];
+  'Lean.reduceBool', 'Lean.reduceNat', 'Lean.ofReduceBool', 'Lean.ofReduceNat', 'Lean.trustCompiler', 'sorryAx', 'lcProof', 'lcUnreachable', 'lcErased', 'lcAny', 'eagerReduce'];
 const NATIVE = ['Lean.reduceBool', 'Lean.reduceNat'];
 export const LIMITS = { bytes: 256 << 20, line: 4 << 20, names: 2e6, levels: 1e6, exprs: 24e6, decls: 2e6, digits: 100000, render: 48 << 10, renderDepth: 160, adapterDecls: 2000 };
 
