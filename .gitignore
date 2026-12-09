@@ -2,4 +2,4 @@
 build/*
 !build/lean_farms.so
 target/
-Proof/
+Proof/Farm/Try*.lean
