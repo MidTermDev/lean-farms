@@ -40,7 +40,9 @@
   .num { font-variant-numeric: tabular-nums; }
   .wrap { max-width: 1180px; margin: 0 auto; padding-left: max(20px, env(safe-area-inset-left)); padding-right: max(20px, env(safe-area-inset-right)); }
 
-  /* nav */
+  /* nav, with the beta notice above it on every page */
+  .beta { background: var(--deep); color: #fff; font-size: 13px; line-height: 1.35; text-align: center; padding: 7px max(14px, env(safe-area-inset-left)); }
+  .beta strong { color: #ffc24d; font-weight: 600; }
   .nav { position: sticky; top: 0; z-index: 30; background: var(--page); }
   .nav.scrolled { box-shadow: 0 1px 0 var(--on-line); }
   .nav .wrap { display: flex; align-items: center; gap: 10px; height: 68px; }
@@ -87,7 +89,7 @@
   .pill { display: inline-block; font: 600 12px/1 var(--sans); padding: 5px 8px; background: var(--paper-2); color: var(--ink-2); white-space: nowrap; text-transform: capitalize; }
   .pill.open, .pill.accepted, .pill.awarded, .pill.paid { background: color-mix(in srgb, var(--ok) 16%, var(--paper)); color: var(--ok-ink); }
   .pill.rejected, .pill.lapsed, .pill.cancelled, .pill.refused { background: color-mix(in srgb, var(--bad) 13%, var(--paper)); color: var(--bad-ink); }
-  .pill.committed, .pill.revealed, .pill.building, .pill.built, .pill.checking, .pill.retrying, .pill.queued { background: color-mix(in srgb, var(--warn) 16%, var(--paper)); color: var(--warn-ink); }
+  .pill.committed, .pill.revealed, .pill.building, .pill.built, .pill.checking, .pill.retrying, .pill.queued, .pill.waiting { background: color-mix(in srgb, var(--warn) 16%, var(--paper)); color: var(--warn-ink); }
   .pill.closed, .pill.released, .pill.refunded { background: var(--paper-3); color: var(--ink-2); }
   .flag { font: 12px var(--mono); padding: 3px 6px; background: color-mix(in srgb, var(--warn) 14%, var(--paper)); color: var(--warn-ink); }
   .flag.bad { background: color-mix(in srgb, var(--bad) 13%, var(--paper)); color: var(--bad-ink); }
@@ -264,6 +266,7 @@
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="lc" viewBox="0 0 643 602"><path fill="currentColor" shape-rendering="crispEdges" d="M172 0h109v34h-109zM108 34h173v33h-173zM74 67h172v33h-172zM37 100h176v30h-176zM37 130h135v36h-135zM342 130h232v36h-232zM0 166h140v31h-140zM315 166h293v31h-293zM0 197h140v34h-140zM281 197h362v34h-362zM0 231h140v29h-140zM246 231h163v29h-163zM539 231h104v29h-104zM0 260h140v37h-140zM213 260h163v37h-163zM539 260h104v37h-104zM0 297h140v70h-140zM213 297h129v70h-129zM0 367h140v32h-140zM0 399h376v34h-376zM0 433h376v31h-376zM539 433h104v31h-104zM37 464h372v34h-372zM506 464h137v34h-137zM37 498h606v12h-606zM213 510h395v28h-395zM281 538h293v31h-293zM315 569h224v33h-224z"/></symbol></svg>
 
 <header class="nav" id="nav">
+  <div class="beta" role="note"><strong>Devnet beta:</strong> test tokens only. Checking is by invitation for now.</div>
   <div class="wrap">
     <a class="brand" href="#" aria-label="Lean Proof Market"><svg viewBox="0 0 643 602" aria-hidden="true"><use href="#lc"/></svg><span>Proofs</span></a>
     <nav class="tabs" aria-label="Pages">

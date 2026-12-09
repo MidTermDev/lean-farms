@@ -1,0 +1,11 @@
+# What the backend image is built from (Dockerfile); the same list as .railwayignore
+/*
+!/Dockerfile
+!/server
+!/web
+/web/*
+!/web/src
+!/checker
+/checker/*
+!/checker/envs.json
+/server/test

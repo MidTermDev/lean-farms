@@ -1,0 +1,12 @@
+# Everything of the Lean Proof Market on this machine: the four services below and, through LPM_CGROUP, every
+# sandbox container they start. The machine is shared (a validator runs here): at most 24 GB in all, no swap, and a
+# tenth of the default CPU weight.
+[Unit]
+Description=Lean Proof Market (devnet): checker, cranks, watchdog and their sandboxes
+
+[Slice]
+MemoryMax=24G
+MemorySwapMax=0
+CPUWeight=10
+IOWeight=10
+TasksMax=4096

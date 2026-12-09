@@ -1,4 +1,5 @@
-// The backend's two cranks, each on only when its key is given (a keypair file; never logged):
+// The two cranks, each on only when its key is given (a keypair file; never logged). They run inside the backend
+// (startCranks) or apart from it, on a machine that holds the keys (scripts/crank.mjs: the public deployment):
 //   CRANK_KEY    pays for Release once a bounty's veto window has passed (anyone may; payouts go to recorded keys);
 //                looks every RELEASE_EVERY seconds (60)
 //   BUYBACK_KEY  the treasury's buyback authority: every BUYBACK_EVERY seconds (3600), swaps fee SOL for $LEAN with a min_out taken from the pool
@@ -8,7 +9,7 @@ import { signer, buildTransaction } from "./chain.mjs";
 
 const now = () => Math.floor(Date.now() / 1000);
 
-async function sendIx(RPC, ix, key) {
+export async function sendIx(RPC, ix, key) {
   const { value } = await RPC.call("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const tx = buildTransaction([ix], key.publicKey, value.blockhash, [key]);
   return RPC.call("sendTransaction", [tx.bytes.toString("base64"), { encoding: "base64", preflightCommitment: "confirmed" }]);

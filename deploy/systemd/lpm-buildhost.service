@@ -1,0 +1,24 @@
+[Unit]
+Description=Lean Proof Market (devnet): build host (one sandbox at a time, no network inside; only allow-listed wallets)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+Group=ubuntu
+Slice=lpm.slice
+WorkingDirectory=/home/ubuntu/lpm-devnet/checkout
+EnvironmentFile=/home/ubuntu/lpm-devnet/checkout/deploy/devnet.env
+Environment=PATH=/home/ubuntu/.nvm/versions/node/v24.7.0/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/ubuntu/.nvm/versions/node/v24.7.0/bin/node checker/buildhost.mjs
+Restart=on-failure
+RestartSec=15
+Nice=19
+CPUWeight=10
+IOSchedulingClass=idle
+MemoryMax=3G
+NoNewPrivileges=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

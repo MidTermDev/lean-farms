@@ -1,0 +1,11 @@
+# `railway up` from the repository root sends only what the backend's image is built from (Dockerfile)
+/*
+!/Dockerfile
+!/server
+!/web
+/web/*
+!/web/src
+!/checker
+/checker/*
+!/checker/envs.json
+/server/test
