@@ -6,8 +6,8 @@
 //                           file's sha256 in a comment and as `NAME_sha256 : String`
 //   OUTDIR/NAME_insns.lean  one lemma per instruction, `NAME.insns.getD k .bad = …`, each checked by the kernel
 //                           against `Spec.decode` of the words (`Spec.insns_getD`), tagged for `simp`
-//   OUTDIR/NAME_elf.lean    the file's bytes as a literal and, checked by the kernel, that `Spec.ofElf` of them has
-//                           these words, constants and entry
+// That the words are the file's is checked by a test, not by the kernel (`make check-built`: the file's sha256, this
+// generator run again and compared, and the kit's own reader `Spec.ofElf` run on the file: scripts/CheckBuilt.lean).
 // The decoding below is the kit's (scripts/spec-gen.mjs); it is not trusted: the kernel re-decodes each word.
 import { readFileSync, writeFileSync } from 'fs';
 import { createHash } from 'crypto';
@@ -59,8 +59,8 @@ const base = file.split('/').pop();
 writeFileSync(`${out}/${name}.lean`, `import Spec.Sbpf
 
 /-! ${base} (sha256 ${sha}, ${b.length} bytes): its ${count} instruction words, its constants and its entry
-(scripts/built-gen.mjs). \`${name}_elf.lean\` has the kernel check that these are what \`Spec.ofElf\` reads from the
-file's bytes; \`${name}_insns.lean\` decodes them one at a time. -/
+(scripts/built-gen.mjs; \`make check-built\` checks them against the file). \`${name}_insns.lean\` decodes them one
+at a time. -/
 
 namespace Spec.Built
 

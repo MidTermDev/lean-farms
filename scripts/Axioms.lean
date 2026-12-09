@@ -1,5 +1,7 @@
 import LeanFarms.Exit
 import LeanFarms.Sanity
+import LeanFarms.NoZero
+import LeanFarms.Witness
 
 /-! `make proofs`: the five slots as the standard states them, and what each theorem rests on (Lean's three standard
 axioms are `propext`, `Classical.choice`, `Quot.sound`; anything else would be printed here). -/
@@ -38,3 +40,9 @@ axioms are `propext`, `Classical.choice`, `Quot.sound`; anything else would be p
 #print axioms LeanFarms.model_live
 #print axioms LeanFarms.layout_example
 #print axioms LeanFarms.round_up_breaks
+#print axioms LeanFarms.entrypoint_nz
+#print axioms LeanFarms.Witness.machine
+#print axioms LeanFarms.Witness.run
+#print axioms LeanFarms.Witness.step
+#print axioms LeanFarms.Witness.reach
+#print axioms LeanFarms.Witness.farm

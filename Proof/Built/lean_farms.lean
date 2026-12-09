@@ -1,8 +1,8 @@
 import Spec.Sbpf
 
 /-! lean_farms.so (sha256 47271d70694f10cd45aadad0b8fdd8e07c9d6c1f57d62c09efd74db59fada996, 16568 bytes): its 2029 instruction words, its constants and its entry
-(scripts/built-gen.mjs). `lean_farms_elf.lean` has the kernel check that these are what `Spec.ofElf` reads from the
-file's bytes; `lean_farms_insns.lean` decodes them one at a time. -/
+(scripts/built-gen.mjs; `make check-built` checks them against the file). `lean_farms_insns.lean` decodes them one
+at a time. -/
 
 namespace Spec.Built
 

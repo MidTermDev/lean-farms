@@ -237,24 +237,37 @@ def normG : TacticM Unit :=
 
 set_option hygiene false in
 /-- Step every goal `Exits is ⟨…⟩` forward until it is closed (the run exits) or stands at one of `stops`; every
-branch is split. -/
-partial def ffwd (loops : Array (Nat × Term × Name)) (stops : Array Nat) : TacticM Unit := do
+branch is split; at an instruction named in `hooks` its tactic runs first (and may close the goal).
+
+With no `stops`, the rest of a path is closed by a lemma of its own every 25 instructions (`as_aux_lemma`, `self`
+being this tactic's own syntax): Lean's kernel checks a run of a hundred steps as one term only with tens of
+gigabytes, and the same run in pieces in seconds. -/
+partial def ffwd (loops : Array (Nat × Term × Name)) (hooks : Array (Nat × Syntax)) (stops : Array Nat)
+    (self : Syntax) (n : Nat) : TacticM Unit := do
   let mut acc := #[]
   for g in ← getUnsolvedGoals do
     setGoals [g]
-    one
+    one n
     acc := acc ++ (← getUnsolvedGoals)
   setGoals acc.toList
 where
-  one : TacticM Unit := do
+  one (n : Nat) : TacticM Unit := do
     let [g] ← getUnsolvedGoals | return
     match ← exitsPc g with
     | none => return
     | some none =>
       runT `(tactic| refine exits_pc_ite (fun hc => ?_) (fun hc => ?_))
-      ffwd loops stops
+      ffwd loops hooks stops self n
     | some (some pc) =>
       if stops.contains pc then return
+      if n ≥ 25 && stops.isEmpty then
+        runT `(tactic| as_aux_lemma => $(⟨self⟩):tactic)
+        return
+      if let some (_, t) := hooks.find? (·.1 == pc) then
+        evalTactic t
+        let [g'] ← getUnsolvedGoals | return
+        -- (a hook that left the run where it was: go on with the step below)
+        unless (← exitsPc g') == some (some pc) do return
       if let some (_, l, ``NextCallAt) := loops.find? (·.1 == pc) then
         runT `(tactic| refine next_fwd $l (by decide) _ _ _ (by simp) ?_)
         runT `(tactic| intro _ _)
@@ -262,40 +275,43 @@ where
           set_R_3, set_R_4, set_R_5, set_R_6, set_R_7, set_R_8, set_R_9, set_R_10, nextAcc, Nat.reduceAdd])
         normG
         genIteGoal
-        one
+        one (n + 1)
       else if let some (_, l, ``KeyCallAt) := loops.find? (·.1 == pc) then
         runT `(tactic| refine keyfn_fwd_R $l (by simp) ?_)
         runT `(tactic| intro _ _ _ _ _ _)
         runT `(tactic| simp only [Nat.reduceAdd])
         normG
-        one
+        one (n + 1)
       else if let some (_, l, ``SkipCallFact) := loops.find? (·.1 == pc) then
         runT `(tactic| refine walk_fwd ($l).1 ($l).2 (by decide) _ _ (by simp) _ _ rfl ?_)
         runT `(tactic| intro _ _ _)
         runT `(tactic| simp only [R_0, R_1, R_2, R_3, R_4, R_5, R_6, R_7, R_8, R_9, R_10, set_R_0, set_R_1, set_R_2,
           set_R_3, set_R_4, set_R_5, set_R_6, set_R_7, set_R_8, set_R_9, set_R_10])
         runT `(tactic| generalize hs : skipV _ _ _ = w)
-        one
+        one (n + 1)
       else if let some (_, l, ``InvokeAt) := loops.find? (·.1 == pc) then
         runT `(tactic| refine invoke_fwd $l ?_)
         runT `(tactic| intro _ _ hI)
         runT `(tactic| simp only [set_R_0, Nat.reduceAdd])
         runT `(tactic| clear hI)
-        one
+        one (n + 1)
       else
         runT `(tactic| (rw [exits_iff]; simp [step, load, store, Src.get, alu64, mov32_ones, jumpTaken, syscall,
           sysSha256, sysGetClock, sysMemcmp]))
         normG
-        ffwd loops stops
+        ffwd loops hooks stops self (n + 1)
 
-syntax "farm_fwd " "[" term,* "]" " until " "[" num,* "]" : tactic
+syntax "farm_fwd " "[" term,* "]" (" hooks " "[" (num " => " tactic),* "]")? " until " "[" num,* "]" : tactic
 elab_rules : tactic
-  | `(tactic| farm_fwd [$ls,*] until [$us,*]) => do
+  | `(tactic| farm_fwd [$ls,*] $[hooks [$[$ps => $ts],*]]? until [$us,*]) => do
     let loops ← ls.getElems.mapM fun l => do
       let ty ← instantiateMVars (← inferType (← Term.elabTerm l none))
       let some pc := (ty.getArg! 1).nat? | throwError "not a fact about an instruction: {l}"
       return (pc, (⟨l⟩ : Term), ty.getAppFn.constName?.getD .anonymous)
-    ffwd loops (us.getElems.map (·.getNat))
+    let hk := match ps, ts with
+      | some ps, some ts => (ps.zip ts).map fun (p, t) => (p.getNat, t.raw)
+      | _, _ => #[]
+    ffwd loops hk (us.getElems.map (·.getNat)) (← getRef) 0
 
 /-- `at_fpc n => tac`: `tac` on each goal `Exits is ⟨_, n, _, _⟩`. -/
 syntax "at_fpc " num " => " tacticSeq : tactic

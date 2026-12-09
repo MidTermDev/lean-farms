@@ -53,7 +53,7 @@ Needs [elan](https://github.com/leanprover/elan) (Lean 4.36), and Rust for the t
 make          # build/lean_farms.so
 make test     # every instruction and refusal, and a random run checked against a model after each step
 make proofs   # check the standard and the farm's theorems; print the axioms each rests on
-make prove    # try to prove the compiled program matches its source (see below)
+make prove    # what is proven of the compiled program (PROVING.md): today one theorem about every Exit, no slot
 ```
 
 On a shared machine every Lean build runs through `scripts/run.sh`: niced, four threads, a hard memory cap.
@@ -81,12 +81,16 @@ token program does not refuse a valid transfer.
 
 ## What is not proven
 
-* **The compiled program.** The theorems are about the Lean source. That `build/lean_farms.so` does what the
-  source says is tested (`make test`), not proven: the kit's automatic prover (`make prove`) does not cope with a
-  program of this size (see `PROVING.md`). So today the farm's slots are proven at source level only. And P4
-  cannot be carried to a build at all by a refinement (it asks that a run exists).
-* That the source never fails with exit code 0 (needed to carry the slots to a build once it is proven).
-* That Stake, Claim and Open succeed when they should: only Exit's success is proven.
+* **The compiled program.** The slots are proven of the Lean source only; no slot is proven of
+  `build/lean_farms.so`. What is proven of the build (`make prove`, `PROVING.md`): on every laid-out input whose
+  instruction data begins with 3, its run reaches an exit, whatever the token program answers (`exit_exits`); and
+  P4 of the build follows from that and one statement that is not proven, that the build refines its source on Exit
+  inputs (`lean_farms_p4_of_exit_refines`; 30 of an Exit's 32 exits check, the two through the token call do not
+  within 40 GB). Open, Stake and Claim are not related to the build at all, so P1, P2, P3, P5, P6 and P7 of the
+  build are open. Everything else about the build is tested (`make test`), not proven.
+* That Stake and Claim succeed when they should: Exit's success is proven for every valid Exit (`p4`, source),
+  Open's for one concrete input (`LeanFarms/Witness.lean`: a kernel-checked successful Open, so the slots' premises
+  can be met: a step exists and a reachable chain holds a farm; no reachable chain with a position is exhibited).
 * When rewards are released is fixed by this program (a rate per slot between two slots) but by no slot of the
   standard: P7 fixes the shares, not the pace.
 * Anything about the tokens' prices or their mints' authorities, compute limits, or memory faults.

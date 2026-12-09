@@ -54,16 +54,181 @@ end Spec.Farm
 namespace Spec.Farm
 open Lean Meta Elab Tactic Spec LeanSVM
 
+/-- Two accounts in full, one after the other in the input: the second begins past the first's data. -/
+theorem gap {env : SvmState} (hP : InputLaidOut env) (k : Nat) {c c' : UInt64} (hk : skipV env 0x400000008 k = c)
+    (hk' : skipV env 0x400000008 (k + 1) = c') (hd : env.readU8 c = 255)
+    (hlt : k < (env.readU64 0x400000000).toNat) :
+    c.toNat + (env.readU64 (c + 80)).toNat + 10336 ≤ c'.toNat := by
+  subst hk hk'
+  rw [skipV_succ']
+  have h := hP.2 k (Nat.le_of_lt hlt)
+  exact next_gap h.1 hd (h.2 hlt hd)
+
+theorem ord_base {a b L : Nat} (h : a + L + 10336 ≤ b) : a + 10336 ≤ b := by omega
+theorem ord_step {a b c L : Nat} (h1 : a + L + 10336 ≤ b) (h2 : b + 10336 ≤ c) : a + 10336 ≤ c := by omega
+
+/-! `Far` between two places of the input region, from one fact that orders their accounts
+(`lo.toNat + 10336 ≤ hi.toNat`, or a numeral for the first account) and the upper one's bound. -/
+theorem far_lo_hi {lo hi ox oa : UInt64} {n m : Nat} (h : lo.toNat + 10336 ≤ hi.toNat)
+    (h2 : hi.toNat + 16777216 < 18446744073709551616) (hx : ox.toNat + n ≤ 10336) (ha : oa.toNat + m ≤ 16777216) :
+    Far (lo + ox) n (hi + oa) m := by
+  unfold Far; rw [UInt64.toNat_add, UInt64.toNat_add]; omega
+theorem far_hi_lo {lo hi ox oa : UInt64} {n m : Nat} (h : lo.toNat + 10336 ≤ hi.toNat)
+    (h2 : hi.toNat + 16777216 < 18446744073709551616) (hx : ox.toNat + n ≤ 16777216) (ha : oa.toNat + m ≤ 10336) :
+    Far (hi + ox) n (lo + oa) m := by
+  unfold Far; rw [UInt64.toNat_add, UInt64.toNat_add]; omega
+theorem far_hi_num {hi ox a : UInt64} {n m N : Nat} (h : N ≤ hi.toNat)
+    (h2 : hi.toNat + 16777216 < 18446744073709551616) (hx : ox.toNat + n ≤ 16777216) (ha : a.toNat + m ≤ N) :
+    Far (hi + ox) n a m := by
+  unfold Far; rw [UInt64.toNat_add]; omega
+theorem far_num_hi {hi x oa : UInt64} {n m N : Nat} (h : N ≤ hi.toNat)
+    (h2 : hi.toNat + 16777216 < 18446744073709551616) (hx : x.toNat + n ≤ N) (ha : oa.toNat + m ≤ 16777216) :
+    Far x n (hi + oa) m := by
+  unfold Far; rw [UInt64.toNat_add]; omega
+theorem far_same {c ox oa : UInt64} {n m : Nat} (h2 : c.toNat + 16777216 < 18446744073709551616)
+    (hx : ox.toNat + n ≤ 16777216) (ha : oa.toNat + m ≤ 16777216)
+    (hd : ox.toNat + n ≤ oa.toNat ∨ oa.toNat + m ≤ ox.toNat) : Far (c + ox) n (c + oa) m := by
+  unfold Far; rw [UInt64.toNat_add, UInt64.toNat_add]; omega
+theorem add_zero' (c : UInt64) : c = c + 0 := (UInt64.add_zero c).symm
+
+/-- `Far x n a m` between two places of the input region (a field of one account against a store into another
+account's data, or into its own), from the facts `farm_gaps` leaves: the accounts' order and their bounds. A place
+is a cursor variable plus a numeral, or a numeral. -/
+elab "input_far" : tactic => withMainContext do
+  let g ← getMainGoal
+  let t ← instantiateMVars (← g.getType)
+  unless t.isAppOfArity ``Far 4 do throwError "not Far"
+  let (x, a) := (t.getArg! 0, t.getArg! 2)
+  let lit (e : Expr) : Option Nat := if e.isAppOfArity ``OfNat.ofNat 3 then (e.getArg! 1).rawNatLit? else none
+  -- a place: (cursor, offset) or a numeral
+  let place (e : Expr) : Option (Option Expr × Expr) :=
+    if (lit e).isSome then some (none, e)
+    else if e.isFVar then some (some e, mkApp3 (mkConst ``OfNat.ofNat [.zero]) (mkConst ``UInt64) (mkRawNatLit 0)
+      (mkApp (mkConst ``UInt64.instOfNat) (mkRawNatLit 0)))
+    else if e.isAppOfArity ``HAdd.hAdd 6 && (e.getArg! 4).isFVar && (lit (e.getArg! 5)).isSome then
+      some (some (e.getArg! 4), e.getArg! 5)
+    else none
+  let (some (bx, _), some (ba, _)) := (place x, place a) | throwError "not far"
+  let lctx ← getLCtx
+  let toNatOf (e c : Expr) : Bool := e.isAppOfArity ``UInt64.toNat 1 && e.getArg! 0 == c
+  -- `c.toNat + 16777216 < 2^64`
+  let bound (c : Expr) : Option Expr := lctx.findDecl? fun d =>
+    let ty := d.type
+    if ty.isAppOfArity ``LT.lt 4 && (ty.getArg! 2).isAppOfArity ``HAdd.hAdd 6 && toNatOf ((ty.getArg! 2).getArg! 4) c
+      then some d.toExpr else none
+  -- `lo.toNat + 10336 ≤ hi.toNat`
+  let order (lo hi : Expr) : Option Expr := lctx.findDecl? fun d =>
+    let ty := d.type
+    if ty.isAppOfArity ``LE.le 4 && toNatOf (ty.getArg! 3) hi && (ty.getArg! 2).isAppOfArity ``HAdd.hAdd 6 &&
+      toNatOf ((ty.getArg! 2).getArg! 4) lo then some d.toExpr else none
+  -- `N ≤ hi.toNat`, the largest numeral `N` found
+  let above (hi : Expr) : Option Expr := Id.run do
+    let mut best : Option (Nat × Expr) := none
+    for d in lctx do
+      let ty := d.type
+      if ty.isAppOfArity ``LE.le 4 && toNatOf (ty.getArg! 3) hi then
+        if let some n := (ty.getArg! 2).nat? then
+          if best.all (·.1 < n) then best := some (n, d.toExpr)
+    return best.map (·.2)
+  let fixX := x.isFVar
+  let fixA := a.isFVar
+  let run (lem : Name) (hs : Array Expr) : TacticM Unit := do
+    let l := mkIdent lem
+    let hsS ← hs.mapM fun h => Term.exprToSyntax h
+    if fixX then runT `(tactic| rw [add_zero' $(← Term.exprToSyntax x)])
+    if fixA then runT `(tactic| rw [add_zero' $(← Term.exprToSyntax a)])
+    runT `(tactic| first
+      | exact $l $hsS* (by decide) (by decide)
+      | exact $l $hsS* (by decide) (by decide) (by decide))
+  match bx, ba with
+  | some cx, some ca =>
+    if cx == ca then
+      let some h2 := bound cx | throwError "not far"
+      run ``far_same #[h2]
+    else if let some h := order cx ca then
+      let some h2 := bound ca | throwError "not far"
+      run ``far_lo_hi #[h, h2]
+    else if let some h := order ca cx then
+      let some h2 := bound cx | throwError "not far"
+      run ``far_hi_lo #[h, h2]
+    else throwError "not far"
+  | some cx, none =>
+    let (some h, some h2) := (above cx, bound cx) | throwError "not far"
+    run ``far_hi_num #[h, h2]
+  | none, some ca =>
+    let (some h, some h2) := (above ca, bound ca) | throwError "not far"
+    run ``far_num_hi #[h, h2]
+  | none, none => throwError "not far"
+
+/-- `Far x n a m`: the kit's `cpi_far` (numerals, an account's field against the stack), or `input_far`. -/
+macro "farm_far" : tactic => `(tactic| first | cpi_far | input_far)
+
+set_option hygiene false in
+/-- At the dispatch, where the first eight accounts are known to be in full: each of the cursors (the first
+account at 17179869192, then `c₁ … c₈`) begins at least 10336 bytes past every one before it
+(`ho : cᵢ.toNat + 10336 ≤ cⱼ.toNat`, or `17179879528 ≤ cⱼ.toNat` for the first). -/
+elab "farm_gaps" : tactic => do
+  let hg (k : Nat) := mkIdent (Name.mkSimple s!"hg{k}")
+  let ho (i j : Nat) := mkIdent (Name.mkSimple s!"ho{i}_{j}")
+  for k in [0:8] do
+    let kS := Syntax.mkNumLit (toString k)
+    let k1 := Syntax.mkNumLit (toString (k + 1))
+    if k == 0 then
+      runT `(tactic| have $(hg k) := gap hP 0 (c := 17179869192) rfl (by assumption) (by assumption) (by omega))
+    else
+      runT `(tactic| have $(hg k) := gap hP $kS (by assumption : skipV _ 17179869192 $kS = _)
+        (by assumption : skipV _ 17179869192 $k1 = _) (by assumption) (by omega))
+  -- the order of every pair, from the adjacent ones
+  for j in [1:9] do
+    for d in [1:j+1] do
+      let i := j - d
+      if d == 1 then runT `(tactic| have $(ho i j) := ord_base $(hg i))
+      else runT `(tactic| have $(ho i j) := ord_step $(hg i) $(ho (i + 1) j))
+  for j in [1:9] do
+    runT `(tactic| simp only [UInt64.reduceToNat, Nat.reduceAdd] at $(ho 0 j):ident)
+  for k in [0:8] do runT `(tactic| clear $(hg k))
+
 set_option hygiene false in
 /-- After a step: every read in `h` past a store the numbers keep apart (a spilled register's stack slot read back,
 an account's field read past stack stores) becomes a read of the memory before the store, so that a long run's
 registers stay small terms about the input (the kit's stepping leaves them until the exit, where a run of several
 hundred instructions has grown terms of gigabytes). -/
 def normH : TacticM Unit :=
-  runT `(tactic| try simp (disch := cpi_far) only [r8_w8_far, r8_w16_far, r8_w32_far, r8_w64_far, r16_w8_far,
+  runT `(tactic| try simp (disch := farm_far) only [r8_w8_far, r8_w16_far, r8_w32_far, r8_w64_far, r16_w8_far,
     r16_w16_far, r16_w32_far, r16_w64_far, r32_w8_far, r32_w16_far, r32_w32_far, r32_w64_far, r64_w8_far, r64_w16_far,
     r64_w32_far, r64_w64_far, Kit.readU64_writeU64_same, keyEqB_w8, keyEqB_w16, keyEqB_w32, keyEqB_w64,
     UInt64.add_assoc, UInt64.reduceAdd] at h)
+
+/-- The kit's `cpi_reads`, `cpi_norm` and `cpi_view` with `farm_far` in place of `cpi_far`: a read passes a store
+into another account's data (or elsewhere in its own) where it meets it. With the kit's, such a read stops there and
+keeps every stack store beneath it, in each of the several hundred bytes a call's contents are read from. -/
+syntax "farm_reads" (Lean.Parser.Tactic.location)? : tactic
+macro_rules
+  | `(tactic| farm_reads $[$l]?) => `(tactic| (
+    try simp only [writeU8_mem, writeU16_mem, writeU32_mem, writeU64_mem, rd64_mem, rd8_mem, UInt64.add_assoc,
+      fold_lits, UInt64.reduceAdd, UInt64.reduceToNat, toU64_lit, UInt64.reduceOfNat, UInt64.reduceMul] $[$l]?
+    try simp (disch := farm_far) only [mw8_far, mw16_far, mw32_far, mw64_far, r64w8_far, r64w16_far, r64w32_far,
+      r64w64_far, bytesAt_w8_far, bytesAt_w16_far, bytesAt_w32_far, bytesAt_w64_far, mr64_w64_same,
+      UInt64.reduceAdd, UInt64.reduceToNat] $[$l]?))
+
+macro "farm_norm" : tactic => `(tactic| (
+  farm_reads
+  try simp only [bytesAt_w8_succ, bytesAt_w16_succ, bytesAt_w32_succ, bytesAt_w64_succ, UInt64.reduceAdd, UInt64.reduceToNat] at ⊢
+  try simp (disch := farm_far) only [mw8_far, mw16_far, mw32_far, mw64_far] at ⊢
+  try simp (config := { decide := true }) only [w8_at, w16_at, w32_at, w64_at, beq_self_eq_true, ite_true,
+    ite_false, UInt64.reduceAdd] at ⊢))
+
+macro "farm_view" : tactic => `(tactic| (
+  simp only [cpiView, decodeCpiInvocation, decodeCpiInfos, metaView, seedView, infoView, UInt64.reduceToNat]
+  iterate 2 (
+    farm_reads
+    try simp only [UInt64.reduceToNat, List.range_succ, List.range_zero, List.nil_append, List.cons_append,
+      List.map_cons, List.map_nil, List.map_append, UInt64.reduceMul, UInt64.reduceAdd, UInt64.add_zero,
+      UInt64.mul_zero, toU64_lit, UInt64.reduceOfNat])
+  farm_norm
+  agree_reads
+  try simp only [infoView, bytesAt_zero, UInt8.toUInt8_toUInt64, UInt64.add_assoc, UInt64.add_comm, add_left_comm',
+    fold_lits, UInt64.reduceAdd]))
 
 set_option hygiene false in
 /-- The kit's `symGoals` (Spec/Auto.lean), with `normH` after each instruction, and stopping at any of `stops`. -/
@@ -126,6 +291,7 @@ where
         runT `(tactic| simp only [set_R_0, Nat.reduceAdd] at h)
         runT `(tactic| simp only [R_1, R_2, R_3, R_4, R_5] at hI)
         runT `(tactic| cpi_reads at hI)
+        runT `(tactic| farm_reads at hI)
         symOne
       else if let some (_, j) := joins.find? (·.1 == pc) then
         stepTac
@@ -215,6 +381,17 @@ end Spec.Farm
 namespace Spec.Farm
 open Lean Meta Elab Tactic Spec LeanSVM
 
+/-- `farm_dump "name"`: write the goal (the two sides of an equation apart) to FARM_LOG's files, and fail. -/
+elab "farm_dump " s:str : tactic => withMainContext do
+  let t ← instantiateMVars (← getMainTarget)
+  withOptions (fun o => ((o.setBool `pp.deepTerms true).insert `pp.maxSteps (DataValue.ofNat 10000000)).setBool `pp.proofs false) do
+    match t.eq? with
+    | some (_, l, r) =>
+      dump (s.getString ++ "-lhs") (← ppExpr l).pretty
+      dump (s.getString ++ "-rhs") (← ppExpr r).pretty
+    | none => dump s.getString (← ppExpr t).pretty
+  throwError "farm_dump {s.getString}"
+
 set_option hygiene false in
 /-- The kit's `srcCpi` (the source's call of another program answered as the build's was), for a program that
 stores into accounts before it calls: the values stored reach the two calls in two spellings of the same read
@@ -235,13 +412,21 @@ def farmSrcCpi : TacticM Bool := withMainContext do
     simp only [writeU8_cpiHandler, writeU32_cpiHandler, writeU64_cpiHandler]; exact $hHS)
   runT `(tactic| have hH2 : ($x6).cpiHandler = ($eS).cpiHandler := by
     simp only [writeU8_cpiHandler, writeU32_cpiHandler, writeU64_cpiHandler])
-  runT `(tactic| obtain ⟨M', hM, hA⟩ := src_invoke (ix1 := $x1) (ip1 := $x2) (il1 := $x3) (sp1 := $x4) (sl1 := $x5)
-    (sv := $x6) $hIS hH1 hH2
-    (by cpi_agree <;> first | rfl | (simp only [rd64_mem, rd8_mem]; done))
-    (by cpi_norm; try decide)
-    (by cpi_view; all_goals first | rfl | (simp only [rd64_mem, rd8_mem]; done))
-    (by cpi_serial)
+  let stage (name : String) (t : TacticM Unit) : TacticM Unit := do
+    let t0 ← IO.monoMsNow
+    t
+    note s!"  call: {name} {(← IO.monoMsNow) - t0} ms"
+  let dec ← `(decodeCpiInvocation ($x6).mem $x1 $x2 $x3 $x4 $x5)
+  stage "agree" <| runT `(tactic| have hq1 : Agree ($x6).mem ($eS).mem := by
+    cpi_agree <;> first | rfl | (simp only [rd64_mem, rd8_mem]; done))
+  stage "serial" <| runT `(tactic| have hq4 : ∀ i ∈ ($dec).infos, SerialInfo i := by cpi_serial)
+  stage "view" <| runT `(tactic| obtain ⟨M', hM, hA⟩ := src_invoke (ix1 := $x1) (ip1 := $x2) (il1 := $x3) (sp1 := $x4) (sl1 := $x5)
+    (sv := $x6) $hIS hH1 hH2 hq1
+    (by farm_norm; try decide)
+    (by farm_view; all_goals first | rfl | (simp only [rd64_mem, rd8_mem]; done) | farm_dump "hv")
+    hq4
     (by simp [decodeCpiInvocation, decodeCpiInfos, inputStart]))
+  runT `(tactic| clear hq1 hq4)
   runT `(tactic| (rw [hM]; clear $hIS hH1 hH2))
   return true
 
@@ -258,7 +443,9 @@ def farmLeaf (ns : Ident) : TacticM Unit := do
   let rec go : Nat → MVarId → TacticM (List MVarId)
     | 0, g => return [g]
     | fuel + 1, g => do
+      let t0 ← IO.monoMsNow
       let some g ← (try evalSrc ns.getId g catch _ => pure (some g)) | return []
+      note s!"  source run: {(← IO.monoMsNow) - t0} ms"
       setGoals [g]
       let [_] ← getUnsolvedGoals | return ← getUnsolvedGoals
       runT `(tactic| agree_reads)
@@ -270,6 +457,7 @@ def farmLeaf (ns : Ident) : TacticM Unit := do
       let (g1, g2) ← g.byCases c `hc
       return (← go fuel g1.mvarId) ++ (← go fuel g2.mvarId)
   let gs ← go 64 (← getMainGoal)
+  note s!"  source done, {gs.length} to compare"
   let mut left := #[]
   for g in gs do
     setGoals [← substLits g]

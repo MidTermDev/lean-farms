@@ -13,9 +13,8 @@ Theorems with hypotheses nothing satisfies say nothing. This file shows what can
 * `round_up_breaks`: the rounding matters: with the accumulator rounded up instead of down, the lemma that rewards
   handed out stay within what the schedule released is false.
 
-What is NOT shown here: a concrete machine on which a whole instruction runs to success under these assumptions
-(a witness that `Step` is inhabited). `p4` shows a step exists on every machine that holds an Exit, and the LiteSVM
-tests run every instruction on Agave's runtime; neither is a kernel-checked witness of a step.
+A concrete machine on which a whole instruction runs to success under these assumptions (a witness that `Step`
+is inhabited) is in `LeanFarms/Witness.lean`: a successful Open, with this file's `tokenModel` as the token program.
 -/
 
 namespace LeanFarms
