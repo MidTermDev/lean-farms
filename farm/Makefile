@@ -3,8 +3,12 @@
 #               every refusal, and a long random run checked against a model after each step (STEPS=, SEED=)
 # make proofs   check the standard (standard/FarmSafety) and the farm's theorems (LeanFarms/), and print what each
 #               rests on
-# make prove    the bytecode step: the kit's spec-gen, proof-gen and refine_auto on the build (Proof/); prints
-#               PROVEN or NOT PROVEN (PROVE_TIMEOUT seconds, PROVE_MEM_GB of memory at most)
+# make prove    the bytecode step (Proof/, PROVING.md): the build as Lean definitions, then what is proven of it,
+#               checked by Lean's kernel, and what each theorem rests on (PROVE_MEM of memory at most; progress in
+#               build/prove/progress.log)
+# make built    write the build as Lean definitions again (Proof/Built/, scripts/built-gen.mjs)
+# make check-built  the definitions are the file's: its sha256, the generator run again and compared, and the kit's
+#               reader of a program file run on it (scripts/CheckBuilt.lean)
 #
 # The box is shared: every Lean build runs through scripts/run.sh (nice, 4 threads, a hard memory cap).
 LAKE ?= lake
@@ -26,9 +30,24 @@ proofs:
 	$(RUN) $(LAKE) build FarmSafety LeanFarms
 	$(RUN) $(LAKE) env lean scripts/Axioms.lean
 
-PROVE_TIMEOUT ?= 3600
-PROVE_MEM_GB ?= 40
-prove: all
-	PROVE_TIMEOUT=$(PROVE_TIMEOUT) PROVE_MEM_GB=$(PROVE_MEM_GB) KIT=$(KIT) scripts/prove.sh lean_farms LeanFarms.Program LeanFarms
+PROVE_MEM ?= 48G
+prove: check-built
+	mkdir -p build/prove
+	rm -f build/prove/progress.log
+	FARM_LOG=$(CURDIR)/build/prove/progress.log MEM=$(PROVE_MEM) $(RUN) $(LAKE) build Proof.Farm.Slots
+	MEM=$(PROVE_MEM) $(RUN) $(LAKE) env lean scripts/BuildAxioms.lean
 
-.PHONY: all test proofs prove
+built: all
+	node scripts/built-gen.mjs build/lean_farms.so lean_farms Proof/Built
+
+check-built: all
+	@test "$$(sha256sum build/lean_farms.so | cut -d' ' -f1)" = "$$(sed -n 's/^def lean_farms_sha256 : String := "\(.*\)"$$/\1/p' Proof/Built/lean_farms.lean)" \
+	  || { echo "build/lean_farms.so is not the file Proof/Built was written from"; exit 1; }
+	@rm -rf build/tmp/built && mkdir -p build/tmp/built
+	@node scripts/built-gen.mjs build/lean_farms.so lean_farms build/tmp/built > /dev/null
+	@sed -i 's/^import build\.tmp\.built\./import Proof.Built./' build/tmp/built/lean_farms_insns.lean
+	@cmp build/tmp/built/lean_farms.lean Proof/Built/lean_farms.lean && cmp build/tmp/built/lean_farms_insns.lean Proof/Built/lean_farms_insns.lean
+	$(RUN) $(LAKE) build Proof.Built.lean_farms
+	$(RUN) $(LAKE) env lean --run scripts/CheckBuilt.lean build/lean_farms.so
+
+.PHONY: all test proofs prove built check-built

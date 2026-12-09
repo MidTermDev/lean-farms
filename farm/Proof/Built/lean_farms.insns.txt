@@ -1,0 +1,2029 @@
+0: .store 8 10 (.reg 1) 0xffffffffffffffc0
+1: .load 8 0 1 0x0
+2: .store 8 10 (.reg 0) 0xffffffffffffffc8
+3: .jmp true 0xa0 0 (.imm 0x8) 194
+4: .load 8 0 10 0xffffffffffffffc0
+5: .alu true 0x0 0 (.imm 0x8)
+6: .store 8 10 (.reg 0) 0xffffffffffffffb8
+7: .alu true 0xb0 1 (.reg 0)
+8: .call 197
+9: .store 8 10 (.reg 0) 0xffffffffffffff98
+10: .alu true 0xb0 1 (.reg 0)
+11: .call 197
+12: .store 8 10 (.reg 0) 0xffffffffffffffa0
+13: .alu true 0xb0 1 (.reg 0)
+14: .call 197
+15: .store 8 10 (.reg 0) 0xffffffffffffffb0
+16: .alu true 0xb0 1 (.reg 0)
+17: .call 197
+18: .alu true 0xb0 8 (.reg 0)
+19: .alu true 0xb0 1 (.reg 8)
+20: .call 197
+21: .alu true 0xb0 6 (.reg 0)
+22: .alu true 0xb0 1 (.reg 6)
+23: .call 197
+24: .store 8 10 (.reg 0) 0xffffffffffffffa8
+25: .alu true 0xb0 1 (.reg 0)
+26: .call 197
+27: .store 8 10 (.reg 0) 0xffffffffffffff90
+28: .alu true 0xb0 1 (.reg 0)
+29: .call 197
+30: .alu true 0xb0 1 (.reg 0)
+31: .load 8 2 10 0xffffffffffffffc8
+32: .alu true 0x0 2 (.imm 0xfffffffffffffff8)
+33: .alu true 0xb0 9 (.reg 1)
+34: .alu true 0xb0 7 (.reg 2)
+35: .jmp true 0x10 7 (.imm 0x0) 42
+36: .alu true 0xb0 1 (.reg 9)
+37: .call 197
+38: .alu true 0xb0 1 (.reg 0)
+39: .alu true 0x0 7 (.imm 0xffffffffffffffff)
+40: .alu true 0xb0 9 (.reg 1)
+41: .ja 35
+42: .load 8 7 9 0x0
+43: .load 8 1 10 0xffffffffffffffc0
+44: .load 1 1 1 0x8
+45: .jmp true 0x10 1 (.imm 0xff) 49
+46: .lddw 1 0x400000000
+47: .bad
+48: .ja 192
+49: .load 8 1 10 0xffffffffffffff98
+50: .load 1 1 1 0x0
+51: .jmp true 0x10 1 (.imm 0xff) 55
+52: .lddw 1 0x400000000
+53: .bad
+54: .ja 192
+55: .load 8 1 10 0xffffffffffffffa0
+56: .load 1 1 1 0x0
+57: .jmp true 0x10 1 (.imm 0xff) 61
+58: .lddw 1 0x400000000
+59: .bad
+60: .ja 192
+61: .load 8 1 10 0xffffffffffffffb0
+62: .load 1 1 1 0x0
+63: .jmp true 0x10 1 (.imm 0xff) 67
+64: .lddw 1 0x400000000
+65: .bad
+66: .ja 192
+67: .load 1 1 8 0x0
+68: .jmp true 0x10 1 (.imm 0xff) 72
+69: .lddw 1 0x400000000
+70: .bad
+71: .ja 192
+72: .load 1 1 6 0x0
+73: .jmp true 0x10 1 (.imm 0xff) 77
+74: .lddw 1 0x400000000
+75: .bad
+76: .ja 192
+77: .load 8 1 10 0xffffffffffffffa8
+78: .load 1 1 1 0x0
+79: .jmp true 0x10 1 (.imm 0xff) 83
+80: .lddw 1 0x400000000
+81: .bad
+82: .ja 192
+83: .load 8 1 10 0xffffffffffffff90
+84: .load 1 1 1 0x0
+85: .jmp true 0x10 1 (.imm 0xff) 89
+86: .lddw 1 0x400000000
+87: .bad
+88: .ja 192
+89: .jmp true 0x30 7 (.imm 0x1) 93
+90: .lddw 1 0x300000000
+91: .bad
+92: .ja 192
+93: .alu true 0xb0 0 (.reg 9)
+94: .alu true 0x0 0 (.imm 0x8)
+95: .store 8 10 (.reg 0) 0xffffffffffffffc8
+96: .alu true 0x0 0 (.reg 7)
+97: .store 8 10 (.reg 0) 0xffffffffffffffc0
+98: .load 1 1 9 0x8
+99: .jmp true 0x10 1 (.imm 0x0) 169
+100: .jmp true 0x10 1 (.imm 0x1) 148
+101: .jmp true 0x10 1 (.imm 0x2) 127
+102: .jmp true 0x10 1 (.imm 0x3) 106
+103: .lddw 1 0x300000000
+104: .bad
+105: .ja 192
+106: .jmp true 0x10 7 (.imm 0x1) 110
+107: .lddw 1 0x300000000
+108: .bad
+109: .ja 192
+110: .alu true 0xb0 1 (.reg 10)
+111: .alu true 0x0 1 (.imm 0xffffffffffffffd8)
+112: .store 8 10 (.reg 8) 0xffffffffffffffd8
+113: .store 8 10 (.reg 6) 0xffffffffffffffe0
+114: .load 8 0 10 0xffffffffffffffa8
+115: .store 8 10 (.reg 0) 0xffffffffffffffe8
+116: .load 8 0 10 0xffffffffffffff90
+117: .store 8 10 (.reg 0) 0xfffffffffffffff0
+118: .load 8 0 10 0xffffffffffffffc0
+119: .store 8 10 (.reg 0) 0xfffffffffffffff8
+120: .load 8 2 10 0xffffffffffffff98
+121: .load 8 3 10 0xffffffffffffffa0
+122: .load 8 4 10 0xffffffffffffffb0
+123: .alu true 0xb0 5 (.reg 1)
+124: .load 8 1 10 0xffffffffffffffb8
+125: .call 445
+126: .exit
+127: .jmp true 0x10 7 (.imm 0x1) 131
+128: .lddw 1 0x300000000
+129: .bad
+130: .ja 192
+131: .alu true 0xb0 1 (.reg 10)
+132: .alu true 0x0 1 (.imm 0xffffffffffffffd8)
+133: .store 8 10 (.reg 8) 0xffffffffffffffd8
+134: .store 8 10 (.reg 6) 0xffffffffffffffe0
+135: .load 8 0 10 0xffffffffffffffa8
+136: .store 8 10 (.reg 0) 0xffffffffffffffe8
+137: .load 8 0 10 0xffffffffffffff90
+138: .store 8 10 (.reg 0) 0xfffffffffffffff0
+139: .load 8 0 10 0xffffffffffffffc0
+140: .store 8 10 (.reg 0) 0xfffffffffffffff8
+141: .load 8 2 10 0xffffffffffffff98
+142: .load 8 3 10 0xffffffffffffffa0
+143: .load 8 4 10 0xffffffffffffffb0
+144: .alu true 0xb0 5 (.reg 1)
+145: .load 8 1 10 0xffffffffffffffb8
+146: .call 736
+147: .exit
+148: .jmp true 0x10 7 (.imm 0x9) 152
+149: .lddw 1 0x300000000
+150: .bad
+151: .ja 192
+152: .load 8 1 9 0x9
+153: .alu true 0xb0 2 (.reg 10)
+154: .alu true 0x0 2 (.imm 0xffffffffffffffd8)
+155: .store 8 10 (.reg 8) 0xffffffffffffffd8
+156: .store 8 10 (.reg 6) 0xffffffffffffffe0
+157: .load 8 0 10 0xffffffffffffff90
+158: .store 8 10 (.reg 0) 0xffffffffffffffe8
+159: .load 8 0 10 0xffffffffffffffc0
+160: .store 8 10 (.reg 0) 0xfffffffffffffff0
+161: .store 8 10 (.reg 1) 0xfffffffffffffff8
+162: .load 8 1 10 0xffffffffffffffb8
+163: .load 8 3 10 0xffffffffffffffa0
+164: .load 8 4 10 0xffffffffffffffb0
+165: .alu true 0xb0 5 (.reg 2)
+166: .load 8 2 10 0xffffffffffffff98
+167: .call 1073
+168: .exit
+169: .jmp true 0x10 7 (.imm 0x1a) 173
+170: .lddw 1 0x300000000
+171: .bad
+172: .ja 192
+173: .alu true 0xb0 1 (.reg 10)
+174: .alu true 0x0 1 (.imm 0xffffffffffffffd0)
+175: .store 8 10 (.reg 8) 0xffffffffffffffd0
+176: .store 8 10 (.reg 6) 0xffffffffffffffd8
+177: .load 8 0 10 0xffffffffffffffa8
+178: .store 8 10 (.reg 0) 0xffffffffffffffe0
+179: .load 8 0 10 0xffffffffffffff90
+180: .store 8 10 (.reg 0) 0xffffffffffffffe8
+181: .load 8 0 10 0xffffffffffffffc0
+182: .store 8 10 (.reg 0) 0xfffffffffffffff0
+183: .load 8 0 10 0xffffffffffffffc8
+184: .store 8 10 (.reg 0) 0xfffffffffffffff8
+185: .load 8 2 10 0xffffffffffffff98
+186: .load 8 3 10 0xffffffffffffffa0
+187: .load 8 4 10 0xffffffffffffffb0
+188: .alu true 0xb0 5 (.reg 1)
+189: .load 8 1 10 0xffffffffffffffb8
+190: .call 1792
+191: .exit
+192: .alu true 0xb0 0 (.reg 1)
+193: .exit
+194: .lddw 0 0xb00000000
+195: .bad
+196: .exit
+197: .load 1 2 1 0x0
+198: .jmp true 0x10 2 (.imm 0xff) 203
+199: .alu true 0xb0 2 (.reg 1)
+200: .alu true 0x0 2 (.imm 0x8)
+201: .alu true 0xb0 0 (.reg 2)
+202: .exit
+203: .load 8 2 1 0x50
+204: .alu true 0x0 2 (.imm 0x2867)
+205: .alu true 0x50 2 (.imm 0xfffffffffffffff8)
+206: .alu true 0x0 1 (.reg 2)
+207: .alu true 0xb0 0 (.reg 1)
+208: .exit
+209: .load 8 3 1 0x0
+210: .load 8 4 2 0x0
+211: .alu true 0xb0 5 (.imm 0x1)
+212: .jmp true 0x10 3 (.reg 4) 214
+213: .alu true 0xb0 5 (.imm 0x0)
+214: .jmp true 0x10 3 (.reg 4) 217
+215: .alu true 0xb0 1 (.reg 5)
+216: .ja 233
+217: .load 8 3 1 0x8
+218: .load 8 4 2 0x8
+219: .jmp true 0x10 3 (.reg 4) 222
+220: .alu true 0xb0 1 (.imm 0x0)
+221: .ja 233
+222: .load 8 3 1 0x10
+223: .load 8 4 2 0x10
+224: .jmp true 0x10 3 (.reg 4) 227
+225: .alu true 0xb0 1 (.imm 0x0)
+226: .ja 233
+227: .load 8 1 1 0x18
+228: .load 8 2 2 0x18
+229: .alu true 0xb0 0 (.imm 0x1)
+230: .jmp true 0x10 1 (.reg 2) 232
+231: .alu true 0xb0 0 (.imm 0x0)
+232: .exit
+233: .alu true 0xb0 0 (.reg 1)
+234: .exit
+235: .alu true 0xb0 6 (.reg 1)
+236: .load 1 1 6 0x2
+237: .jmp true 0x50 1 (.imm 0x0) 241
+238: .lddw 1 0x400000000
+239: .bad
+240: .ja 263
+241: .alu true 0xb0 1 (.reg 6)
+242: .alu true 0x0 1 (.imm 0x28)
+243: .call 209
+244: .alu true 0xb0 1 (.reg 0)
+245: .jmp true 0x10 1 (.imm 0x0) 260
+246: .load 8 1 6 0x50
+247: .jmp true 0x10 1 (.imm 0x98) 251
+248: .lddw 1 0x400000000
+249: .bad
+250: .ja 263
+251: .load 8 1 6 0x58
+252: .lddw 5 0x3130304d5241464c
+253: .bad
+254: .jmp true 0x10 1 (.reg 5) 258
+255: .lddw 0 0xa00000000
+256: .bad
+257: .exit
+258: .alu true 0xb0 0 (.imm 0x0)
+259: .exit
+260: .lddw 0 0x1200000000
+261: .bad
+262: .exit
+263: .alu true 0xb0 0 (.reg 1)
+264: .exit
+265: .alu true 0xb0 6 (.reg 1)
+266: .alu true 0xb0 7 (.reg 2)
+267: .alu true 0xb0 8 (.reg 3)
+268: .load 1 1 6 0x2
+269: .jmp true 0x50 1 (.imm 0x0) 273
+270: .lddw 1 0x400000000
+271: .bad
+272: .ja 319
+273: .alu true 0xb0 1 (.reg 6)
+274: .alu true 0x0 1 (.imm 0x28)
+275: .alu true 0xb0 2 (.reg 4)
+276: .call 209
+277: .alu true 0xb0 1 (.reg 0)
+278: .jmp true 0x10 1 (.imm 0x0) 316
+279: .load 8 1 6 0x50
+280: .jmp true 0x10 1 (.imm 0x60) 284
+281: .lddw 1 0x400000000
+282: .bad
+283: .ja 319
+284: .load 8 1 6 0x58
+285: .lddw 5 0x313030534f50464c
+286: .bad
+287: .jmp true 0x50 1 (.reg 5) 313
+288: .alu true 0xb0 2 (.reg 6)
+289: .alu true 0x0 2 (.imm 0x60)
+290: .alu true 0xb0 1 (.reg 7)
+291: .alu true 0x0 1 (.imm 0x8)
+292: .call 209
+293: .alu true 0xb0 1 (.reg 0)
+294: .jmp true 0x50 1 (.imm 0x0) 297
+295: .alu true 0xb0 1 (.imm 0x2)
+296: .ja 319
+297: .alu true 0xb0 2 (.reg 6)
+298: .alu true 0x0 2 (.imm 0x80)
+299: .alu true 0xb0 1 (.reg 8)
+300: .alu true 0x0 1 (.imm 0x8)
+301: .call 209
+302: .alu true 0xb0 1 (.reg 0)
+303: .jmp true 0x10 1 (.imm 0x0) 311
+304: .load 1 1 8 0x1
+305: .jmp true 0x10 1 (.imm 0x0) 308
+306: .alu true 0xb0 0 (.imm 0x0)
+307: .exit
+308: .lddw 0 0x800000000
+309: .bad
+310: .exit
+311: .alu true 0xb0 0 (.imm 0x3)
+312: .exit
+313: .lddw 0 0xa00000000
+314: .bad
+315: .exit
+316: .lddw 0 0x1200000000
+317: .bad
+318: .exit
+319: .alu true 0xb0 0 (.reg 1)
+320: .exit
+321: .load 8 2 1 0x8
+322: .load 8 3 1 0x10
+323: .load 8 4 1 0x18
+324: .load 8 1 1 0x20
+325: .lddw 5 0x93a165d7e1f6dd06
+326: .bad
+327: .jmp true 0x50 2 (.reg 5) 339
+328: .lddw 5 0xac79ebce46e1cbd9
+329: .bad
+330: .jmp true 0x50 3 (.reg 5) 339
+331: .lddw 5 0x91375b5fed85b41c
+332: .bad
+333: .jmp true 0x50 4 (.reg 5) 339
+334: .lddw 5 0xa900ff7e85f58c3a
+335: .bad
+336: .jmp true 0x50 1 (.reg 5) 339
+337: .alu true 0xb0 0 (.imm 0x0)
+338: .exit
+339: .lddw 0 0x700000000
+340: .bad
+341: .exit
+342: .load 8 3 2 0x50
+343: .load 1 4 2 0x1
+344: .load 1 5 2 0x2
+345: .load 1 6 2 0x3
+346: .alu true 0xb0 7 (.reg 2)
+347: .alu true 0x0 7 (.imm 0x8)
+348: .store 8 1 (.reg 7) 0x0
+349: .alu true 0xb0 7 (.reg 2)
+350: .alu true 0x0 7 (.imm 0x48)
+351: .store 8 1 (.reg 7) 0x8
+352: .store 8 1 (.reg 3) 0x10
+353: .alu true 0xb0 3 (.reg 2)
+354: .alu true 0x0 3 (.imm 0x58)
+355: .store 8 1 (.reg 3) 0x18
+356: .alu true 0x0 2 (.imm 0x28)
+357: .store 8 1 (.reg 2) 0x20
+358: .store 8 1 (.imm 0x0) 0x28
+359: .store 1 1 (.reg 4) 0x30
+360: .store 1 1 (.reg 5) 0x31
+361: .store 1 1 (.reg 6) 0x32
+362: .alu true 0xb0 0 (.imm 0x0)
+363: .exit
+364: .store 8 10 (.reg 1) 0xfffffffffffffea0
+365: .alu true 0xb0 7 (.reg 5)
+366: .load 8 1 2 0x0
+367: .load 8 8 2 0x8
+368: .load 8 9 2 0x10
+369: .load 8 6 2 0x18
+370: .alu true 0xb0 0 (.reg 10)
+371: .alu true 0x0 0 (.imm 0xfffffffffffffea8)
+372: .store 8 10 (.reg 0) 0xfffffffffffffe98
+373: .alu true 0xb0 0 (.reg 10)
+374: .alu true 0x0 0 (.imm 0xfffffffffffffed0)
+375: .store 8 10 (.reg 0) 0xfffffffffffffe90
+376: .alu true 0xb0 0 (.reg 10)
+377: .alu true 0x0 0 (.imm 0xffffffffffffff10)
+378: .store 8 10 (.reg 0) 0xfffffffffffffe88
+379: .alu true 0xb0 0 (.reg 10)
+380: .alu true 0x0 0 (.imm 0xfffffffffffffff0)
+381: .store 8 10 (.reg 0) 0xfffffffffffffe80
+382: .store 1 10 (.imm 0xc) 0xfffffffffffffff0
+383: .store 8 10 (.reg 3) 0xfffffffffffffff1
+384: .store 1 10 (.reg 4) 0xfffffffffffffff9
+385: .alu true 0xb0 2 (.reg 1)
+386: .alu true 0x0 2 (.imm 0x8)
+387: .store 8 10 (.reg 2) 0xfffffffffffffed0
+388: .store 1 10 (.imm 0x1) 0xfffffffffffffed8
+389: .store 1 10 (.imm 0x0) 0xfffffffffffffed9
+390: .alu true 0xb0 2 (.reg 8)
+391: .alu true 0x0 2 (.imm 0x8)
+392: .store 8 10 (.reg 2) 0xfffffffffffffee0
+393: .store 1 10 (.imm 0x0) 0xfffffffffffffee8
+394: .store 1 10 (.imm 0x0) 0xfffffffffffffee9
+395: .alu true 0xb0 2 (.reg 9)
+396: .alu true 0x0 2 (.imm 0x8)
+397: .store 8 10 (.reg 2) 0xfffffffffffffef0
+398: .store 1 10 (.imm 0x1) 0xfffffffffffffef8
+399: .store 1 10 (.imm 0x0) 0xfffffffffffffef9
+400: .alu true 0xb0 2 (.reg 6)
+401: .alu true 0x0 2 (.imm 0x8)
+402: .store 8 10 (.reg 2) 0xffffffffffffff00
+403: .store 1 10 (.imm 0x0) 0xffffffffffffff08
+404: .store 1 10 (.imm 0x1) 0xffffffffffffff09
+405: .alu true 0xb0 2 (.reg 1)
+406: .load 8 1 10 0xfffffffffffffe88
+407: .call 342
+408: .alu true 0xb0 1 (.reg 10)
+409: .alu true 0x0 1 (.imm 0xffffffffffffff48)
+410: .alu true 0xb0 2 (.reg 8)
+411: .call 342
+412: .alu true 0xb0 1 (.reg 10)
+413: .alu true 0x0 1 (.imm 0xffffffffffffff80)
+414: .alu true 0xb0 2 (.reg 9)
+415: .call 342
+416: .alu true 0xb0 1 (.reg 10)
+417: .alu true 0x0 1 (.imm 0xffffffffffffffb8)
+418: .alu true 0xb0 2 (.reg 6)
+419: .call 342
+420: .load 8 1 10 0xfffffffffffffea0
+421: .alu true 0x0 1 (.imm 0x8)
+422: .store 8 10 (.reg 1) 0xfffffffffffffea8
+423: .load 8 0 10 0xfffffffffffffe90
+424: .store 8 10 (.reg 0) 0xfffffffffffffeb0
+425: .store 8 10 (.imm 0x4) 0xfffffffffffffeb8
+426: .load 8 0 10 0xfffffffffffffe80
+427: .store 8 10 (.reg 0) 0xfffffffffffffec0
+428: .store 8 10 (.imm 0xa) 0xfffffffffffffec8
+429: .jmp true 0x10 7 (.imm 0x0) 432
+430: .alu true 0xb0 1 (.imm 0x1)
+431: .ja 433
+432: .alu true 0xb0 1 (.imm 0x0)
+433: .load 8 2 10 0xfffffffffffffe88
+434: .alu true 0xb0 3 (.imm 0x4)
+435: .alu true 0xb0 4 (.reg 7)
+436: .alu true 0xb0 5 (.reg 1)
+437: .load 8 1 10 0xfffffffffffffe98
+438: .syscall 0xa22b9c85
+439: .alu true 0xb0 1 (.reg 0)
+440: .jmp true 0x10 1 (.imm 0x0) 443
+441: .alu true 0xb0 0 (.reg 1)
+442: .exit
+443: .alu true 0xb0 0 (.imm 0x0)
+444: .exit
+445: .alu true 0xb0 6 (.reg 1)
+446: .alu true 0xb0 7 (.reg 2)
+447: .store 8 10 (.reg 3) 0xffffffffffffff90
+448: .store 8 10 (.reg 4) 0xffffffffffffff88
+449: .alu true 0xb0 1 (.reg 5)
+450: .load 8 8 1 0x0
+451: .load 8 0 1 0x8
+452: .store 8 10 (.reg 0) 0xffffffffffffff70
+453: .load 8 0 1 0x10
+454: .store 8 10 (.reg 0) 0xffffffffffffff80
+455: .load 8 0 1 0x18
+456: .store 8 10 (.reg 0) 0xffffffffffffff78
+457: .load 8 9 1 0x20
+458: .alu true 0xb0 1 (.reg 6)
+459: .alu true 0xb0 2 (.reg 9)
+460: .call 235
+461: .alu true 0xb0 1 (.reg 0)
+462: .jmp true 0x50 1 (.imm 0x0) 538
+463: .alu true 0xb0 2 (.reg 6)
+464: .alu true 0x0 2 (.imm 0x68)
+465: .alu true 0xb0 1 (.reg 8)
+466: .alu true 0x0 1 (.imm 0x8)
+467: .call 209
+468: .alu true 0xb0 1 (.reg 0)
+469: .jmp true 0x10 1 (.imm 0x0) 536
+470: .load 8 1 10 0xffffffffffffff88
+471: .load 8 1 1 0x50
+472: .jmp true 0x50 1 (.imm 0xa5) 533
+473: .alu true 0xb0 1 (.reg 7)
+474: .alu true 0xb0 2 (.reg 6)
+475: .load 8 3 10 0xffffffffffffff90
+476: .alu true 0xb0 4 (.reg 9)
+477: .call 265
+478: .alu true 0xb0 1 (.reg 0)
+479: .jmp true 0x50 1 (.imm 0x0) 538
+480: .load 8 9 7 0xa0
+481: .load 1 0 6 0x60
+482: .store 8 10 (.reg 0) 0xffffffffffffff90
+483: .load 8 1 6 0xe0
+484: .load 8 0 10 0xffffffffffffff70
+485: .load 1 0 0 0x84
+486: .store 8 10 (.reg 0) 0xffffffffffffff68
+487: .jmp true 0x20 9 (.reg 1) 530
+488: .alu true 0x10 1 (.reg 9)
+489: .store 8 6 (.reg 1) 0xe0
+490: .store 8 7 (.imm 0x0) 0xa0
+491: .load 8 1 10 0xffffffffffffff78
+492: .call 321
+493: .alu true 0xb0 1 (.reg 0)
+494: .jmp true 0x50 1 (.imm 0x0) 538
+495: .alu true 0xb0 2 (.reg 10)
+496: .alu true 0x0 2 (.imm 0xffffffffffffff98)
+497: .store 8 10 (.reg 8) 0xffffffffffffff98
+498: .load 8 0 10 0xffffffffffffff70
+499: .store 8 10 (.reg 0) 0xffffffffffffffa0
+500: .load 8 0 10 0xffffffffffffff88
+501: .store 8 10 (.reg 0) 0xffffffffffffffa8
+502: .load 8 0 10 0xffffffffffffff80
+503: .store 8 10 (.reg 0) 0xffffffffffffffb0
+504: .alu true 0xb0 1 (.reg 10)
+505: .alu true 0x0 1 (.imm 0xffffffffffffffb8)
+506: .store 4 10 (.imm 0x6d726166) 0xffffffffffffffb8
+507: .alu true 0xb0 3 (.reg 10)
+508: .alu true 0x0 3 (.imm 0xffffffffffffffbc)
+509: .load 8 0 10 0xffffffffffffff90
+510: .store 1 10 (.reg 0) 0xffffffffffffffbc
+511: .alu true 0xb0 4 (.reg 10)
+512: .alu true 0x0 4 (.imm 0xffffffffffffffc0)
+513: .store 8 10 (.reg 1) 0xffffffffffffffc0
+514: .store 8 10 (.imm 0x4) 0xffffffffffffffc8
+515: .alu true 0x0 6 (.imm 0x8)
+516: .store 8 10 (.reg 6) 0xffffffffffffffd0
+517: .store 8 10 (.imm 0x20) 0xffffffffffffffd8
+518: .store 8 10 (.reg 3) 0xffffffffffffffe0
+519: .store 8 10 (.imm 0x1) 0xffffffffffffffe8
+520: .alu true 0xb0 1 (.reg 10)
+521: .alu true 0x0 1 (.imm 0xfffffffffffffff0)
+522: .store 8 10 (.reg 4) 0xfffffffffffffff0
+523: .store 8 10 (.imm 0x3) 0xfffffffffffffff8
+524: .alu true 0xb0 3 (.reg 9)
+525: .load 8 4 10 0xffffffffffffff68
+526: .alu true 0xb0 5 (.reg 1)
+527: .load 8 1 10 0xffffffffffffff78
+528: .call 364
+529: .exit
+530: .lddw 0 0x1800000000
+531: .bad
+532: .exit
+533: .lddw 0 0x400000000
+534: .bad
+535: .exit
+536: .alu true 0xb0 0 (.imm 0x1)
+537: .exit
+538: .alu true 0xb0 0 (.reg 1)
+539: .exit
+540: .jmp true 0x50 5 (.imm 0x0) 543
+541: .alu true 0xb0 1 (.reg 3)
+542: .ja 561
+543: .alu true 0xb0 6 (.reg 2)
+544: .alu true 0x70 6 (.imm 0x3f)
+545: .alu true 0xb0 7 (.reg 1)
+546: .alu true 0x70 7 (.imm 0x3f)
+547: .alu true 0x60 1 (.imm 0x1)
+548: .alu true 0x40 1 (.reg 6)
+549: .alu true 0x60 2 (.imm 0x1)
+550: .alu true 0x60 3 (.imm 0x1)
+551: .jmp true 0x50 7 (.imm 0x0) 557
+552: .jmp true 0xb0 4 (.reg 1) 557
+553: .alu true 0xb0 6 (.reg 5)
+554: .alu true 0x0 6 (.imm 0xffffffffffffffff)
+555: .alu true 0xb0 5 (.reg 6)
+556: .ja 540
+557: .alu true 0x10 1 (.reg 4)
+558: .alu true 0x40 3 (.imm 0x1)
+559: .alu true 0x0 5 (.imm 0xffffffffffffffff)
+560: .ja 540
+561: .alu true 0xb0 0 (.reg 1)
+562: .exit
+563: .alu true 0xb0 6 (.reg 3)
+564: .alu true 0xb0 7 (.reg 4)
+565: .alu false 0xb0 5 (.imm 0xffffffffffffffff)
+566: .alu true 0xb0 3 (.reg 1)
+567: .alu true 0x50 3 (.reg 5)
+568: .alu true 0x70 1 (.imm 0x20)
+569: .alu true 0xb0 4 (.reg 2)
+570: .alu true 0x50 4 (.reg 5)
+571: .alu true 0x70 2 (.imm 0x20)
+572: .alu true 0xb0 8 (.reg 3)
+573: .alu true 0x20 8 (.reg 4)
+574: .alu true 0x20 3 (.reg 2)
+575: .alu true 0x20 4 (.reg 1)
+576: .alu true 0x20 1 (.reg 2)
+577: .alu true 0xb0 2 (.reg 8)
+578: .alu true 0x70 2 (.imm 0x20)
+579: .alu true 0xb0 9 (.reg 3)
+580: .alu true 0x50 9 (.reg 5)
+581: .alu true 0x0 2 (.reg 9)
+582: .alu true 0xb0 9 (.reg 4)
+583: .alu true 0x50 9 (.reg 5)
+584: .alu true 0x0 2 (.reg 9)
+585: .alu true 0x50 8 (.reg 5)
+586: .alu true 0xb0 9 (.reg 2)
+587: .alu true 0x60 9 (.imm 0x20)
+588: .alu true 0x40 8 (.reg 9)
+589: .alu true 0x70 3 (.imm 0x20)
+590: .alu true 0x0 1 (.reg 3)
+591: .alu true 0x70 4 (.imm 0x20)
+592: .alu true 0x0 1 (.reg 4)
+593: .alu true 0x70 2 (.imm 0x20)
+594: .alu true 0x0 1 (.reg 2)
+595: .jmp true 0x10 1 (.imm 0x0) 609
+596: .jmp true 0xa0 1 (.reg 6) 600
+597: .lddw 0 0x1800000000
+598: .bad
+599: .exit
+600: .alu true 0xb0 2 (.reg 8)
+601: .alu true 0xb0 3 (.imm 0x0)
+602: .alu true 0xb0 4 (.reg 6)
+603: .alu true 0xb0 5 (.imm 0x40)
+604: .call 540
+605: .alu true 0xb0 1 (.reg 0)
+606: .store 8 7 (.reg 1) 0x0
+607: .alu true 0xb0 0 (.imm 0x0)
+608: .exit
+609: .jmp true 0x10 6 (.imm 0x0) 612
+610: .alu true 0x30 8 (.reg 6)
+611: .ja 613
+612: .alu true 0xb0 8 (.imm 0x0)
+613: .store 8 7 (.reg 8) 0x0
+614: .alu true 0xb0 0 (.imm 0x0)
+615: .exit
+616: .alu true 0xb0 6 (.reg 1)
+617: .alu true 0xb0 7 (.reg 2)
+618: .alu true 0xb0 8 (.reg 3)
+619: .alu true 0xb0 9 (.reg 4)
+620: .jmp true 0x10 8 (.imm 0x0) 653
+621: .jmp true 0x10 6 (.imm 0x0) 650
+622: .jmp true 0x10 7 (.imm 0x0) 647
+623: .alu true 0xb0 1 (.reg 6)
+624: .alu true 0x40 1 (.reg 7)
+625: .alu false 0xb0 5 (.imm 0xffffffffffffffff)
+626: .jmp true 0xb0 1 (.reg 5) 639
+627: .alu true 0xb0 4 (.reg 10)
+628: .alu true 0x0 4 (.imm 0xfffffffffffffff8)
+629: .alu true 0xb0 1 (.reg 6)
+630: .alu true 0xb0 2 (.reg 7)
+631: .alu true 0xb0 3 (.reg 8)
+632: .call 563
+633: .jmp true 0x50 0 (.imm 0x0) 638
+634: .load 8 1 10 0xfffffffffffffff8
+635: .store 8 9 (.reg 1) 0x0
+636: .alu true 0xb0 0 (.imm 0x0)
+637: .exit
+638: .exit
+639: .alu true 0x20 6 (.reg 7)
+640: .jmp true 0x10 8 (.imm 0x0) 643
+641: .alu true 0x30 6 (.reg 8)
+642: .ja 644
+643: .alu true 0xb0 6 (.imm 0x0)
+644: .store 8 9 (.reg 6) 0x0
+645: .alu true 0xb0 0 (.imm 0x0)
+646: .exit
+647: .store 8 9 (.imm 0x0) 0x0
+648: .alu true 0xb0 0 (.imm 0x0)
+649: .exit
+650: .store 8 9 (.imm 0x0) 0x0
+651: .alu true 0xb0 0 (.imm 0x0)
+652: .exit
+653: .lddw 0 0x1800000000
+654: .bad
+655: .exit
+656: .alu true 0xb0 6 (.reg 3)
+657: .alu true 0xb0 7 (.reg 5)
+658: .load 8 3 7 0x0
+659: .jmp true 0x20 2 (.reg 4) 674
+660: .alu true 0xb0 0 (.reg 4)
+661: .alu true 0x10 0 (.reg 2)
+662: .alu true 0xb0 2 (.reg 0)
+663: .alu true 0xb0 4 (.reg 10)
+664: .alu true 0x0 4 (.imm 0xfffffffffffffff8)
+665: .call 616
+666: .jmp true 0x50 0 (.imm 0x0) 673
+667: .load 8 1 10 0xfffffffffffffff8
+668: .alu true 0x0 1 (.reg 6)
+669: .jmp true 0x20 6 (.reg 1) 674
+670: .store 8 7 (.reg 1) 0x8
+671: .alu true 0xb0 0 (.imm 0x0)
+672: .exit
+673: .exit
+674: .lddw 0 0x1800000000
+675: .bad
+676: .exit
+677: .alu true 0xb0 6 (.reg 1)
+678: .alu true 0xb0 7 (.reg 2)
+679: .alu true 0xb0 8 (.reg 3)
+680: .alu true 0xb0 9 (.reg 4)
+681: .jmp true 0x10 8 (.imm 0x0) 733
+682: .jmp true 0x10 6 (.imm 0x0) 730
+683: .jmp true 0x10 7 (.imm 0x0) 727
+684: .alu true 0xb0 4 (.reg 10)
+685: .alu true 0x0 4 (.imm 0xfffffffffffffff8)
+686: .alu true 0xb0 1 (.reg 6)
+687: .alu true 0xb0 2 (.reg 7)
+688: .alu true 0xb0 3 (.reg 8)
+689: .call 616
+690: .jmp true 0x50 0 (.imm 0x0) 726
+691: .load 8 1 10 0xfffffffffffffff8
+692: .alu true 0xb0 2 (.reg 6)
+693: .alu true 0x40 2 (.reg 7)
+694: .alu false 0xb0 5 (.imm 0xffffffffffffffff)
+695: .jmp true 0xb0 2 (.reg 5) 710
+696: .alu true 0xb0 2 (.reg 1)
+697: .alu true 0x20 2 (.reg 8)
+698: .alu true 0xb0 3 (.reg 6)
+699: .alu true 0x20 3 (.reg 7)
+700: .jmp true 0x10 2 (.reg 3) 707
+701: .alu true 0xb0 2 (.reg 1)
+702: .alu true 0x0 2 (.imm 0x1)
+703: .jmp true 0x20 1 (.reg 2) 733
+704: .store 8 9 (.reg 2) 0x0
+705: .alu true 0xb0 0 (.imm 0x0)
+706: .exit
+707: .store 8 9 (.reg 1) 0x0
+708: .alu true 0xb0 0 (.imm 0x0)
+709: .exit
+710: .alu true 0x20 6 (.reg 7)
+711: .jmp true 0x10 8 (.imm 0x0) 716
+712: .alu true 0xb0 2 (.reg 6)
+713: .alu true 0x90 2 (.reg 8)
+714: .jmp true 0x50 2 (.imm 0x0) 717
+715: .ja 723
+716: .jmp true 0x10 6 (.imm 0x0) 723
+717: .alu true 0xb0 2 (.reg 1)
+718: .alu true 0x0 2 (.imm 0x1)
+719: .jmp true 0x20 1 (.reg 2) 733
+720: .store 8 9 (.reg 2) 0x0
+721: .alu true 0xb0 0 (.imm 0x0)
+722: .exit
+723: .store 8 9 (.reg 1) 0x0
+724: .alu true 0xb0 0 (.imm 0x0)
+725: .exit
+726: .exit
+727: .store 8 9 (.imm 0x0) 0x0
+728: .alu true 0xb0 0 (.imm 0x0)
+729: .exit
+730: .store 8 9 (.imm 0x0) 0x0
+731: .alu true 0xb0 0 (.imm 0x0)
+732: .exit
+733: .lddw 0 0x1800000000
+734: .bad
+735: .exit
+736: .alu true 0xb0 6 (.reg 1)
+737: .alu true 0xb0 7 (.reg 2)
+738: .store 8 10 (.reg 3) 0xfffffffffffffed8
+739: .store 8 10 (.reg 4) 0xfffffffffffffed0
+740: .alu true 0xb0 1 (.reg 5)
+741: .load 8 0 1 0x0
+742: .store 8 10 (.reg 0) 0xfffffffffffffea0
+743: .load 8 0 1 0x8
+744: .store 8 10 (.reg 0) 0xfffffffffffffec0
+745: .load 8 0 1 0x10
+746: .store 8 10 (.reg 0) 0xfffffffffffffec8
+747: .load 8 0 1 0x18
+748: .store 8 10 (.reg 0) 0xfffffffffffffe68
+749: .load 8 0 1 0x20
+750: .store 8 10 (.reg 0) 0xfffffffffffffeb8
+751: .alu true 0xb0 1 (.reg 6)
+752: .load 8 2 10 0xfffffffffffffeb8
+753: .call 235
+754: .alu true 0xb0 1 (.reg 0)
+755: .jmp true 0x50 1 (.imm 0x0) 1071
+756: .alu true 0xb0 2 (.reg 6)
+757: .alu true 0x0 2 (.imm 0x88)
+758: .load 8 1 10 0xfffffffffffffea0
+759: .alu true 0x0 1 (.imm 0x8)
+760: .call 209
+761: .alu true 0xb0 1 (.reg 0)
+762: .jmp true 0x10 1 (.imm 0x0) 1069
+763: .load 8 1 10 0xfffffffffffffed0
+764: .load 8 1 1 0x50
+765: .jmp true 0x50 1 (.imm 0xa5) 1066
+766: .alu true 0xb0 1 (.reg 7)
+767: .alu true 0xb0 2 (.reg 6)
+768: .load 8 3 10 0xfffffffffffffed8
+769: .load 8 4 10 0xfffffffffffffeb8
+770: .call 265
+771: .alu true 0xb0 1 (.reg 0)
+772: .jmp true 0x50 1 (.imm 0x0) 1071
+773: .load 8 0 7 0xa0
+774: .store 8 10 (.reg 0) 0xfffffffffffffed8
+775: .load 8 0 7 0xa8
+776: .store 8 10 (.reg 0) 0xfffffffffffffeb8
+777: .load 8 0 7 0xb0
+778: .store 8 10 (.reg 0) 0xfffffffffffffeb0
+779: .load 1 0 6 0x60
+780: .store 8 10 (.reg 0) 0xfffffffffffffea8
+781: .load 8 0 6 0xa8
+782: .store 8 10 (.reg 0) 0xfffffffffffffe90
+783: .load 8 0 6 0xb8
+784: .store 8 10 (.reg 0) 0xfffffffffffffe98
+785: .load 8 0 6 0xc0
+786: .store 8 10 (.reg 0) 0xfffffffffffffe80
+787: .load 8 0 6 0xc8
+788: .store 8 10 (.reg 0) 0xfffffffffffffe88
+789: .load 8 8 6 0xd0
+790: .load 8 0 6 0xd8
+791: .store 8 10 (.reg 0) 0xfffffffffffffe78
+792: .load 8 0 6 0xe0
+793: .store 8 10 (.reg 0) 0xfffffffffffffe70
+794: .load 8 9 6 0xe8
+795: .load 8 0 10 0xfffffffffffffec0
+796: .load 1 0 0 0x84
+797: .store 8 10 (.reg 0) 0xfffffffffffffe60
+798: .alu true 0xb0 1 (.reg 10)
+799: .alu true 0x0 1 (.imm 0xffffffffffffffd8)
+800: .syscall 0xd56b5fe9
+801: .alu true 0xb0 1 (.reg 0)
+802: .load 8 1 10 0xffffffffffffffd8
+803: .load 8 5 10 0xfffffffffffffe98
+804: .jmp true 0x30 1 (.reg 5) 806
+805: .store 8 10 (.reg 1) 0xfffffffffffffe98
+806: .load 8 0 10 0xfffffffffffffe98
+807: .load 8 5 10 0xfffffffffffffe88
+808: .jmp true 0xb0 0 (.reg 5) 997
+809: .load 8 0 10 0xfffffffffffffe70
+810: .jmp true 0x10 0 (.imm 0x0) 930
+811: .load 8 0 10 0xfffffffffffffe90
+812: .jmp true 0x10 0 (.imm 0x0) 825
+813: .load 8 1 10 0xfffffffffffffe98
+814: .alu true 0x10 1 (.reg 5)
+815: .load 8 2 10 0xfffffffffffffe90
+816: .alu true 0x20 2 (.reg 1)
+817: .jmp true 0x10 0 (.imm 0x0) 822
+818: .load 8 5 10 0xfffffffffffffe90
+819: .alu true 0xb0 3 (.reg 2)
+820: .alu true 0x30 3 (.reg 5)
+821: .ja 823
+822: .alu true 0xb0 3 (.imm 0x0)
+823: .jmp true 0x50 3 (.reg 1) 1063
+824: .ja 826
+825: .alu true 0xb0 2 (.imm 0x0)
+826: .load 8 0 10 0xfffffffffffffe78
+827: .alu true 0x0 0 (.reg 2)
+828: .store 8 10 (.reg 0) 0xfffffffffffffe90
+829: .load 8 0 10 0xfffffffffffffe78
+830: .load 8 5 10 0xfffffffffffffe90
+831: .jmp true 0x20 0 (.reg 5) 1063
+832: .alu true 0xb0 4 (.reg 10)
+833: .alu true 0x0 4 (.imm 0xffffffffffffff58)
+834: .load 8 1 10 0xfffffffffffffe90
+835: .load 8 2 10 0xfffffffffffffe80
+836: .load 8 3 10 0xfffffffffffffe70
+837: .call 616
+838: .alu true 0xb0 1 (.reg 0)
+839: .jmp true 0x50 1 (.imm 0x0) 1071
+840: .load 8 0 10 0xffffffffffffff58
+841: .store 8 10 (.reg 0) 0xfffffffffffffe58
+842: .alu true 0xb0 4 (.reg 10)
+843: .alu true 0x0 4 (.imm 0xffffffffffffff58)
+844: .load 8 1 10 0xfffffffffffffe58
+845: .load 8 2 10 0xfffffffffffffe70
+846: .load 8 3 10 0xfffffffffffffe80
+847: .call 677
+848: .jmp true 0x50 0 (.imm 0x0) 1072
+849: .load 8 1 10 0xffffffffffffff58
+850: .load 8 5 10 0xfffffffffffffe58
+851: .alu true 0xb0 0 (.reg 8)
+852: .alu true 0x0 0 (.reg 5)
+853: .store 8 10 (.reg 0) 0xfffffffffffffe70
+854: .alu true 0xb0 5 (.reg 0)
+855: .jmp true 0x20 8 (.reg 5) 1063
+856: .load 8 5 10 0xfffffffffffffe90
+857: .jmp true 0x20 1 (.reg 5) 1063
+858: .load 8 0 10 0xfffffffffffffe90
+859: .alu true 0x10 0 (.reg 1)
+860: .store 8 10 (.reg 0) 0xfffffffffffffe58
+861: .alu true 0xb0 1 (.reg 10)
+862: .alu true 0x0 1 (.imm 0xffffffffffffff48)
+863: .load 8 0 10 0xfffffffffffffe80
+864: .store 8 10 (.reg 0) 0xffffffffffffff48
+865: .load 8 2 10 0xfffffffffffffeb8
+866: .load 8 3 10 0xfffffffffffffeb0
+867: .load 8 4 10 0xfffffffffffffe70
+868: .alu true 0xb0 5 (.reg 1)
+869: .load 8 1 10 0xfffffffffffffed8
+870: .call 656
+871: .alu true 0xb0 1 (.reg 0)
+872: .jmp true 0x50 1 (.imm 0x0) 1071
+873: .load 8 0 10 0xffffffffffffff50
+874: .store 8 10 (.reg 0) 0xfffffffffffffe90
+875: .alu true 0xb0 5 (.reg 0)
+876: .alu true 0xb0 1 (.reg 9)
+877: .alu true 0x0 1 (.reg 5)
+878: .jmp true 0x20 9 (.reg 1) 1063
+879: .load 8 5 10 0xfffffffffffffe98
+880: .store 8 6 (.reg 5) 0xc8
+881: .load 8 5 10 0xfffffffffffffe70
+882: .store 8 6 (.reg 5) 0xd0
+883: .load 8 5 10 0xfffffffffffffe58
+884: .store 8 6 (.reg 5) 0xd8
+885: .store 8 6 (.reg 1) 0xe8
+886: .load 8 5 10 0xfffffffffffffe70
+887: .store 8 7 (.reg 5) 0xa8
+888: .store 8 7 (.imm 0x0) 0xb0
+889: .load 8 1 10 0xfffffffffffffe68
+890: .call 321
+891: .alu true 0xb0 1 (.reg 0)
+892: .jmp true 0x50 1 (.imm 0x0) 1071
+893: .alu true 0xb0 2 (.reg 10)
+894: .alu true 0x0 2 (.imm 0xfffffffffffffee0)
+895: .load 8 0 10 0xfffffffffffffea0
+896: .store 8 10 (.reg 0) 0xfffffffffffffee0
+897: .load 8 0 10 0xfffffffffffffec0
+898: .store 8 10 (.reg 0) 0xfffffffffffffee8
+899: .load 8 0 10 0xfffffffffffffed0
+900: .store 8 10 (.reg 0) 0xfffffffffffffef0
+901: .load 8 0 10 0xfffffffffffffec8
+902: .store 8 10 (.reg 0) 0xfffffffffffffef8
+903: .alu true 0xb0 1 (.reg 10)
+904: .alu true 0x0 1 (.imm 0xffffffffffffff00)
+905: .store 4 10 (.imm 0x6d726166) 0xffffffffffffff00
+906: .alu true 0xb0 3 (.reg 10)
+907: .alu true 0x0 3 (.imm 0xffffffffffffff04)
+908: .load 8 0 10 0xfffffffffffffea8
+909: .store 1 10 (.reg 0) 0xffffffffffffff04
+910: .alu true 0xb0 4 (.reg 10)
+911: .alu true 0x0 4 (.imm 0xffffffffffffff08)
+912: .store 8 10 (.reg 1) 0xffffffffffffff08
+913: .store 8 10 (.imm 0x4) 0xffffffffffffff10
+914: .alu true 0xb0 1 (.reg 6)
+915: .alu true 0x0 1 (.imm 0x8)
+916: .store 8 10 (.reg 1) 0xffffffffffffff18
+917: .store 8 10 (.imm 0x20) 0xffffffffffffff20
+918: .store 8 10 (.reg 3) 0xffffffffffffff28
+919: .store 8 10 (.imm 0x1) 0xffffffffffffff30
+920: .alu true 0xb0 1 (.reg 10)
+921: .alu true 0x0 1 (.imm 0xffffffffffffff38)
+922: .store 8 10 (.reg 4) 0xffffffffffffff38
+923: .store 8 10 (.imm 0x3) 0xffffffffffffff40
+924: .load 8 3 10 0xfffffffffffffe90
+925: .load 8 4 10 0xfffffffffffffe60
+926: .alu true 0xb0 5 (.reg 1)
+927: .load 8 1 10 0xfffffffffffffe68
+928: .call 364
+929: .exit
+930: .alu true 0xb0 1 (.reg 10)
+931: .alu true 0x0 1 (.imm 0xffffffffffffffc8)
+932: .load 8 0 10 0xfffffffffffffe80
+933: .store 8 10 (.reg 0) 0xffffffffffffffc8
+934: .load 8 2 10 0xfffffffffffffeb8
+935: .load 8 3 10 0xfffffffffffffeb0
+936: .alu true 0xb0 4 (.reg 8)
+937: .alu true 0xb0 5 (.reg 1)
+938: .load 8 1 10 0xfffffffffffffed8
+939: .call 656
+940: .alu true 0xb0 1 (.reg 0)
+941: .jmp true 0x50 1 (.imm 0x0) 1071
+942: .load 8 0 10 0xffffffffffffffd0
+943: .store 8 10 (.reg 0) 0xfffffffffffffe70
+944: .alu true 0xb0 5 (.reg 0)
+945: .alu true 0xb0 1 (.reg 9)
+946: .alu true 0x0 1 (.reg 5)
+947: .jmp true 0x20 9 (.reg 1) 1063
+948: .load 8 5 10 0xfffffffffffffe98
+949: .store 8 6 (.reg 5) 0xc8
+950: .store 8 6 (.reg 8) 0xd0
+951: .load 8 5 10 0xfffffffffffffe78
+952: .store 8 6 (.reg 5) 0xd8
+953: .store 8 6 (.reg 1) 0xe8
+954: .store 8 7 (.reg 8) 0xa8
+955: .store 8 7 (.imm 0x0) 0xb0
+956: .load 8 1 10 0xfffffffffffffe68
+957: .call 321
+958: .alu true 0xb0 1 (.reg 0)
+959: .jmp true 0x50 1 (.imm 0x0) 1071
+960: .alu true 0xb0 2 (.reg 10)
+961: .alu true 0x0 2 (.imm 0xffffffffffffff60)
+962: .load 8 0 10 0xfffffffffffffea0
+963: .store 8 10 (.reg 0) 0xffffffffffffff60
+964: .load 8 0 10 0xfffffffffffffec0
+965: .store 8 10 (.reg 0) 0xffffffffffffff68
+966: .load 8 0 10 0xfffffffffffffed0
+967: .store 8 10 (.reg 0) 0xffffffffffffff70
+968: .load 8 0 10 0xfffffffffffffec8
+969: .store 8 10 (.reg 0) 0xffffffffffffff78
+970: .alu true 0xb0 1 (.reg 10)
+971: .alu true 0x0 1 (.imm 0xffffffffffffff80)
+972: .store 4 10 (.imm 0x6d726166) 0xffffffffffffff80
+973: .alu true 0xb0 3 (.reg 10)
+974: .alu true 0x0 3 (.imm 0xffffffffffffff84)
+975: .load 8 0 10 0xfffffffffffffea8
+976: .store 1 10 (.reg 0) 0xffffffffffffff84
+977: .alu true 0xb0 4 (.reg 10)
+978: .alu true 0x0 4 (.imm 0xffffffffffffff88)
+979: .store 8 10 (.reg 1) 0xffffffffffffff88
+980: .store 8 10 (.imm 0x4) 0xffffffffffffff90
+981: .alu true 0xb0 1 (.reg 6)
+982: .alu true 0x0 1 (.imm 0x8)
+983: .store 8 10 (.reg 1) 0xffffffffffffff98
+984: .store 8 10 (.imm 0x20) 0xffffffffffffffa0
+985: .store 8 10 (.reg 3) 0xffffffffffffffa8
+986: .store 8 10 (.imm 0x1) 0xffffffffffffffb0
+987: .alu true 0xb0 1 (.reg 10)
+988: .alu true 0x0 1 (.imm 0xffffffffffffffb8)
+989: .store 8 10 (.reg 4) 0xffffffffffffffb8
+990: .store 8 10 (.imm 0x3) 0xffffffffffffffc0
+991: .load 8 3 10 0xfffffffffffffe70
+992: .load 8 4 10 0xfffffffffffffe60
+993: .alu true 0xb0 5 (.reg 1)
+994: .load 8 1 10 0xfffffffffffffe68
+995: .call 364
+996: .exit
+997: .alu true 0xb0 1 (.reg 10)
+998: .alu true 0x0 1 (.imm 0xffffffffffffffc8)
+999: .load 8 0 10 0xfffffffffffffe80
+1000: .store 8 10 (.reg 0) 0xffffffffffffffc8
+1001: .load 8 2 10 0xfffffffffffffeb8
+1002: .load 8 3 10 0xfffffffffffffeb0
+1003: .alu true 0xb0 4 (.reg 8)
+1004: .alu true 0xb0 5 (.reg 1)
+1005: .load 8 1 10 0xfffffffffffffed8
+1006: .call 656
+1007: .alu true 0xb0 1 (.reg 0)
+1008: .jmp true 0x50 1 (.imm 0x0) 1071
+1009: .load 8 0 10 0xffffffffffffffd0
+1010: .store 8 10 (.reg 0) 0xfffffffffffffe58
+1011: .alu true 0xb0 5 (.reg 0)
+1012: .alu true 0xb0 1 (.reg 9)
+1013: .alu true 0x0 1 (.reg 5)
+1014: .jmp true 0x20 9 (.reg 1) 1063
+1015: .load 8 5 10 0xfffffffffffffe88
+1016: .store 8 6 (.reg 5) 0xc8
+1017: .store 8 6 (.reg 8) 0xd0
+1018: .load 8 5 10 0xfffffffffffffe78
+1019: .store 8 6 (.reg 5) 0xd8
+1020: .store 8 6 (.reg 1) 0xe8
+1021: .store 8 7 (.reg 8) 0xa8
+1022: .store 8 7 (.imm 0x0) 0xb0
+1023: .load 8 1 10 0xfffffffffffffe68
+1024: .call 321
+1025: .alu true 0xb0 1 (.reg 0)
+1026: .jmp true 0x50 1 (.imm 0x0) 1071
+1027: .alu true 0xb0 2 (.reg 10)
+1028: .alu true 0x0 2 (.imm 0xffffffffffffff60)
+1029: .load 8 0 10 0xfffffffffffffea0
+1030: .store 8 10 (.reg 0) 0xffffffffffffff60
+1031: .load 8 0 10 0xfffffffffffffec0
+1032: .store 8 10 (.reg 0) 0xffffffffffffff68
+1033: .load 8 0 10 0xfffffffffffffed0
+1034: .store 8 10 (.reg 0) 0xffffffffffffff70
+1035: .load 8 0 10 0xfffffffffffffec8
+1036: .store 8 10 (.reg 0) 0xffffffffffffff78
+1037: .alu true 0xb0 1 (.reg 10)
+1038: .alu true 0x0 1 (.imm 0xffffffffffffff80)
+1039: .store 4 10 (.imm 0x6d726166) 0xffffffffffffff80
+1040: .alu true 0xb0 3 (.reg 10)
+1041: .alu true 0x0 3 (.imm 0xffffffffffffff84)
+1042: .load 8 0 10 0xfffffffffffffea8
+1043: .store 1 10 (.reg 0) 0xffffffffffffff84
+1044: .alu true 0xb0 4 (.reg 10)
+1045: .alu true 0x0 4 (.imm 0xffffffffffffff88)
+1046: .store 8 10 (.reg 1) 0xffffffffffffff88
+1047: .store 8 10 (.imm 0x4) 0xffffffffffffff90
+1048: .alu true 0x0 6 (.imm 0x8)
+1049: .store 8 10 (.reg 6) 0xffffffffffffff98
+1050: .store 8 10 (.imm 0x20) 0xffffffffffffffa0
+1051: .store 8 10 (.reg 3) 0xffffffffffffffa8
+1052: .store 8 10 (.imm 0x1) 0xffffffffffffffb0
+1053: .alu true 0xb0 1 (.reg 10)
+1054: .alu true 0x0 1 (.imm 0xffffffffffffffb8)
+1055: .store 8 10 (.reg 4) 0xffffffffffffffb8
+1056: .store 8 10 (.imm 0x3) 0xffffffffffffffc0
+1057: .load 8 3 10 0xfffffffffffffe58
+1058: .load 8 4 10 0xfffffffffffffe60
+1059: .alu true 0xb0 5 (.reg 1)
+1060: .load 8 1 10 0xfffffffffffffe68
+1061: .call 364
+1062: .exit
+1063: .lddw 0 0x1800000000
+1064: .bad
+1065: .exit
+1066: .lddw 0 0x400000000
+1067: .bad
+1068: .exit
+1069: .alu true 0xb0 0 (.imm 0x1)
+1070: .exit
+1071: .alu true 0xb0 0 (.reg 1)
+1072: .exit
+1073: .alu true 0xb0 6 (.reg 1)
+1074: .alu true 0xb0 7 (.reg 2)
+1075: .alu true 0xb0 8 (.reg 3)
+1076: .store 8 10 (.reg 4) 0xffffffffffffff60
+1077: .alu true 0xb0 1 (.reg 5)
+1078: .load 8 0 1 0x0
+1079: .store 8 10 (.reg 0) 0xffffffffffffff68
+1080: .load 8 0 1 0x8
+1081: .store 8 10 (.reg 0) 0xffffffffffffff58
+1082: .load 8 0 1 0x10
+1083: .store 8 10 (.reg 0) 0xffffffffffffff48
+1084: .load 8 0 1 0x18
+1085: .store 8 10 (.reg 0) 0xffffffffffffff50
+1086: .load 8 9 1 0x20
+1087: .alu true 0xb0 1 (.reg 6)
+1088: .load 8 2 10 0xffffffffffffff50
+1089: .call 235
+1090: .alu true 0xb0 1 (.reg 0)
+1091: .jmp true 0x50 1 (.imm 0x0) 1747
+1092: .alu true 0xb0 2 (.reg 6)
+1093: .alu true 0x0 2 (.imm 0x68)
+1094: .load 8 1 10 0xffffffffffffff68
+1095: .alu true 0x0 1 (.imm 0x8)
+1096: .call 209
+1097: .alu true 0xb0 1 (.reg 0)
+1098: .jmp true 0x10 1 (.imm 0x0) 1745
+1099: .load 8 1 10 0xffffffffffffff60
+1100: .load 8 1 1 0x50
+1101: .jmp true 0x50 1 (.imm 0xa5) 1742
+1102: .load 1 1 7 0x2
+1103: .jmp true 0x50 1 (.imm 0x0) 1107
+1104: .lddw 1 0x400000000
+1105: .bad
+1106: .ja 1747
+1107: .alu true 0xb0 1 (.reg 7)
+1108: .alu true 0x0 1 (.imm 0x28)
+1109: .load 8 2 10 0xffffffffffffff50
+1110: .call 209
+1111: .alu true 0xb0 1 (.reg 0)
+1112: .jmp true 0x10 1 (.imm 0x0) 1739
+1113: .load 8 1 7 0x50
+1114: .jmp true 0x10 1 (.imm 0x60) 1118
+1115: .lddw 1 0x400000000
+1116: .bad
+1117: .ja 1747
+1118: .load 8 1 7 0x58
+1119: .jmp true 0x10 1 (.imm 0x0) 1442
+1120: .alu true 0xb0 1 (.reg 7)
+1121: .alu true 0xb0 2 (.reg 6)
+1122: .alu true 0xb0 3 (.reg 8)
+1123: .load 8 4 10 0xffffffffffffff50
+1124: .call 265
+1125: .alu true 0xb0 1 (.reg 0)
+1126: .jmp true 0x50 1 (.imm 0x0) 1747
+1127: .load 8 0 7 0xa0
+1128: .store 8 10 (.reg 0) 0xffffffffffffff50
+1129: .load 8 0 7 0xa8
+1130: .store 8 10 (.reg 0) 0xffffffffffffff40
+1131: .load 8 0 7 0xb0
+1132: .store 8 10 (.reg 0) 0xffffffffffffff38
+1133: .load 8 0 6 0xa8
+1134: .store 8 10 (.reg 0) 0xffffffffffffff30
+1135: .load 8 0 6 0xb8
+1136: .store 8 10 (.reg 0) 0xffffffffffffff28
+1137: .load 8 0 6 0xc0
+1138: .store 8 10 (.reg 0) 0xffffffffffffff20
+1139: .load 8 0 6 0xc8
+1140: .store 8 10 (.reg 0) 0xffffffffffffff18
+1141: .load 8 0 6 0xd0
+1142: .store 8 10 (.reg 0) 0xffffffffffffff10
+1143: .load 8 0 6 0xd8
+1144: .store 8 10 (.reg 0) 0xffffffffffffff08
+1145: .load 8 0 6 0xe0
+1146: .store 8 10 (.reg 0) 0xffffffffffffff00
+1147: .load 8 0 10 0xffffffffffffff58
+1148: .load 1 0 0 0x84
+1149: .store 8 10 (.reg 0) 0xfffffffffffffef8
+1150: .alu true 0xb0 1 (.reg 10)
+1151: .alu true 0x0 1 (.imm 0xffffffffffffffd8)
+1152: .syscall 0xd56b5fe9
+1153: .alu true 0xb0 1 (.reg 0)
+1154: .load 8 1 10 0xffffffffffffffd8
+1155: .load 8 5 10 0xffffffffffffff28
+1156: .jmp true 0x30 1 (.reg 5) 1158
+1157: .store 8 10 (.reg 1) 0xffffffffffffff28
+1158: .load 8 0 10 0xffffffffffffff28
+1159: .load 8 5 10 0xffffffffffffff18
+1160: .jmp true 0xb0 0 (.reg 5) 1366
+1161: .load 8 0 10 0xffffffffffffff00
+1162: .jmp true 0x10 0 (.imm 0x0) 1290
+1163: .load 8 0 10 0xffffffffffffff30
+1164: .jmp true 0x10 0 (.imm 0x0) 1177
+1165: .load 8 1 10 0xffffffffffffff28
+1166: .alu true 0x10 1 (.reg 5)
+1167: .load 8 2 10 0xffffffffffffff30
+1168: .alu true 0x20 2 (.reg 1)
+1169: .jmp true 0x10 0 (.imm 0x0) 1174
+1170: .load 8 5 10 0xffffffffffffff30
+1171: .alu true 0xb0 3 (.reg 2)
+1172: .alu true 0x30 3 (.reg 5)
+1173: .ja 1175
+1174: .alu true 0xb0 3 (.imm 0x0)
+1175: .jmp true 0x50 3 (.reg 1) 1736
+1176: .ja 1178
+1177: .alu true 0xb0 2 (.imm 0x0)
+1178: .load 8 0 10 0xffffffffffffff08
+1179: .alu true 0x0 0 (.reg 2)
+1180: .store 8 10 (.reg 0) 0xffffffffffffff30
+1181: .load 8 0 10 0xffffffffffffff08
+1182: .load 8 5 10 0xffffffffffffff30
+1183: .jmp true 0x20 0 (.reg 5) 1736
+1184: .alu true 0xb0 4 (.reg 10)
+1185: .alu true 0x0 4 (.imm 0xffffffffffffffa0)
+1186: .load 8 1 10 0xffffffffffffff30
+1187: .load 8 2 10 0xffffffffffffff20
+1188: .load 8 3 10 0xffffffffffffff00
+1189: .call 616
+1190: .alu true 0xb0 1 (.reg 0)
+1191: .jmp true 0x50 1 (.imm 0x0) 1747
+1192: .load 8 0 10 0xffffffffffffffa0
+1193: .store 8 10 (.reg 0) 0xfffffffffffffef0
+1194: .alu true 0xb0 4 (.reg 10)
+1195: .alu true 0x0 4 (.imm 0xffffffffffffffa0)
+1196: .load 8 1 10 0xfffffffffffffef0
+1197: .load 8 2 10 0xffffffffffffff00
+1198: .load 8 3 10 0xffffffffffffff20
+1199: .call 677
+1200: .jmp true 0x50 0 (.imm 0x0) 1748
+1201: .load 8 1 10 0xffffffffffffffa0
+1202: .load 8 0 10 0xffffffffffffff10
+1203: .load 8 5 10 0xfffffffffffffef0
+1204: .alu true 0x0 0 (.reg 5)
+1205: .store 8 10 (.reg 0) 0xfffffffffffffef0
+1206: .load 8 0 10 0xffffffffffffff10
+1207: .load 8 5 10 0xfffffffffffffef0
+1208: .jmp true 0x20 0 (.reg 5) 1736
+1209: .load 8 5 10 0xffffffffffffff30
+1210: .jmp true 0x20 1 (.reg 5) 1736
+1211: .load 8 0 10 0xffffffffffffff30
+1212: .alu true 0x10 0 (.reg 1)
+1213: .store 8 10 (.reg 0) 0xffffffffffffff30
+1214: .alu true 0xb0 1 (.reg 10)
+1215: .alu true 0x0 1 (.imm 0xffffffffffffff90)
+1216: .load 8 0 10 0xffffffffffffff20
+1217: .store 8 10 (.reg 0) 0xffffffffffffff90
+1218: .load 8 2 10 0xffffffffffffff40
+1219: .load 8 3 10 0xffffffffffffff38
+1220: .load 8 4 10 0xfffffffffffffef0
+1221: .alu true 0xb0 5 (.reg 1)
+1222: .load 8 1 10 0xffffffffffffff50
+1223: .call 656
+1224: .alu true 0xb0 1 (.reg 0)
+1225: .jmp true 0x50 1 (.imm 0x0) 1747
+1226: .load 8 0 10 0xffffffffffffff98
+1227: .store 8 10 (.reg 0) 0xfffffffffffffee8
+1228: .load 8 2 10 0xffffffffffffff50
+1229: .alu true 0x0 2 (.reg 9)
+1230: .load 8 0 10 0xffffffffffffff50
+1231: .jmp true 0x20 0 (.reg 2) 1736
+1232: .load 8 3 10 0xffffffffffffff00
+1233: .alu true 0x0 3 (.reg 9)
+1234: .load 8 0 10 0xffffffffffffff00
+1235: .jmp true 0x20 0 (.reg 3) 1736
+1236: .load 8 5 10 0xffffffffffffff28
+1237: .store 8 6 (.reg 5) 0xc8
+1238: .load 8 5 10 0xfffffffffffffef0
+1239: .store 8 6 (.reg 5) 0xd0
+1240: .load 8 5 10 0xffffffffffffff30
+1241: .store 8 6 (.reg 5) 0xd8
+1242: .store 8 6 (.reg 3) 0xe0
+1243: .lddw 5 0x313030534f50464c
+1244: .bad
+1245: .store 8 7 (.reg 5) 0x58
+1246: .load 8 3 6 0x8
+1247: .load 8 4 6 0x10
+1248: .load 8 1 6 0x18
+1249: .load 8 0 6 0x20
+1250: .store 8 10 (.reg 0) 0xffffffffffffff30
+1251: .store 8 7 (.reg 3) 0x60
+1252: .store 8 7 (.reg 4) 0x68
+1253: .store 8 7 (.reg 1) 0x70
+1254: .load 8 5 10 0xffffffffffffff30
+1255: .store 8 7 (.reg 5) 0x78
+1256: .load 8 1 8 0x8
+1257: .load 8 3 8 0x10
+1258: .load 8 4 8 0x18
+1259: .load 8 0 8 0x20
+1260: .store 8 10 (.reg 0) 0xffffffffffffff30
+1261: .store 8 7 (.reg 1) 0x80
+1262: .store 8 7 (.reg 3) 0x88
+1263: .store 8 7 (.reg 4) 0x90
+1264: .load 8 5 10 0xffffffffffffff30
+1265: .store 8 7 (.reg 5) 0x98
+1266: .store 8 7 (.reg 2) 0xa0
+1267: .load 8 5 10 0xfffffffffffffef0
+1268: .store 8 7 (.reg 5) 0xa8
+1269: .load 8 5 10 0xfffffffffffffee8
+1270: .store 8 7 (.reg 5) 0xb0
+1271: .load 8 1 10 0xffffffffffffff48
+1272: .call 321
+1273: .alu true 0xb0 1 (.reg 0)
+1274: .jmp true 0x50 1 (.imm 0x0) 1747
+1275: .alu true 0xb0 2 (.reg 10)
+1276: .alu true 0x0 2 (.imm 0xffffffffffffff70)
+1277: .load 8 0 10 0xffffffffffffff60
+1278: .store 8 10 (.reg 0) 0xffffffffffffff70
+1279: .load 8 0 10 0xffffffffffffff58
+1280: .store 8 10 (.reg 0) 0xffffffffffffff78
+1281: .load 8 0 10 0xffffffffffffff68
+1282: .store 8 10 (.reg 0) 0xffffffffffffff80
+1283: .store 8 10 (.reg 8) 0xffffffffffffff88
+1284: .load 8 1 10 0xffffffffffffff48
+1285: .alu true 0xb0 3 (.reg 9)
+1286: .load 8 4 10 0xfffffffffffffef8
+1287: .alu true 0xb0 5 (.imm 0x0)
+1288: .call 364
+1289: .exit
+1290: .alu true 0xb0 1 (.reg 10)
+1291: .alu true 0x0 1 (.imm 0xffffffffffffffc8)
+1292: .load 8 0 10 0xffffffffffffff20
+1293: .store 8 10 (.reg 0) 0xffffffffffffffc8
+1294: .load 8 2 10 0xffffffffffffff40
+1295: .load 8 3 10 0xffffffffffffff38
+1296: .load 8 4 10 0xffffffffffffff10
+1297: .alu true 0xb0 5 (.reg 1)
+1298: .load 8 1 10 0xffffffffffffff50
+1299: .call 656
+1300: .alu true 0xb0 1 (.reg 0)
+1301: .jmp true 0x50 1 (.imm 0x0) 1747
+1302: .load 8 0 10 0xffffffffffffffd0
+1303: .store 8 10 (.reg 0) 0xfffffffffffffef0
+1304: .load 8 2 10 0xffffffffffffff50
+1305: .alu true 0x0 2 (.reg 9)
+1306: .load 8 0 10 0xffffffffffffff50
+1307: .jmp true 0x20 0 (.reg 2) 1736
+1308: .load 8 3 10 0xffffffffffffff00
+1309: .alu true 0x0 3 (.reg 9)
+1310: .load 8 0 10 0xffffffffffffff00
+1311: .jmp true 0x20 0 (.reg 3) 1736
+1312: .load 8 5 10 0xffffffffffffff28
+1313: .store 8 6 (.reg 5) 0xc8
+1314: .load 8 5 10 0xffffffffffffff10
+1315: .store 8 6 (.reg 5) 0xd0
+1316: .load 8 5 10 0xffffffffffffff08
+1317: .store 8 6 (.reg 5) 0xd8
+1318: .store 8 6 (.reg 3) 0xe0
+1319: .lddw 5 0x313030534f50464c
+1320: .bad
+1321: .store 8 7 (.reg 5) 0x58
+1322: .load 8 3 6 0x8
+1323: .load 8 4 6 0x10
+1324: .load 8 1 6 0x18
+1325: .load 8 0 6 0x20
+1326: .store 8 10 (.reg 0) 0xfffffffffffffee8
+1327: .store 8 7 (.reg 3) 0x60
+1328: .store 8 7 (.reg 4) 0x68
+1329: .store 8 7 (.reg 1) 0x70
+1330: .load 8 5 10 0xfffffffffffffee8
+1331: .store 8 7 (.reg 5) 0x78
+1332: .load 8 1 8 0x8
+1333: .load 8 3 8 0x10
+1334: .load 8 4 8 0x18
+1335: .load 8 0 8 0x20
+1336: .store 8 10 (.reg 0) 0xffffffffffffff30
+1337: .store 8 7 (.reg 1) 0x80
+1338: .store 8 7 (.reg 3) 0x88
+1339: .store 8 7 (.reg 4) 0x90
+1340: .load 8 5 10 0xffffffffffffff30
+1341: .store 8 7 (.reg 5) 0x98
+1342: .store 8 7 (.reg 2) 0xa0
+1343: .load 8 5 10 0xffffffffffffff10
+1344: .store 8 7 (.reg 5) 0xa8
+1345: .load 8 5 10 0xfffffffffffffef0
+1346: .store 8 7 (.reg 5) 0xb0
+1347: .load 8 1 10 0xffffffffffffff48
+1348: .call 321
+1349: .alu true 0xb0 1 (.reg 0)
+1350: .jmp true 0x50 1 (.imm 0x0) 1747
+1351: .alu true 0xb0 2 (.reg 10)
+1352: .alu true 0x0 2 (.imm 0xffffffffffffffa8)
+1353: .load 8 0 10 0xffffffffffffff60
+1354: .store 8 10 (.reg 0) 0xffffffffffffffa8
+1355: .load 8 0 10 0xffffffffffffff58
+1356: .store 8 10 (.reg 0) 0xffffffffffffffb0
+1357: .load 8 0 10 0xffffffffffffff68
+1358: .store 8 10 (.reg 0) 0xffffffffffffffb8
+1359: .store 8 10 (.reg 8) 0xffffffffffffffc0
+1360: .load 8 1 10 0xffffffffffffff48
+1361: .alu true 0xb0 3 (.reg 9)
+1362: .load 8 4 10 0xfffffffffffffef8
+1363: .alu true 0xb0 5 (.imm 0x0)
+1364: .call 364
+1365: .exit
+1366: .alu true 0xb0 1 (.reg 10)
+1367: .alu true 0x0 1 (.imm 0xffffffffffffffc8)
+1368: .load 8 0 10 0xffffffffffffff20
+1369: .store 8 10 (.reg 0) 0xffffffffffffffc8
+1370: .load 8 2 10 0xffffffffffffff40
+1371: .load 8 3 10 0xffffffffffffff38
+1372: .load 8 4 10 0xffffffffffffff10
+1373: .alu true 0xb0 5 (.reg 1)
+1374: .load 8 1 10 0xffffffffffffff50
+1375: .call 656
+1376: .alu true 0xb0 1 (.reg 0)
+1377: .jmp true 0x50 1 (.imm 0x0) 1747
+1378: .load 8 0 10 0xffffffffffffffd0
+1379: .store 8 10 (.reg 0) 0xffffffffffffff28
+1380: .load 8 2 10 0xffffffffffffff50
+1381: .alu true 0x0 2 (.reg 9)
+1382: .load 8 0 10 0xffffffffffffff50
+1383: .jmp true 0x20 0 (.reg 2) 1736
+1384: .load 8 3 10 0xffffffffffffff00
+1385: .alu true 0x0 3 (.reg 9)
+1386: .load 8 0 10 0xffffffffffffff00
+1387: .jmp true 0x20 0 (.reg 3) 1736
+1388: .load 8 5 10 0xffffffffffffff18
+1389: .store 8 6 (.reg 5) 0xc8
+1390: .load 8 5 10 0xffffffffffffff10
+1391: .store 8 6 (.reg 5) 0xd0
+1392: .load 8 5 10 0xffffffffffffff08
+1393: .store 8 6 (.reg 5) 0xd8
+1394: .store 8 6 (.reg 3) 0xe0
+1395: .lddw 5 0x313030534f50464c
+1396: .bad
+1397: .store 8 7 (.reg 5) 0x58
+1398: .load 8 3 6 0x8
+1399: .load 8 4 6 0x10
+1400: .load 8 1 6 0x18
+1401: .load 8 0 6 0x20
+1402: .store 8 10 (.reg 0) 0xfffffffffffffee8
+1403: .store 8 7 (.reg 3) 0x60
+1404: .store 8 7 (.reg 4) 0x68
+1405: .store 8 7 (.reg 1) 0x70
+1406: .load 8 5 10 0xfffffffffffffee8
+1407: .store 8 7 (.reg 5) 0x78
+1408: .load 8 1 8 0x8
+1409: .load 8 3 8 0x10
+1410: .load 8 4 8 0x18
+1411: .load 8 0 8 0x20
+1412: .store 8 10 (.reg 0) 0xfffffffffffffef0
+1413: .store 8 7 (.reg 1) 0x80
+1414: .store 8 7 (.reg 3) 0x88
+1415: .store 8 7 (.reg 4) 0x90
+1416: .load 8 5 10 0xfffffffffffffef0
+1417: .store 8 7 (.reg 5) 0x98
+1418: .store 8 7 (.reg 2) 0xa0
+1419: .load 8 5 10 0xffffffffffffff10
+1420: .store 8 7 (.reg 5) 0xa8
+1421: .load 8 5 10 0xffffffffffffff28
+1422: .store 8 7 (.reg 5) 0xb0
+1423: .load 8 1 10 0xffffffffffffff48
+1424: .call 321
+1425: .alu true 0xb0 1 (.reg 0)
+1426: .jmp true 0x50 1 (.imm 0x0) 1747
+1427: .alu true 0xb0 2 (.reg 10)
+1428: .alu true 0x0 2 (.imm 0xffffffffffffffa8)
+1429: .load 8 0 10 0xffffffffffffff60
+1430: .store 8 10 (.reg 0) 0xffffffffffffffa8
+1431: .load 8 0 10 0xffffffffffffff58
+1432: .store 8 10 (.reg 0) 0xffffffffffffffb0
+1433: .load 8 0 10 0xffffffffffffff68
+1434: .store 8 10 (.reg 0) 0xffffffffffffffb8
+1435: .store 8 10 (.reg 8) 0xffffffffffffffc0
+1436: .load 8 1 10 0xffffffffffffff48
+1437: .alu true 0xb0 3 (.reg 9)
+1438: .load 8 4 10 0xfffffffffffffef8
+1439: .alu true 0xb0 5 (.imm 0x0)
+1440: .call 364
+1441: .exit
+1442: .load 1 1 7 0x1
+1443: .jmp true 0x50 1 (.imm 0x0) 1447
+1444: .lddw 1 0x800000000
+1445: .bad
+1446: .ja 1747
+1447: .load 1 1 8 0x1
+1448: .jmp true 0x50 1 (.imm 0x0) 1452
+1449: .lddw 1 0x800000000
+1450: .bad
+1451: .ja 1747
+1452: .load 8 0 6 0xa8
+1453: .store 8 10 (.reg 0) 0xffffffffffffff30
+1454: .load 8 0 6 0xb8
+1455: .store 8 10 (.reg 0) 0xffffffffffffff40
+1456: .load 8 0 6 0xc0
+1457: .store 8 10 (.reg 0) 0xffffffffffffff38
+1458: .load 8 0 6 0xc8
+1459: .store 8 10 (.reg 0) 0xffffffffffffff20
+1460: .load 8 0 6 0xd0
+1461: .store 8 10 (.reg 0) 0xffffffffffffff50
+1462: .load 8 0 6 0xd8
+1463: .store 8 10 (.reg 0) 0xffffffffffffff18
+1464: .load 8 0 6 0xe0
+1465: .store 8 10 (.reg 0) 0xffffffffffffff08
+1466: .load 8 0 10 0xffffffffffffff58
+1467: .load 1 0 0 0x84
+1468: .store 8 10 (.reg 0) 0xffffffffffffff00
+1469: .alu true 0xb0 1 (.reg 10)
+1470: .alu true 0x0 1 (.imm 0xffffffffffffffd8)
+1471: .syscall 0xd56b5fe9
+1472: .alu true 0xb0 1 (.reg 0)
+1473: .load 8 1 10 0xffffffffffffffd8
+1474: .load 8 5 10 0xffffffffffffff40
+1475: .jmp true 0xa0 1 (.reg 5) 1478
+1476: .store 8 10 (.reg 5) 0xfffffffffffffee8
+1477: .ja 1479
+1478: .store 8 10 (.reg 1) 0xfffffffffffffee8
+1479: .load 8 0 10 0xfffffffffffffee8
+1480: .load 8 5 10 0xffffffffffffff20
+1481: .jmp true 0xb0 0 (.reg 5) 1671
+1482: .load 8 0 10 0xffffffffffffff08
+1483: .jmp true 0x10 0 (.imm 0x0) 1603
+1484: .load 8 0 10 0xffffffffffffff30
+1485: .jmp true 0x10 0 (.imm 0x0) 1498
+1486: .load 8 1 10 0xfffffffffffffee8
+1487: .alu true 0x10 1 (.reg 5)
+1488: .load 8 2 10 0xffffffffffffff30
+1489: .alu true 0x20 2 (.reg 1)
+1490: .jmp true 0x10 0 (.imm 0x0) 1495
+1491: .load 8 5 10 0xffffffffffffff30
+1492: .alu true 0xb0 3 (.reg 2)
+1493: .alu true 0x30 3 (.reg 5)
+1494: .ja 1496
+1495: .alu true 0xb0 3 (.imm 0x0)
+1496: .jmp true 0x50 3 (.reg 1) 1736
+1497: .ja 1499
+1498: .alu true 0xb0 2 (.imm 0x0)
+1499: .load 8 0 10 0xffffffffffffff18
+1500: .alu true 0x0 0 (.reg 2)
+1501: .store 8 10 (.reg 0) 0xffffffffffffff10
+1502: .load 8 0 10 0xffffffffffffff18
+1503: .load 8 5 10 0xffffffffffffff10
+1504: .jmp true 0x20 0 (.reg 5) 1736
+1505: .alu true 0xb0 4 (.reg 10)
+1506: .alu true 0x0 4 (.imm 0xffffffffffffffa0)
+1507: .load 8 1 10 0xffffffffffffff10
+1508: .load 8 2 10 0xffffffffffffff38
+1509: .load 8 3 10 0xffffffffffffff08
+1510: .call 616
+1511: .alu true 0xb0 1 (.reg 0)
+1512: .jmp true 0x50 1 (.imm 0x0) 1747
+1513: .load 8 0 10 0xffffffffffffffa0
+1514: .store 8 10 (.reg 0) 0xffffffffffffff28
+1515: .alu true 0xb0 4 (.reg 10)
+1516: .alu true 0x0 4 (.imm 0xffffffffffffffa0)
+1517: .load 8 1 10 0xffffffffffffff28
+1518: .load 8 2 10 0xffffffffffffff08
+1519: .load 8 3 10 0xffffffffffffff38
+1520: .call 677
+1521: .jmp true 0x50 0 (.imm 0x0) 1748
+1522: .load 8 1 10 0xffffffffffffffa0
+1523: .load 8 0 10 0xffffffffffffff50
+1524: .load 8 5 10 0xffffffffffffff28
+1525: .alu true 0x0 0 (.reg 5)
+1526: .store 8 10 (.reg 0) 0xfffffffffffffef0
+1527: .load 8 0 10 0xffffffffffffff50
+1528: .load 8 5 10 0xfffffffffffffef0
+1529: .jmp true 0x20 0 (.reg 5) 1736
+1530: .load 8 5 10 0xffffffffffffff10
+1531: .jmp true 0x20 1 (.reg 5) 1736
+1532: .load 8 0 10 0xffffffffffffff10
+1533: .alu true 0x10 0 (.reg 1)
+1534: .store 8 10 (.reg 0) 0xfffffffffffffef8
+1535: .alu true 0xb0 1 (.reg 10)
+1536: .alu true 0x0 1 (.imm 0xffffffffffffff90)
+1537: .load 8 0 10 0xffffffffffffff38
+1538: .store 8 10 (.reg 0) 0xffffffffffffff90
+1539: .alu true 0xb0 2 (.imm 0x0)
+1540: .alu true 0xb0 3 (.imm 0x0)
+1541: .load 8 4 10 0xfffffffffffffef0
+1542: .alu true 0xb0 5 (.reg 1)
+1543: .alu true 0xb0 1 (.imm 0x0)
+1544: .call 656
+1545: .alu true 0xb0 1 (.reg 0)
+1546: .jmp true 0x50 1 (.imm 0x0) 1747
+1547: .load 8 0 10 0xffffffffffffff98
+1548: .store 8 10 (.reg 0) 0xffffffffffffff40
+1549: .load 8 2 10 0xffffffffffffff08
+1550: .alu true 0x0 2 (.reg 9)
+1551: .load 8 0 10 0xffffffffffffff08
+1552: .jmp true 0x20 0 (.reg 2) 1736
+1553: .load 8 5 10 0xfffffffffffffee8
+1554: .store 8 6 (.reg 5) 0xc8
+1555: .load 8 5 10 0xfffffffffffffef0
+1556: .store 8 6 (.reg 5) 0xd0
+1557: .load 8 5 10 0xfffffffffffffef8
+1558: .store 8 6 (.reg 5) 0xd8
+1559: .store 8 6 (.reg 2) 0xe0
+1560: .lddw 5 0x313030534f50464c
+1561: .bad
+1562: .store 8 7 (.reg 5) 0x58
+1563: .load 8 2 6 0x8
+1564: .load 8 3 6 0x10
+1565: .load 8 4 6 0x18
+1566: .load 8 1 6 0x20
+1567: .store 8 7 (.reg 2) 0x60
+1568: .store 8 7 (.reg 3) 0x68
+1569: .store 8 7 (.reg 4) 0x70
+1570: .store 8 7 (.reg 1) 0x78
+1571: .load 8 1 8 0x8
+1572: .load 8 2 8 0x10
+1573: .load 8 3 8 0x18
+1574: .load 8 4 8 0x20
+1575: .store 8 7 (.reg 1) 0x80
+1576: .store 8 7 (.reg 2) 0x88
+1577: .store 8 7 (.reg 3) 0x90
+1578: .store 8 7 (.reg 4) 0x98
+1579: .store 8 7 (.reg 9) 0xa0
+1580: .load 8 5 10 0xfffffffffffffef0
+1581: .store 8 7 (.reg 5) 0xa8
+1582: .load 8 5 10 0xffffffffffffff40
+1583: .store 8 7 (.reg 5) 0xb0
+1584: .load 8 1 10 0xffffffffffffff48
+1585: .call 321
+1586: .alu true 0xb0 1 (.reg 0)
+1587: .jmp true 0x50 1 (.imm 0x0) 1747
+1588: .alu true 0xb0 2 (.reg 10)
+1589: .alu true 0x0 2 (.imm 0xffffffffffffff70)
+1590: .load 8 0 10 0xffffffffffffff60
+1591: .store 8 10 (.reg 0) 0xffffffffffffff70
+1592: .load 8 0 10 0xffffffffffffff58
+1593: .store 8 10 (.reg 0) 0xffffffffffffff78
+1594: .load 8 0 10 0xffffffffffffff68
+1595: .store 8 10 (.reg 0) 0xffffffffffffff80
+1596: .store 8 10 (.reg 8) 0xffffffffffffff88
+1597: .load 8 1 10 0xffffffffffffff48
+1598: .alu true 0xb0 3 (.reg 9)
+1599: .load 8 4 10 0xffffffffffffff00
+1600: .alu true 0xb0 5 (.imm 0x0)
+1601: .call 364
+1602: .exit
+1603: .alu true 0xb0 1 (.reg 10)
+1604: .alu true 0x0 1 (.imm 0xffffffffffffffc8)
+1605: .load 8 0 10 0xffffffffffffff38
+1606: .store 8 10 (.reg 0) 0xffffffffffffffc8
+1607: .alu true 0xb0 2 (.imm 0x0)
+1608: .alu true 0xb0 3 (.imm 0x0)
+1609: .load 8 4 10 0xffffffffffffff50
+1610: .alu true 0xb0 5 (.reg 1)
+1611: .alu true 0xb0 1 (.imm 0x0)
+1612: .call 656
+1613: .alu true 0xb0 1 (.reg 0)
+1614: .jmp true 0x50 1 (.imm 0x0) 1747
+1615: .load 8 0 10 0xffffffffffffffd0
+1616: .store 8 10 (.reg 0) 0xffffffffffffff30
+1617: .load 8 2 10 0xffffffffffffff08
+1618: .alu true 0x0 2 (.reg 9)
+1619: .load 8 0 10 0xffffffffffffff08
+1620: .jmp true 0x20 0 (.reg 2) 1736
+1621: .load 8 5 10 0xfffffffffffffee8
+1622: .store 8 6 (.reg 5) 0xc8
+1623: .load 8 5 10 0xffffffffffffff50
+1624: .store 8 6 (.reg 5) 0xd0
+1625: .load 8 5 10 0xffffffffffffff18
+1626: .store 8 6 (.reg 5) 0xd8
+1627: .store 8 6 (.reg 2) 0xe0
+1628: .lddw 5 0x313030534f50464c
+1629: .bad
+1630: .store 8 7 (.reg 5) 0x58
+1631: .load 8 2 6 0x8
+1632: .load 8 3 6 0x10
+1633: .load 8 4 6 0x18
+1634: .load 8 1 6 0x20
+1635: .store 8 7 (.reg 2) 0x60
+1636: .store 8 7 (.reg 3) 0x68
+1637: .store 8 7 (.reg 4) 0x70
+1638: .store 8 7 (.reg 1) 0x78
+1639: .load 8 1 8 0x8
+1640: .load 8 2 8 0x10
+1641: .load 8 3 8 0x18
+1642: .load 8 4 8 0x20
+1643: .store 8 7 (.reg 1) 0x80
+1644: .store 8 7 (.reg 2) 0x88
+1645: .store 8 7 (.reg 3) 0x90
+1646: .store 8 7 (.reg 4) 0x98
+1647: .store 8 7 (.reg 9) 0xa0
+1648: .load 8 5 10 0xffffffffffffff50
+1649: .store 8 7 (.reg 5) 0xa8
+1650: .load 8 5 10 0xffffffffffffff30
+1651: .store 8 7 (.reg 5) 0xb0
+1652: .load 8 1 10 0xffffffffffffff48
+1653: .call 321
+1654: .alu true 0xb0 1 (.reg 0)
+1655: .jmp true 0x50 1 (.imm 0x0) 1747
+1656: .alu true 0xb0 2 (.reg 10)
+1657: .alu true 0x0 2 (.imm 0xffffffffffffffa8)
+1658: .load 8 0 10 0xffffffffffffff60
+1659: .store 8 10 (.reg 0) 0xffffffffffffffa8
+1660: .load 8 0 10 0xffffffffffffff58
+1661: .store 8 10 (.reg 0) 0xffffffffffffffb0
+1662: .load 8 0 10 0xffffffffffffff68
+1663: .store 8 10 (.reg 0) 0xffffffffffffffb8
+1664: .store 8 10 (.reg 8) 0xffffffffffffffc0
+1665: .load 8 1 10 0xffffffffffffff48
+1666: .alu true 0xb0 3 (.reg 9)
+1667: .load 8 4 10 0xffffffffffffff00
+1668: .alu true 0xb0 5 (.imm 0x0)
+1669: .call 364
+1670: .exit
+1671: .alu true 0xb0 1 (.reg 10)
+1672: .alu true 0x0 1 (.imm 0xffffffffffffffc8)
+1673: .load 8 0 10 0xffffffffffffff38
+1674: .store 8 10 (.reg 0) 0xffffffffffffffc8
+1675: .alu true 0xb0 2 (.imm 0x0)
+1676: .alu true 0xb0 3 (.imm 0x0)
+1677: .load 8 4 10 0xffffffffffffff50
+1678: .alu true 0xb0 5 (.reg 1)
+1679: .alu true 0xb0 1 (.imm 0x0)
+1680: .call 656
+1681: .jmp true 0x50 0 (.imm 0x0) 1748
+1682: .load 8 1 10 0xffffffffffffffd0
+1683: .load 8 2 10 0xffffffffffffff08
+1684: .alu true 0x0 2 (.reg 9)
+1685: .load 8 0 10 0xffffffffffffff08
+1686: .jmp true 0x20 0 (.reg 2) 1736
+1687: .load 8 5 10 0xffffffffffffff20
+1688: .store 8 6 (.reg 5) 0xc8
+1689: .load 8 5 10 0xffffffffffffff50
+1690: .store 8 6 (.reg 5) 0xd0
+1691: .load 8 5 10 0xffffffffffffff18
+1692: .store 8 6 (.reg 5) 0xd8
+1693: .store 8 6 (.reg 2) 0xe0
+1694: .lddw 5 0x313030534f50464c
+1695: .bad
+1696: .store 8 7 (.reg 5) 0x58
+1697: .load 8 2 6 0x8
+1698: .load 8 3 6 0x10
+1699: .load 8 4 6 0x18
+1700: .load 8 6 6 0x20
+1701: .store 8 7 (.reg 2) 0x60
+1702: .store 8 7 (.reg 3) 0x68
+1703: .store 8 7 (.reg 4) 0x70
+1704: .store 8 7 (.reg 6) 0x78
+1705: .load 8 2 8 0x8
+1706: .load 8 3 8 0x10
+1707: .load 8 4 8 0x18
+1708: .load 8 6 8 0x20
+1709: .store 8 7 (.reg 2) 0x80
+1710: .store 8 7 (.reg 3) 0x88
+1711: .store 8 7 (.reg 4) 0x90
+1712: .store 8 7 (.reg 6) 0x98
+1713: .store 8 7 (.reg 9) 0xa0
+1714: .load 8 5 10 0xffffffffffffff50
+1715: .store 8 7 (.reg 5) 0xa8
+1716: .store 8 7 (.reg 1) 0xb0
+1717: .load 8 1 10 0xffffffffffffff48
+1718: .call 321
+1719: .alu true 0xb0 1 (.reg 0)
+1720: .jmp true 0x50 1 (.imm 0x0) 1747
+1721: .alu true 0xb0 2 (.reg 10)
+1722: .alu true 0x0 2 (.imm 0xffffffffffffffa8)
+1723: .load 8 0 10 0xffffffffffffff60
+1724: .store 8 10 (.reg 0) 0xffffffffffffffa8
+1725: .load 8 0 10 0xffffffffffffff58
+1726: .store 8 10 (.reg 0) 0xffffffffffffffb0
+1727: .load 8 0 10 0xffffffffffffff68
+1728: .store 8 10 (.reg 0) 0xffffffffffffffb8
+1729: .store 8 10 (.reg 8) 0xffffffffffffffc0
+1730: .load 8 1 10 0xffffffffffffff48
+1731: .alu true 0xb0 3 (.reg 9)
+1732: .load 8 4 10 0xffffffffffffff00
+1733: .alu true 0xb0 5 (.imm 0x0)
+1734: .call 364
+1735: .exit
+1736: .lddw 0 0x1800000000
+1737: .bad
+1738: .exit
+1739: .lddw 0 0x1200000000
+1740: .bad
+1741: .exit
+1742: .lddw 0 0x400000000
+1743: .bad
+1744: .exit
+1745: .alu true 0xb0 0 (.imm 0x1)
+1746: .exit
+1747: .alu true 0xb0 0 (.reg 1)
+1748: .exit
+1749: .alu true 0xb0 6 (.reg 1)
+1750: .alu true 0xb0 7 (.reg 2)
+1751: .alu true 0xb0 1 (.reg 6)
+1752: .alu true 0x0 1 (.imm 0x28)
+1753: .alu true 0xb0 2 (.reg 3)
+1754: .call 209
+1755: .alu true 0xb0 1 (.reg 0)
+1756: .jmp true 0x50 1 (.imm 0x0) 1759
+1757: .alu true 0xb0 1 (.imm 0x5)
+1758: .ja 1790
+1759: .load 8 1 6 0x50
+1760: .jmp true 0x10 1 (.imm 0xa5) 1763
+1761: .alu true 0xb0 1 (.imm 0x5)
+1762: .ja 1790
+1763: .alu true 0xb0 2 (.reg 6)
+1764: .alu true 0x0 2 (.imm 0x78)
+1765: .alu true 0xb0 1 (.reg 7)
+1766: .alu true 0x0 1 (.imm 0x8)
+1767: .call 209
+1768: .alu true 0xb0 1 (.reg 0)
+1769: .jmp true 0x50 1 (.imm 0x0) 1772
+1770: .alu true 0xb0 1 (.imm 0x5)
+1771: .ja 1790
+1772: .load 4 1 6 0xa0
+1773: .jmp true 0x10 1 (.imm 0x0) 1776
+1774: .alu true 0xb0 1 (.imm 0x5)
+1775: .ja 1790
+1776: .load 1 1 6 0xc4
+1777: .jmp true 0x10 1 (.imm 0x1) 1780
+1778: .alu true 0xb0 1 (.imm 0x5)
+1779: .ja 1790
+1780: .load 4 1 6 0xc5
+1781: .jmp true 0x10 1 (.imm 0x0) 1784
+1782: .alu true 0xb0 1 (.imm 0x5)
+1783: .ja 1790
+1784: .load 4 1 6 0xd9
+1785: .jmp true 0x10 1 (.imm 0x0) 1788
+1786: .alu true 0xb0 1 (.imm 0x5)
+1787: .ja 1790
+1788: .alu true 0xb0 0 (.imm 0x0)
+1789: .exit
+1790: .alu true 0xb0 0 (.reg 1)
+1791: .exit
+1792: .alu true 0xb0 6 (.reg 1)
+1793: .store 8 10 (.reg 2) 0xffffffffffffff48
+1794: .store 8 10 (.reg 3) 0xffffffffffffff40
+1795: .alu true 0xb0 9 (.reg 4)
+1796: .alu true 0xb0 1 (.reg 5)
+1797: .load 8 0 1 0x0
+1798: .store 8 10 (.reg 0) 0xffffffffffffff38
+1799: .load 8 0 1 0x8
+1800: .store 8 10 (.reg 0) 0xffffffffffffff30
+1801: .load 8 7 1 0x10
+1802: .load 8 8 1 0x18
+1803: .load 8 2 1 0x20
+1804: .load 8 0 1 0x28
+1805: .store 8 10 (.reg 0) 0xffffffffffffff28
+1806: .load 1 1 6 0x1
+1807: .jmp true 0x50 1 (.imm 0x0) 1811
+1808: .lddw 1 0x800000000
+1809: .bad
+1810: .ja 2027
+1811: .load 1 1 6 0x2
+1812: .jmp true 0x50 1 (.imm 0x0) 1816
+1813: .lddw 1 0x400000000
+1814: .bad
+1815: .ja 2027
+1816: .alu true 0xb0 1 (.reg 6)
+1817: .alu true 0x0 1 (.imm 0x28)
+1818: .call 209
+1819: .alu true 0xb0 1 (.reg 0)
+1820: .jmp true 0x10 1 (.imm 0x0) 2024
+1821: .load 8 1 6 0x50
+1822: .jmp true 0x10 1 (.imm 0x98) 1826
+1823: .lddw 1 0x400000000
+1824: .bad
+1825: .ja 2027
+1826: .load 8 1 6 0x58
+1827: .jmp true 0x50 1 (.imm 0x0) 2021
+1828: .load 8 1 10 0xffffffffffffff48
+1829: .load 1 1 1 0x1
+1830: .jmp true 0x50 1 (.imm 0x0) 1834
+1831: .lddw 1 0x800000000
+1832: .bad
+1833: .ja 2027
+1834: .load 8 1 10 0xffffffffffffff40
+1835: .load 8 1 1 0x50
+1836: .jmp true 0x10 1 (.imm 0xa5) 1840
+1837: .lddw 1 0x400000000
+1838: .bad
+1839: .ja 2027
+1840: .load 8 1 10 0xffffffffffffff30
+1841: .load 1 1 1 0x1
+1842: .jmp true 0x50 1 (.imm 0x0) 2019
+1843: .alu true 0xb0 1 (.reg 7)
+1844: .call 321
+1845: .alu true 0xb0 1 (.reg 0)
+1846: .jmp true 0x50 1 (.imm 0x0) 2027
+1847: .alu true 0xb0 0 (.reg 7)
+1848: .alu true 0x0 0 (.imm 0x8)
+1849: .store 8 10 (.reg 0) 0xffffffffffffff20
+1850: .alu true 0xb0 1 (.reg 8)
+1851: .load 8 2 10 0xffffffffffffff30
+1852: .load 8 3 10 0xffffffffffffff20
+1853: .call 1749
+1854: .jmp true 0x50 0 (.imm 0x0) 2028
+1855: .alu true 0xb0 1 (.reg 9)
+1856: .load 8 2 10 0xffffffffffffff30
+1857: .load 8 3 10 0xffffffffffffff20
+1858: .call 1749
+1859: .jmp true 0x50 0 (.imm 0x0) 2028
+1860: .alu true 0xb0 1 (.reg 8)
+1861: .alu true 0x0 1 (.imm 0x8)
+1862: .alu true 0xb0 2 (.reg 9)
+1863: .alu true 0x0 2 (.imm 0x8)
+1864: .call 209
+1865: .alu true 0xb0 1 (.reg 0)
+1866: .jmp true 0x50 1 (.imm 0x0) 2017
+1867: .load 8 0 10 0xffffffffffffff28
+1868: .load 1 0 0 0x1
+1869: .store 8 10 (.reg 0) 0xffffffffffffff20
+1870: .load 8 0 10 0xffffffffffffff28
+1871: .load 8 0 0 0x2
+1872: .store 8 10 (.reg 0) 0xffffffffffffff18
+1873: .load 8 0 10 0xffffffffffffff28
+1874: .load 8 0 0 0xa
+1875: .store 8 10 (.reg 0) 0xffffffffffffff10
+1876: .load 8 0 10 0xffffffffffffff28
+1877: .load 8 0 0 0x12
+1878: .store 8 10 (.reg 0) 0xffffffffffffff28
+1879: .load 8 0 10 0xffffffffffffff38
+1880: .load 1 0 0 0x84
+1881: .store 8 10 (.reg 0) 0xffffffffffffff08
+1882: .alu true 0xb0 1 (.reg 10)
+1883: .alu true 0x0 1 (.imm 0xffffffffffffffd8)
+1884: .syscall 0xd56b5fe9
+1885: .alu true 0xb0 1 (.reg 0)
+1886: .load 8 1 10 0xffffffffffffffd8
+1887: .load 8 5 10 0xffffffffffffff10
+1888: .jmp true 0x20 1 (.reg 5) 2015
+1889: .load 8 0 10 0xffffffffffffff10
+1890: .load 8 5 10 0xffffffffffffff28
+1891: .jmp true 0x30 0 (.reg 5) 2015
+1892: .load 8 0 10 0xffffffffffffff18
+1893: .jmp true 0x10 0 (.imm 0x0) 1911
+1894: .load 8 1 10 0xffffffffffffff28
+1895: .load 8 5 10 0xffffffffffffff10
+1896: .alu true 0x10 1 (.reg 5)
+1897: .load 8 2 10 0xffffffffffffff18
+1898: .alu true 0x20 2 (.reg 1)
+1899: .jmp true 0x10 0 (.imm 0x0) 1904
+1900: .load 8 5 10 0xffffffffffffff18
+1901: .alu true 0xb0 3 (.reg 2)
+1902: .alu true 0x30 3 (.reg 5)
+1903: .ja 1905
+1904: .alu true 0xb0 3 (.imm 0x0)
+1905: .jmp true 0x50 3 (.reg 1) 1908
+1906: .store 8 10 (.reg 2) 0xffffffffffffff00
+1907: .ja 1912
+1908: .lddw 0 0x1800000000
+1909: .bad
+1910: .exit
+1911: .store 8 10 (.imm 0x0) 0xffffffffffffff00
+1912: .load 8 0 10 0xffffffffffffff00
+1913: .jmp true 0x50 0 (.imm 0x0) 1916
+1914: .alu true 0xb0 1 (.imm 0x4)
+1915: .ja 2027
+1916: .lddw 5 0x3130304d5241464c
+1917: .bad
+1918: .store 8 6 (.reg 5) 0x58
+1919: .load 8 5 10 0xffffffffffffff20
+1920: .store 8 6 (.reg 5) 0x60
+1921: .load 8 1 8 0x8
+1922: .load 8 2 8 0x10
+1923: .load 8 3 8 0x18
+1924: .load 8 4 8 0x20
+1925: .store 8 6 (.reg 1) 0x68
+1926: .store 8 6 (.reg 2) 0x70
+1927: .store 8 6 (.reg 3) 0x78
+1928: .store 8 6 (.reg 4) 0x80
+1929: .load 8 1 9 0x8
+1930: .load 8 2 9 0x10
+1931: .load 8 3 9 0x18
+1932: .load 8 4 9 0x20
+1933: .store 8 6 (.reg 1) 0x88
+1934: .store 8 6 (.reg 2) 0x90
+1935: .store 8 6 (.reg 3) 0x98
+1936: .store 8 6 (.reg 4) 0xa0
+1937: .load 8 5 10 0xffffffffffffff18
+1938: .store 8 6 (.reg 5) 0xa8
+1939: .load 8 5 10 0xffffffffffffff10
+1940: .store 8 6 (.reg 5) 0xb0
+1941: .load 8 5 10 0xffffffffffffff28
+1942: .store 8 6 (.reg 5) 0xb8
+1943: .load 8 0 10 0xffffffffffffff00
+1944: .jmp true 0x10 0 (.imm 0x0) 1949
+1945: .alu true 0xb0 1 (.imm 0xffffffffffffffff)
+1946: .load 8 5 10 0xffffffffffffff00
+1947: .alu true 0x30 1 (.reg 5)
+1948: .ja 1950
+1949: .alu true 0xb0 1 (.imm 0x0)
+1950: .store 8 6 (.reg 1) 0xc0
+1951: .load 8 5 10 0xffffffffffffff10
+1952: .store 8 6 (.reg 5) 0xc8
+1953: .store 8 6 (.imm 0x0) 0xd0
+1954: .store 8 6 (.imm 0x0) 0xd8
+1955: .store 8 6 (.imm 0x0) 0xe0
+1956: .store 8 6 (.imm 0x0) 0xe8
+1957: .alu true 0xb0 1 (.reg 7)
+1958: .call 321
+1959: .alu true 0xb0 1 (.reg 0)
+1960: .jmp true 0x50 1 (.imm 0x0) 2027
+1961: .alu true 0xb0 2 (.reg 10)
+1962: .alu true 0x0 2 (.imm 0xffffffffffffffb8)
+1963: .load 8 0 10 0xffffffffffffff40
+1964: .store 8 10 (.reg 0) 0xffffffffffffffb8
+1965: .load 8 0 10 0xffffffffffffff38
+1966: .store 8 10 (.reg 0) 0xffffffffffffffc0
+1967: .store 8 10 (.reg 9) 0xffffffffffffffc8
+1968: .load 8 0 10 0xffffffffffffff48
+1969: .store 8 10 (.reg 0) 0xffffffffffffffd0
+1970: .alu true 0xb0 1 (.reg 7)
+1971: .load 8 3 10 0xffffffffffffff00
+1972: .load 8 4 10 0xffffffffffffff08
+1973: .alu true 0xb0 5 (.imm 0x0)
+1974: .call 364
+1975: .jmp true 0x50 0 (.imm 0x0) 2028
+1976: .alu true 0xb0 1 (.reg 7)
+1977: .call 321
+1978: .alu true 0xb0 1 (.reg 0)
+1979: .jmp true 0x50 1 (.imm 0x0) 2027
+1980: .alu true 0xb0 2 (.reg 10)
+1981: .alu true 0x0 2 (.imm 0xffffffffffffff50)
+1982: .store 8 10 (.reg 9) 0xffffffffffffff50
+1983: .load 8 0 10 0xffffffffffffff38
+1984: .store 8 10 (.reg 0) 0xffffffffffffff58
+1985: .load 8 0 10 0xffffffffffffff40
+1986: .store 8 10 (.reg 0) 0xffffffffffffff60
+1987: .load 8 0 10 0xffffffffffffff30
+1988: .store 8 10 (.reg 0) 0xffffffffffffff68
+1989: .alu true 0xb0 1 (.reg 10)
+1990: .alu true 0x0 1 (.imm 0xffffffffffffff70)
+1991: .store 4 10 (.imm 0x6d726166) 0xffffffffffffff70
+1992: .alu true 0xb0 3 (.reg 10)
+1993: .alu true 0x0 3 (.imm 0xffffffffffffff74)
+1994: .load 8 0 10 0xffffffffffffff20
+1995: .store 1 10 (.reg 0) 0xffffffffffffff74
+1996: .alu true 0xb0 4 (.reg 10)
+1997: .alu true 0x0 4 (.imm 0xffffffffffffff78)
+1998: .store 8 10 (.reg 1) 0xffffffffffffff78
+1999: .store 8 10 (.imm 0x4) 0xffffffffffffff80
+2000: .alu true 0x0 6 (.imm 0x8)
+2001: .store 8 10 (.reg 6) 0xffffffffffffff88
+2002: .store 8 10 (.imm 0x20) 0xffffffffffffff90
+2003: .store 8 10 (.reg 3) 0xffffffffffffff98
+2004: .store 8 10 (.imm 0x1) 0xffffffffffffffa0
+2005: .alu true 0xb0 1 (.reg 10)
+2006: .alu true 0x0 1 (.imm 0xffffffffffffffa8)
+2007: .store 8 10 (.reg 4) 0xffffffffffffffa8
+2008: .store 8 10 (.imm 0x3) 0xffffffffffffffb0
+2009: .alu true 0xb0 3 (.imm 0x0)
+2010: .load 8 4 10 0xffffffffffffff08
+2011: .alu true 0xb0 5 (.reg 1)
+2012: .alu true 0xb0 1 (.reg 7)
+2013: .call 364
+2014: .exit
+2015: .alu true 0xb0 0 (.imm 0x4)
+2016: .exit
+2017: .alu true 0xb0 0 (.imm 0x5)
+2018: .exit
+2019: .alu true 0xb0 0 (.imm 0x6)
+2020: .exit
+2021: .lddw 0 0x900000000
+2022: .bad
+2023: .exit
+2024: .lddw 0 0x1200000000
+2025: .bad
+2026: .exit
+2027: .alu true 0xb0 0 (.reg 1)
+2028: .exit
