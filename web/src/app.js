@@ -29,8 +29,12 @@ async function getJson(path) {
   return j;
 }
 /** A JSON-RPC call through the relay, its result as the node sent it (no client-side schema). */
-async function rawRpc(method, params) {
-  const r = await fetch(API + "/api/rpc", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(20000) });
+const rpcPath = (cluster) => `/api/rpc${cluster && cluster !== C.cluster ? `?cluster=${cluster}` : ""}`;
+const connections = new Map();
+/** The relay as a web3.js connection, for the market's cluster or the other one (the farm page's). */
+const connectionOn = (cluster) => { if (!cluster || cluster === C.cluster) return connection; if (!connections.has(cluster)) connections.set(cluster, new Connection(API + rpcPath(cluster), "confirmed")); return connections.get(cluster); };
+async function rawRpc(method, params, cluster = null) {
+  const r = await fetch(API + rpcPath(cluster), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(20000) });
   const j = await r.json();
   if (j.error) throw new Error(j.error.message);
   return j.result;
@@ -181,20 +185,21 @@ function explain(e) {
   return m.slice(0, 300);
 }
 /** Signs (the wallet, plus `extra` keypairs), sends through the relay and waits for confirmation: the signature. */
-async function send(label, ixs, extra = []) {
+async function send(label, ixs, extra = [], cluster = null) {
   if (!user) { askWallet(); throw new Error("connect a wallet first"); }
+  const connection = connectionOn(cluster), on = cluster || C.cluster; // (the cluster this transaction is for)
   const busy = toast(label, "Waiting for your wallet to sign", "busy", null, true);
   try {
     const { blockhash } = await connection.getLatestBlockhash("confirmed");
     const tx = new Transaction({ feePayer: user, recentBlockhash: blockhash }).add(...ixs.map((x) => (x instanceof TransactionInstruction ? x : toIx(x))));
     if (extra.length) tx.partialSign(...extra);
-    const [out] = await wallet.features["solana:signTransaction"].signTransaction({ transaction: tx.serialize({ requireAllSignatures: false, verifySignatures: false }), account, chain: chain() });
+    const [out] = await wallet.features["solana:signTransaction"].signTransaction({ transaction: tx.serialize({ requireAllSignatures: false, verifySignatures: false }), account, chain: `solana:${on === "mainnet-beta" ? "mainnet" : on}` });
     const sig = await connection.sendRawTransaction(out.signedTransaction, { skipPreflight: false, maxRetries: 5 });
     busy.querySelector("span").textContent = "Sent. Waiting for the network to confirm";
     for (let i = 0; i < 60; i++) {
       const st = (await connection.getSignatureStatuses([sig])).value[0];
       if (st?.err) throw new Error(JSON.stringify(st.err));
-      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) { busy.remove(); toast(`${label}: done`, "", "ok", explorer("tx", sig)); return sig; }
+      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) { busy.remove(); toast(`${label}: done`, "", "ok", `https://solscan.io/tx/${sig}${on === "devnet" ? "?cluster=devnet" : ""}`); return sig; }
       await sleep(1500);
     }
     throw new Error("not confirmed within 90 s: check the explorer before trying again");
@@ -685,7 +690,7 @@ function buildFact(p) {
 }
 const slotStrip = (p) => `<span class="slots">${Object.entries(p.slots || {}).map(([n, v]) => `<span class="slot ${v ? esc(v.level) : ""}" title="${esc(n)}: ${esc(dir.standard?.slots?.[n]?.title || "")}${v ? ` · proven (${v.level === "bytecode" ? "of the bytecode" : v.level === "source" ? "of the Lean source, not of the deployed bytes" : "model-level"})` : " · not proven"}">${esc(n)}</span>`).join("")}</span>`;
 /** Is this row the reference farm's program (the one whose app is a page of this site)? A label, not evidence. */
-const isRefFarm = (p) => !!C.farm?.program && p.address === C.farm.program && p.cluster === C.cluster;
+const isRefFarm = (p) => !!p.address && (C.farm?.clusters?.[p.cluster]?.program === p.address || (p.cluster === C.cluster && C.farm?.program === p.address));
 const escrowText = (p) => [BigInt(p.escrow?.sol || 0) ? `${fmt(p.escrow.sol, "sol", 2)} SOL` : "", BigInt(p.escrow?.lean || 0) ? `${fmt(p.escrow.lean, "lean", 0)} $LEAN` : ""].filter(Boolean).join(" · ");
 
 async function loadDir(force = false) {
@@ -697,7 +702,7 @@ async function loadDir(force = false) {
 function dirRow(p) {
   const [fc, fw] = frozenFact(p.facts), [bc, bw] = buildFact(p), n = p.counts?.slots ?? 0, custom = (p.counts?.bytecode ?? 0) + (p.counts?.source ?? 0) + (p.counts?.model ?? 0) - n;
   return `<a class="drow" href="${progHref(p)}">
-    <div class="title"><b class="mono">${mid(p.address)}</b><div class="meta">${selfName(p)}${clusterChips(p.cluster)}${isRefFarm(p) ? '<span class="chip" title="The Lean Farms reference farm: devnet beta, test tokens only; under review">reference farm · under review</span>' : ""}</div></div>
+    <div class="title"><b class="mono">${mid(p.address)}</b><div class="meta">${selfName(p)}${clusterChips(p.cluster)}${isRefFarm(p) ? '<span class="chip" title="The Lean Farms reference farm: under review">reference farm · under review</span>' : ""}</div></div>
     <div><span class="k">tier</span><span class="tier ${esc(p.tier)}">${TIER[p.tier] || esc(p.tier)}</span></div>
     <div><span class="k">code</span><span class="fact ${fc}">${fw}</span>${(p.warnings || []).map((w) => `<small class="bad">${esc(WARN[w] || w)}</small>`).join("")}</div>
     <div><span class="k">build</span><span class="fact ${bc}">${bw}</span></div>
@@ -832,7 +837,7 @@ function renderProgram() {
       <div class="kindband" style="border-left-color:var(--accent)"><div><b>${TIER[p.tier] || esc(p.tier)}</b><p>${esc(tierLine || "")} Names, descriptions and titles are not evidence and move nothing here.</p></div></div>
       ${p.description || p.url ? `<div class="kindband" style="border-left-color:var(--paper-3)"><div><b>From whoever listed it (self-described, not checked; the address above is the program's identity)</b><p>${esc(p.description || "")}${p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener nofollow ugc">${esc(p.url)}</a>` : ""}</p></div></div>` : ""}
       ${c === "devnet" ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>Devnet beta</b><p>This program is on devnet: test tokens only.</p></div></div>` : ""}
-      ${isRefFarm(p) ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>The Lean Farms reference farm: under review</b><p>Devnet beta, test tokens only. The standard's seven properties are proven of its Lean source so far; the proof that the deployed bytes do what the source says is in progress, and P4 (exit) cannot be carried to bytecode by the standard yet, so this program cannot be Pure today. The tier above is computed like every other row's. <a href="#farm">Farms on this program →</a></p></div></div>` : ""}</div>
+      ${isRefFarm(p) ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>The Lean Farms reference farm: under review</b><p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} The standard's seven properties are proven of its Lean source so far; the proof that the deployed bytes do what the source says is in progress, and P4 (exit) cannot be carried to bytecode by the standard yet, so this program cannot be Pure today. The tier above is computed like every other row's. <a href="#farm">Farms on this program →</a></p></div></div>` : ""}</div>
     <div class="fgrid">
       <div class="card fcard"><span class="tag">1 · can the code change?</span><div class="verdict ${fc}">${fw}</div><p>${esc(ft)}</p>
         <div class="facts">${f?.authority ? `<div><span>Upgrade authority</span><b>${acctOn(c, f.authority)}</b></div>` : f?.frozen === "frozen" && f.loader === "upgradeable" ? `<div><span>Upgrade authority</span><b>none</b></div>` : ""}
@@ -953,6 +958,8 @@ $("tExpiry").value = new Date(Date.now() + 30 * 86400000 - new Date().getTimezon
 (async () => {
   try { C = { ...C, ...(await getJson("/api/config")) }; } catch (e) { toast("The backend did not answer", e.message, "bad"); }
   $("cluster").textContent = C.cluster;
+  // with the reference farm on mainnet, "only read" would be untrue of its page: say what is so
+  if (C.farm?.clusters?.["mainnet-beta"]?.program) $("betaNote").textContent = "Mainnet programs are only read by the directory; the reference farm's mainnet page moves real funds.";
   loadInvited();
   route();
   setTimeout(async () => {

@@ -30,7 +30,7 @@ const E = process.env;
 const cfg = {
   cluster: E.LPM_CLUSTER || 'devnet', rpc: E.LPM_RPC, market: E.LPM_MARKET || '', config: E.LPM_CONFIG || '',
   R: Number(E.LPM_REVEAL || 600), env: E.LPM_ENV || 'lean-4.36.0-kit-0.2.0', state: E.LPM_STATE || join(C.HERE, 'state'),
-  kernelTimeout: Number(E.LPM_KERNEL_TIMEOUT || 1800),
+  kernelTimeout: Number(E.LPM_KERNEL_TIMEOUT || 1800), otherCluster: E.LPM_OTHER_CLUSTER || '', otherRpc: E.LPM_OTHER_RPC || '',
 };
 const ENV = JSON.parse(readFileSync(join(C.HERE, 'envs.json'), 'utf8')).find((e) => e.name === cfg.env) ?? C.fail(`unknown env ${cfg.env}`);
 const envHash = ENV.digest.replace(/^sha256:/, '');
@@ -139,7 +139,9 @@ export async function preflight(pkgPath, job = {}) {
   base.statement_hash = C.manifestHash(files);
   base.program = bj.program ?? '';
   if (bj.env !== cfg.env) return done({ reason: `bounty.json env ${bj.env} is not ${cfg.env}` });
-  if (bj.cluster !== cfg.cluster) return done({ reason: `bounty.json cluster ${bj.cluster} is not ${cfg.cluster}` });
+  // a statement may be about a program on the other cluster (LPM_OTHER_CLUSTER, read through LPM_OTHER_RPC:
+  // account reads only, for the build match); the record's `cluster` stays the market's, where the bounty lives
+  if (bj.cluster !== cfg.cluster && !(bj.cluster === cfg.otherCluster && cfg.otherRpc && bj.program)) return done({ reason: `bounty.json cluster ${bj.cluster} is not ${cfg.cluster}` });
   const so = files.find((f) => f.path === 'program.so');
   const errs = C.lintFiles(files.filter((f) => !(so && f.path === 'Bounty/Built.lean')));
   base.tools.lint = errs.length ? 'reject' : 'accept';
@@ -148,7 +150,7 @@ export async function preflight(pkgPath, job = {}) {
     base.build_hash = C.hex(C.sha256(so.data));
     try { const s = C.sbpfScan(so.data); if (s.version !== 3) flags.push(`NOT_SBPF_V3:${s.version}`); if (s.unmodelled.length) flags.push(`UNMODELLED_SYSCALL:${s.unmodelled.join(',')}`); }
     catch { flags.push('BAD_ELF'); }
-    base.chain_match = await chainMatch(bj.program, so.data);
+    base.chain_match = await chainMatch(bj.program, so.data, bj.cluster === cfg.cluster ? cfg.rpc : cfg.otherRpc);
     if (base.chain_match === 'differs') flags.push('CHAIN_DIFFERS');
     if (base.chain_match === 'not_checked') flags.push('CHAIN_NOT_CHECKED');
   } else flags.push('MODEL_LEVEL');
@@ -181,9 +183,9 @@ export async function preflight(pkgPath, job = {}) {
   } finally { rmSync(out, { recursive: true, force: true }); }
 }
 // Program on chain = program.so followed by zeros? (the rule and the reader the backend's directory uses too)
-async function chainMatch(program, so) {
-  if (!program || !cfg.rpc || E.LPM_CHAIN_FIXTURE) return 'not_checked';
-  return chainMatchOf((m, p) => C.rpc(cfg.rpc, m, p), program, so);
+async function chainMatch(program, so, url = cfg.rpc) {
+  if (!program || !url || E.LPM_CHAIN_FIXTURE) return 'not_checked';
+  return chainMatchOf((m, p) => C.rpc(url, m, p), program, so);
 }
 // Standard statements (§9.4): { named, standard, slot, level, adapter }. A package gets a slot only if it carries a standard's
 // pinned files unchanged (standards.mjs, on the bytes) and Bounty.Target applies the slot's constant as those files

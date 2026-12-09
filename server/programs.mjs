@@ -204,8 +204,12 @@ export function createDirectory(ctx) {
   function derive(p, allBounties) {
     const key = keyOf(p.cluster, p.address), f = facts.get(key) || null;
     // records are the market's cluster's: a program on the other cluster has none, whatever shares its address
-    const here = p.cluster === ctx.cluster;
-    const bounties = here ? allBounties.filter((b) => b.program_id === p.address) : [];
+    // A bounty is a program's when it names the program's address and its statement is for the program's cluster
+    // (bounty.json's `cluster`, bound by the statement hash): the bounties run on the market's cluster and may be
+    // about a program on the other one, whose build is then compared with that cluster's chain, read here.
+    const clusterOf = (b) => ctx.statements.get(b.statement_hash)?.meta?.cluster || ctx.cluster;
+    const bounties = allBounties.filter((b) => b.program_id === p.address && clusterOf(b) === p.cluster);
+    const here = p.cluster === ctx.cluster || bounties.length > 0;
     const byAddr = new Map(bounties.map((b) => [b.address, b]));
     const properties = [], seen = new Set();
     if (here) for (const r of ctx.records()) {

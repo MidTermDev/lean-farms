@@ -154,10 +154,10 @@ export function mintData({ mintAuthority = null, freezeAuthority = null, supply 
   const tlv = Buffer.concat(extensions.map(([t, n]) => { const h = Buffer.alloc(4 + n); h.writeUInt16LE(t, 0); h.writeUInt16LE(n, 2); return h; }));
   return Buffer.concat([b, Buffer.alloc(83), Buffer.from([1]), tlv]);
 }
-export const farmPackage = (slot, program, so = FARM_SO) => ({ ...toyStatement(), "Bounty.lean": `import Bounty.Built\nimport Bounty.FarmSafety.Slots\n\n/-- Farm Safety ${slot} of the pinned build. -/\ndef Bounty.Target : Prop := FarmSafety.${slot} Spec.Built.prog Bounty.Adapter.farm\n`,
+export const farmPackage = (slot, program, so = FARM_SO, cluster = "devnet") => ({ ...toyStatement(), "Bounty.lean": `import Bounty.Built\nimport Bounty.FarmSafety.Slots\n\n/-- Farm Safety ${slot} of the pinned build. -/\ndef Bounty.Target : Prop := FarmSafety.${slot} Spec.Built.prog Bounty.Adapter.farm\n`,
   "Bounty/FarmSafety/Slots.lean": "-- (the fixture's stand-in for the standard's files)\n",
   "Bounty/Adapter.lean": "import Bounty.FarmSafety.Slots\n\nnamespace Bounty.Adapter\n\n/-- Which accounts the standard's statements are about, for this farm. -/\ndef farm : FarmSafety.Adapter where\n  stakeVault := 3\n  rewardVault := 4\n  position := 1\n\nend Bounty.Adapter\n", "program.so": so, "README.md": `# Reference farm: ${slot}\n\nThe farm's deployed build, slot ${slot} of the standard.\n`,
-  "bounty.json": JSON.stringify({ version: 1, env: "lean-4.36.0-kit-0.2.0", cluster: "devnet", program, verify: null, campaign: "Farm Safety Standard v1" }) });
+  "bounty.json": JSON.stringify({ version: 1, env: "lean-4.36.0-kit-0.2.0", cluster, program, verify: null, campaign: "Farm Safety Standard v1" }) });
 
 /** `farm`: also a frozen farm program with the standard's five slots proven of its build (five open bounties, each
  * with an accepted record), the deployed AMM and counter programs, so that the directory has every tier. */
@@ -166,7 +166,7 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000), { farm = fal
   const leanMint = addr("lean-mint"), leanAcct = addr("treasury-lean"), admin = addr("admin"), tadmin = addr("treasury-admin");
   const ck = checker(), pk = await packages();
   const farmProgram = addr("farm-program"), farmSlots = farm ? ["P1", "P2", "P3", "P4", "P5", "P6", "P7"] : [];
-  for (const n of farmSlots) { const gz = pkgTar(farmPackage(n, farmProgram)), p = await checkPackage(readTar(gunzipSync(gz))); pk[`farm${n}`] = { gz, statementHash: p.statementHash, buildHash: p.buildHash, meta: p.meta }; }
+  for (const n of farmSlots) { const gz = pkgTar(farmPackage(n, farmProgram, FARM_SO, hostile === "mainnet" ? "mainnet-beta" : "devnet")), p = await checkPackage(readTar(gunzipSync(gz))); pk[`farm${n}`] = { gz, statementHash: p.statementHash, buildHash: p.buildHash, meta: p.meta }; }
   const delay = 172800, grace = 604800, rentB = M.BOUNTY_RENT;
   setAccount(w, config, { owner: market, lamports: M.rent(M.CONFIG_SIZE), data: encodeConfig({ admin, checker: ck.key.publicKey, feeVault: tconfig, leanMint, delay, grace }) });
   const tFees = 50_000_000n + 120_000_000n; // released fee + earlier fees
@@ -198,7 +198,8 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000), { farm = fal
     // `hostile`: what a project after a top row might get the checker to sign, one at a time: "adapter" (P5 proven
     // with another adapter than P1..P4), "trivial" (P4's statement flagged TRIVIAL), "standard" (P3 tagged with
     // another standard), "model" (P2 at model level), "source" (all five slots applied to the program's Lean
-    // source, each package pinning the build that is on chain), "nolevel" (P1's tag carries no level), "superseded" (all five are source-level statements of a
+    // source, each package pinning the build that is on chain), "nolevel" (P1's tag carries no level), "mainnet" (not hostile: the seven
+    // statements say the program is on mainnet-beta, in bounty.json), "superseded" (all five are source-level statements of a
     // standard the one in force replaced)
     ...(name.startsWith("farm") && { standard: hostile === "standard" && name === "farmP3" ? "farm-safety-v0" : "farm-safety-v1", slot: name.slice(4),
       ...(hostile === "adapter" && name === "farmP5" && { adapter: "b".repeat(64) }), ...(hostile === "source" && { level: "source" }), ...(hostile === "nolevel" && name === "farmP1" && { level: null }), ...(hostile === "superseded" && { standard: "farm-safety-v0", level: "source" }) }),

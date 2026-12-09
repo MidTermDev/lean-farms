@@ -41,7 +41,8 @@ function applySent(w, b64, sig) {
     meta: { err: null, fee: 5000, logMessages: logs, innerInstructions: [], preBalances: keys.map(() => 0), postBalances: keys.map(() => 0), preTokenBalances: [], postTokenBalances: [] } } });
 }
 
-export function startFakeRpc(w, port = 0) {
+/** `refuse`: methods this node answers with an error (a public node that does not serve them). */
+export function startFakeRpc(w, port = 0, { refuse = [] } = {}) {
   const account = (a, slice) => {
     if (!a) return null;
     const data = slice ? a.data.subarray(slice.offset, slice.offset + slice.length) : a.data;
@@ -64,6 +65,7 @@ export function startFakeRpc(w, port = 0) {
     getLatestBlockhash: () => ({ context: { slot: w.slot }, value: { blockhash: M.b58encode(createHash("sha256").update(`bh${w.slot}`).digest()), lastValidBlockHeight: w.slot + 150 } }),
     sendTransaction: ([b64]) => { w.sent.push(b64); const sig = M.b58encode(createHash("sha512").update(b64).digest()); if (w.apply) applySent(w, b64, sig); return sig; },
     getSignatureStatuses: ([sigs]) => ({ context: { slot: w.slot }, value: sigs.map(() => ({ confirmationStatus: "confirmed", confirmations: null, err: null, slot: w.slot })) }),
+    getRecentPerformanceSamples: ([n = 1]) => Array.from({ length: Math.min(n, 4) }, () => ({ numSlots: 150, samplePeriodSecs: 60, numTransactions: 1, slot: w.slot })),
     getSlot: () => w.slot, getBlockHeight: () => w.slot, getMinimumBalanceForRentExemption: ([n]) => Number(M.rent(n)),
     getTokenAccountsByOwner: () => ({ context: { slot: w.slot }, value: [] }),
     getTokenAccountBalance: ([k]) => ({ context: { slot: w.slot }, value: { amount: String(w.accounts.get(k)?.data.readBigUInt64LE(64) ?? 0), decimals: 6 } }),
@@ -75,7 +77,7 @@ export function startFakeRpc(w, port = 0) {
     req.on("end", () => {
       let j; try { j = JSON.parse(body); } catch { res.writeHead(400).end(); return; }
       w.calls++;
-      const f = methods[j.method];
+      const f = refuse.includes(j.method) ? () => { throw new Error("this node does not serve that method"); } : methods[j.method];
       let out;
       try { out = f ? { jsonrpc: "2.0", id: j.id, result: f(j.params || []) } : { jsonrpc: "2.0", id: j.id, error: { code: -32601, message: `fake: no ${j.method}` } }; }
       catch (e) { out = { jsonrpc: "2.0", id: j.id, error: { code: -32000, message: `fake: ${e.message}` } }; }

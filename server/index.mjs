@@ -27,7 +27,10 @@
 // the cranks can also run apart from the backend: scripts/crank.mjs). The directory (§9): MAINNET_RPC_URL and
 // DEVNET_RPC_URL (the read-only node of the cluster the market is not on; public by default), STANDARDS_FILE,
 // PROGRAMS_REFRESH (s between two readings of a program, 600), PROGRAMS_MAX (2000). The reference farm (§9.10):
-// FARM_PROGRAM, FARM_DEMO, FARM_STAKE_MINT, FARM_REWARD_MINT, FAUCET_MINT, FAUCET_AMOUNT, FAUCET_MAX_PER_DAY.
+// FARM_PROGRAM, FARM_DEMO, FARM_STAKE_MINT, FARM_REWARD_MINT, FAUCET_MINT, FAUCET_AMOUNT, FAUCET_MAX_PER_DAY; and
+// FARM_PROGRAM_MAINNET (the reference farm's program on the other cluster: unset until it is deployed there; with
+// it, POST /api/rpc?cluster=mainnet-beta relays the farm page's reads and farm transactions to MAINNET_RPC_URL);
+// FARM_TOKEN2022 (the clusters, separated by commas, whose farm program takes Token-2022 mints: the open form's rule).
 
 import http from "node:http";
 import { randomBytes, timingSafeEqual, createHash } from "node:crypto";
@@ -46,6 +49,12 @@ const PORT = Number(env.PORT || 8080);
 const CLUSTER = env.CLUSTER || "devnet";
 const RPC_URL_FOR_RELAY = env.RPC_URL || (CLUSTER === "devnet" ? "https://api.devnet.solana.com" : "https://api.mainnet-beta.solana.com");
 const RPC = rpcClient(RPC_URL_FOR_RELAY);
+// The other cluster (mainnet, for a market on devnet): read through a node of its own, MAINNET_RPC_URL (or
+// DEVNET_RPC_URL), the public endpoint by default. Account reads for the directory; and, once the reference farm
+// is deployed there (FARM_PROGRAM_MAINNET), the farm page's reads and its farm transactions through the relay.
+const OTHER = CLUSTER === "devnet" ? "mainnet-beta" : "devnet";
+const OTHER_RPC_URL = env[OTHER === "mainnet-beta" ? "MAINNET_RPC_URL" : "DEVNET_RPC_URL"] || (OTHER === "mainnet-beta" ? "https://api.mainnet-beta.solana.com" : "https://api.devnet.solana.com");
+const OTHER_RPC = rpcClient(OTHER_RPC_URL, { timeout: 30000 });
 const MARKET = env.MARKET_PROGRAM || "", CONFIG = env.MARKET_CONFIG || "";
 const TREASURY = env.TREASURY_PROGRAM || "", TCONFIG = env.TREASURY_CONFIG || "";
 const R = Number(env.REVEAL_WINDOW || (CLUSTER === "devnet" ? 600 : 7200));
@@ -346,7 +355,8 @@ function configView() {
 // ------------------------------------------------------------------ the reference farm (§9.10): relay rule, farms, faucet queue
 
 const FARM_PROGRAM = env.FARM_PROGRAM || "";
-const FARMS = createFarms({ program: FARM_PROGRAM, demo: env.FARM_DEMO || "", stakeMint: env.FARM_STAKE_MINT || "", rewardMint: env.FARM_REWARD_MINT || "",
+const FARM_PROGRAM_OTHER = M.isKey(env[OTHER === "mainnet-beta" ? "FARM_PROGRAM_MAINNET" : "FARM_PROGRAM_DEVNET"]) ? env[OTHER === "mainnet-beta" ? "FARM_PROGRAM_MAINNET" : "FARM_PROGRAM_DEVNET"] : "";
+const FARMS = createFarms({ token2022: String(env.FARM_TOKEN2022 || "").split(",").map((c) => c.trim()).filter(Boolean), cluster: CLUSTER, others: { [OTHER]: { program: FARM_PROGRAM_OTHER, rpc: OTHER_RPC } }, program: FARM_PROGRAM, demo: env.FARM_DEMO || "", stakeMint: env.FARM_STAKE_MINT || "", rewardMint: env.FARM_REWARD_MINT || "",
   faucetMint: env.FAUCET_MINT || "", faucetAmount: String(env.FAUCET_AMOUNT || "1000000000"), maxPerDay: Number(env.FAUCET_MAX_PER_DAY || 300),
   rpc: RPC, isKey: M.isKey, now, record: (e) => record(e) });
 
@@ -366,7 +376,7 @@ const STANDARD = (() => {
 })();
 const DIR = createDirectory({
   cluster: CLUSTER, isKey: M.isKey, now, record: (e) => record(e), standard: STANDARD,
-  rpcs: Object.fromEntries(CLUSTERS.map((c) => [c, c === CLUSTER ? RPC : rpcClient(env[c === "devnet" ? "DEVNET_RPC_URL" : "MAINNET_RPC_URL"] || PUBLIC_RPC[c], { timeout: 30000 })])),
+  rpcs: Object.fromEntries(CLUSTERS.map((c) => [c, c === CLUSTER ? RPC : OTHER_RPC])),
   records: () => S.records, recordBy: S.recordBy, statements: S.statements, bounties: () => [...S.bounties.values()].filter((b) => b.post || b.account).map((b) => bountyView(b)),
   fileBytes: (h) => (hasFile(h) ? readFileSync(fileOf(h)) : null), refreshMs: Number(env.PROGRAMS_REFRESH || 600) * 1000, maxPrograms: Number(env.PROGRAMS_MAX || 2000),
 });
@@ -441,7 +451,10 @@ function setAllow(wallets) {
 async function postStatement(bytes, wallet = null, signature = null) {
   const pkg = await checkPackage(tarOf(bytes, LIMITS.package)).catch((e) => { throw e.visitor ? e : refuse(400, e.message); });
   if (!ENVS.some((e) => e.name === pkg.meta.env)) throw refuse(400, `bounty.json: unknown environment "${pkg.meta.env}" (known: ${ENVS.map((e) => e.name).join(", ")})`);
-  if (pkg.meta.cluster !== CLUSTER) throw refuse(400, `bounty.json: this market runs on ${CLUSTER}`);
+  // a statement may be about a program on the other cluster (a mainnet program, while the bounties run on devnet):
+  // bounty.json's cluster says where the program is; the directory compares its build with that cluster's chain
+  if (!CLUSTERS.includes(pkg.meta.cluster)) throw refuse(400, `bounty.json: cluster is ${CLUSTERS.join(" or ")}`);
+  if (pkg.meta.cluster !== CLUSTER && !pkg.meta.program) throw refuse(400, `bounty.json: a statement for ${pkg.meta.cluster} names its program (this market's bounties run on ${CLUSTER})`);
   if (wallet != null || signature != null) {
     let sig = null; try { sig = M.b58decode(String(signature)); } catch {}
     if (!M.isKey(wallet) || sig?.length !== 64 || !verify58(wallet, uploadMessage(pkg.statementHash), sig)) throw refuse(400, "X-Signature is not X-Wallet's signature over this package's upload message");
@@ -608,10 +621,13 @@ const WALLET_PROGRAMS = ["ComputeBudget111111111111111111111111111111", "MemoSq4
  * transaction posts, a System transfer or Token-2022 transferChecked into a bounty it posts or an open bounty (or
  * its vault), an associated token account created alongside a market instruction. Or it is one of the farm page's
  * (farms.mjs: instructions of the reference farm with the accounts they need made beside them). */
-export function pageTransaction(base64, open) {
+export function pageTransaction(base64, open, cluster = CLUSTER) {
   if (typeof base64 !== "string" || base64.length > 1700) return false;
   const ixs = parseTransaction(base64);
-  return !!ixs && (marketTransaction(ixs, open) || farmTransaction(ixs, { farm: FARM_PROGRAM, system: M.SYSTEM, token: M.TOKEN, ata: M.ATA, walletPrograms: WALLET_PROGRAMS }));
+  if (!ixs) return false;
+  // on the other cluster the page sends the reference farm's transactions and nothing else
+  if (cluster === CLUSTER && marketTransaction(ixs, open)) return true;
+  return farmTransaction(ixs, { farm: FARMS.programOn(cluster), system: M.SYSTEM, tokens: [M.TOKEN, M.TOKEN_2022], ata: M.ATA, walletPrograms: WALLET_PROGRAMS });
 }
 /** The top-level instructions of a transaction (base64, legacy or v0) as [{ program, keys, data }], or null. */
 function parseTransaction(base64) {
@@ -671,26 +687,29 @@ function tooMany(ip, what, most) {
 }
 const maxAnswer = (method) => (method === "getTokenAccountsByOwner" || method === "getTransaction" ? 2 << 20 : 1 << 20);
 
-async function relay(body, ip) {
+async function relay(body, ip, cluster = CLUSTER) {
   const fail = (id, message, code = -32601) => ({ status: 200, json: { jsonrpc: "2.0", id: id ?? null, error: { code, message } } });
   if (!body || Array.isArray(body) || typeof body.method !== "string") return fail(null, "one JSON-RPC request at a time");
   const { method, params = [], id } = body;
   if (!Array.isArray(params)) return fail(id, "params: an array", -32602);
   if (!ALLOWED.has(method)) return fail(id, `${String(method).slice(0, 40)} is not passed on here`);
-  if (tooMany(ip, "rpc", 300) || (method === "sendTransaction" && tooMany(ip, "send", 12))) return { status: 429, json: { jsonrpc: "2.0", id, error: { code: -32005, message: "too many requests: wait a minute" } } };
+  // the other cluster is relayed only for the reference farm deployed there (its page's reads and transactions)
+  const other = cluster !== CLUSTER;
+  if (other && !(cluster === OTHER && FARMS.programOn(cluster))) return fail(id, `nothing is passed on to ${String(cluster).slice(0, 20)} from here`);
+  if (tooMany(ip, other ? "rpc-o" : "rpc", other ? 240 : 300) || (method === "sendTransaction" && tooMany(ip, other ? "send-o" : "send", 12))) return { status: 429, json: { jsonrpc: "2.0", id, error: { code: -32005, message: "too many requests: wait a minute" } } };
   if (method === "sendTransaction") {
-    if (!(params[1]?.encoding === "base64" && pageTransaction(params[0], openSets()))) return fail(id, "only the page's own transactions are sent from here");
+    if (!(params[1]?.encoding === "base64" && pageTransaction(params[0], other ? null : openSets(), cluster))) return fail(id, "only the page's own transactions are sent from here");
     params[1] = { encoding: "base64", skipPreflight: false, preflightCommitment: "confirmed", maxRetries: Math.min(5, Number(params[1].maxRetries) || 0) };
   }
   if (method === "getMultipleAccounts" && !(Array.isArray(params[0]) && params[0].length <= 100)) return fail(id, "at most 100 accounts at a time");
   if (method === "getSignatureStatuses" && !(Array.isArray(params[0]) && params[0].length <= 50)) return fail(id, "at most 50 signatures at a time");
   // the node's rate limits are shared by every visitor (one address upstream): the same read asked again within two
   // seconds is answered from here, and a 429 from the node is tried again twice, backing off
-  const ckey = method === "sendTransaction" ? null : method + JSON.stringify(params), hit = ckey && relayCache.get(ckey);
+  const ckey = method === "sendTransaction" ? null : cluster + method + JSON.stringify(params), hit = ckey && relayCache.get(ckey);
   if (hit && Date.now() - hit.at < 2000) return { status: 200, json: { ...hit.json, id } };
   try {
     for (let i = 0; ; i++) {
-      const r = await fetch(RPC_URL_FOR_RELAY, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }), signal: AbortSignal.timeout(15000) });
+      const r = await fetch(other ? OTHER_RPC_URL : RPC_URL_FOR_RELAY, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }), signal: AbortSignal.timeout(15000) });
       if (r.status === 429 && i < 2) { await r.body?.cancel().catch(() => {}); await new Promise((ok) => setTimeout(ok, 400 * 3 ** i)); continue; }
       const parts = []; let size = 0;
       for await (const c of r.body) { size += c.length; if (size > maxAnswer(method)) return fail(id, "the answer is too large to pass on", -32000); parts.push(c); }
@@ -889,7 +908,7 @@ async function route(req, res, url, ip) {
   if (p === "/api/farms" && get) return send(res, 200, await FARMS.list(), "application/json", "public, max-age=10");
   if (p === "/api/farms/positions" && get) {
     if (tooMany(ip, "pos", 60)) return send(res, 429, { error: "too many requests: wait a minute" });
-    return send(res, 200, await FARMS.positions(q.get("owner")), "application/json", "no-store");
+    return send(res, 200, await FARMS.positions(q.get("owner"), CLUSTERS.includes(q.get("cluster")) ? q.get("cluster") : CLUSTER), "application/json", "no-store");
   }
   if (p === "/api/faucet" && get) {
     const w = q.get("wallet");
@@ -911,7 +930,7 @@ async function route(req, res, url, ip) {
     if (req.socket.destroyed) return;
     if (!slot(relays, ip, res, 64, 8)) return send(res, 429, { jsonrpc: "2.0", id: null, error: { code: -32005, message: "too many requests at once: try again" } });
     let body = null; try { body = JSON.parse(raw); } catch {}
-    const r = await relay(body, ip);
+    const r = await relay(body, ip, q.get("cluster") || CLUSTER);
     return send(res, r.status, r.raw || r.json);
   }
   if (p.startsWith("/internal/")) {

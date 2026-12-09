@@ -5,7 +5,7 @@
 // against a LiteSVM run of the build (web/src/farm-fixtures.json, `make farm-fixtures`): every instruction's bytes,
 // every record after every step, and what every Claim paid.
 // Amounts and slots are BigInt in what the decoders return; the builders take numbers, BigInts or decimal strings.
-import { key, b58encode, findProgramAddress, createProgramAddress, SYSTEM, TOKEN, ATA, rent } from './market.js';
+import { key, b58encode, findProgramAddress, createProgramAddress, SYSTEM, TOKEN, TOKEN_2022, ATA, rent } from './market.js';
 
 export const FARM_SIZE = 152, POS_SIZE = 96, TOKEN_ACCOUNT_SIZE = 165, MINT_SIZE = 82;
 export const FARM_MAGIC = 'LFARM001', POS_MAGIC = 'LFPOS001';
@@ -31,19 +31,19 @@ const ix = (programId, keys, ...data) => ({ programId, keys: keys.map(([pubkey, 
 export const authority = (farm, program) => findProgramAddress([ascii('farm'), key(farm)], program);
 /** The authority a farm's record names (its stored bump), or null if those seeds give no address. */
 export const authorityOf = (farm, bump, program) => createProgramAddress([ascii('farm'), key(farm), [Number(bump)]], program);
-/** The associated SPL Token account of `owner` for `mint`. */
-export const ata = (owner, mint) => findProgramAddress([key(owner), key(TOKEN), key(mint)], ATA)[0];
+/** The associated token account of `owner` for `mint`, under the mint's token program (SPL Token unless given). */
+export const ata = (owner, mint, tokenProgram = TOKEN) => findProgramAddress([key(owner), key(tokenProgram), key(mint)], ATA)[0];
 
 // ---------------------------------------------------------------- the farm's instructions
 
 /** Open: makes `farm` (a new 152-byte account of the program, which signs) a farm with the two vaults, and moves the
  * whole budget rate × (end − start) from the funder's token account into the reward vault. Nothing can be changed
  * or taken back afterwards, by anyone. */
-export const open = ({ program, farm, funder, funderToken, rewardVault, rewardMint, authority: auth, stakeVault, bump, rate, start, end }) =>
+export const open = ({ program, farm, funder, funderToken, rewardVault, rewardMint, authority: auth, stakeVault, bump, rate, start, end, tokenProgram = TOKEN }) =>
   ix(program, [[farm, true, true], [funder, true, false], [funderToken, false, true], [rewardVault, false, true], [rewardMint, false, false],
-    [auth, false, false], [TOKEN, false, false], [stakeVault, false, false]], u8(0), u8(bump), u64(rate), u64(start), u64(end));
+    [auth, false, false], [tokenProgram, false, false], [stakeVault, false, false]], u8(0), u8(bump), u64(rate), u64(start), u64(end));
 const userKeys = (a, userToken, vault, mint, posSigns = false) => [[a.farm, false, true], [a.position, posSigns, true], [a.user, true, false], [userToken, false, true],
-  [vault, false, true], [mint, false, false], [a.authority, false, false], [TOKEN, false, false]];
+  [vault, false, true], [mint, false, false], [a.authority, false, false], [a.tokenProgram || TOKEN, false, false]];
 /** Stake `amount` more. A new position (a new 96-byte account of the program) signs its first Stake. The seventh
  * account is not used by Stake; the farm's authority is passed, as in the other instructions. */
 export const stake = (a) => ix(a.program, userKeys(a, a.userToken, a.stakeVault, a.stakeMint, !!a.newPosition), u8(1), u64(a.amount));
@@ -56,11 +56,11 @@ export const exit = (a) => ix(a.program, userKeys(a, a.userToken, a.stakeVault, 
 
 export const createAccount = ({ from, to, space, owner, lamports = rent(space) }) =>
   ix(SYSTEM, [[from, true, true], [to, true, true]], Uint8Array.of(0, 0, 0, 0), u64(lamports), u64(space), key(owner));
-/** SPL Token InitializeAccount3: `account` (165 bytes, owned by the token program) becomes `owner`'s account of `mint`. */
-export const initializeAccount = ({ account, mint, owner }) => ix(TOKEN, [[account, false, true], [mint, false, false]], u8(18), key(owner));
-/** The associated SPL Token account of `owner` for `mint`, made if it is not there (idempotent). */
-export const createAta = ({ payer, owner, mint }) =>
-  ix(ATA, [[payer, true, true], [ata(owner, mint), false, true], [owner, false, false], [mint, false, false], [SYSTEM, false, false], [TOKEN, false, false]], u8(1));
+/** InitializeAccount3 of a token program: `account` (owned by it; 165 bytes under SPL Token) becomes `owner`'s account of `mint`. */
+export const initializeAccount = ({ account, mint, owner, tokenProgram = TOKEN }) => ix(tokenProgram, [[account, false, true], [mint, false, false]], u8(18), key(owner));
+/** The associated token account of `owner` for `mint` under the mint's token program, made if it is not there (idempotent). */
+export const createAta = ({ payer, owner, mint, tokenProgram = TOKEN }) =>
+  ix(ATA, [[payer, true, true], [ata(owner, mint, tokenProgram), false, true], [owner, false, false], [mint, false, false], [SYSTEM, false, false], [tokenProgram, false, false]], u8(1));
 /** SPL Token MintTo (the test-token faucet's one instruction). */
 export const mintTo = ({ mint, to, authority: auth, amount }) => ix(TOKEN, [[mint, false, true], [to, false, true], [auth, true, false]], u8(7), u64(amount));
 
@@ -84,21 +84,37 @@ export function decodePosition(data) {
   if (d.length !== POS_SIZE || tag(d) !== POS_MAGIC) return null;
   return { farm: k58(d, 8), owner: k58(d, 40), amount: rd64(d, 72), mark: rd64(d, 80), rewards: rd64(d, 88) };
 }
-/** An SPL Token account (165 bytes): what Open checks of a vault, and a balance. */
+/** A token account (165 bytes; a Token-2022 account may carry extensions after them): what Open checks of a vault,
+ * and a balance. */
 export function decodeTokenAccount(data) {
   const d = bytes(data);
-  if (d.length !== TOKEN_ACCOUNT_SIZE) return null;
+  if (d.length < TOKEN_ACCOUNT_SIZE || (d.length > TOKEN_ACCOUNT_SIZE && d[165] !== 2)) return null;
   const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
   return { mint: k58(d, 0), owner: k58(d, 32), amount: rd64(d, 64), delegate: v.getUint32(72, true) ? k58(d, 76) : null, state: d[108], native: v.getUint32(109, true) !== 0,
     closeAuthority: v.getUint32(129, true) ? k58(d, 133) : null };
 }
-/** An SPL Token mint (82 bytes): who can make more, who can freeze accounts, the decimals. */
+/** Token-2022 mint extensions by their type number, and those through which someone other than the holder can take,
+ * block or shrink a holding (the same list as the directory's, server/programdata.mjs). */
+export const EXTENSIONS = { 1: 'transfer fee', 3: 'mint close authority', 4: 'confidential transfers', 6: 'default account state', 9: 'non-transferable', 10: 'interest-bearing', 12: 'permanent delegate',
+  14: 'transfer hook', 16: 'confidential transfer fee', 18: 'metadata pointer', 19: 'token metadata', 20: 'group pointer', 21: 'group', 22: 'member pointer', 23: 'member', 25: 'scaled amount', 26: 'pausable' };
+export const RISKY_EXTENSIONS = ['transfer fee', 'default account state', 'non-transferable', 'permanent delegate', 'transfer hook', 'confidential transfer fee', 'pausable', 'mint close authority'];
+/** A mint of SPL Token (82 bytes) or Token-2022 (82 bytes, or more with extensions): who can make more, who can
+ * freeze accounts, the decimals, and under Token-2022 its extensions by name. null: not a mint's bytes. */
 export function decodeMint(data) {
   const d = bytes(data);
-  if (d.length < MINT_SIZE) return null;
-  const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
-  return { mintAuthority: v.getUint32(0, true) ? k58(d, 4) : null, supply: rd64(d, 36), decimals: d[44], initialized: d[45] === 1, freezeAuthority: v.getUint32(46, true) ? k58(d, 50) : null };
+  if (d.length < MINT_SIZE || (d.length > MINT_SIZE && !(d.length > 165 && d[165] === 1))) return null;
+  const v = new DataView(d.buffer, d.byteOffset, d.byteLength), extensions = [];
+  for (let o = 166; o + 4 <= d.length;) {
+    const type = v.getUint16(o, true), len = v.getUint16(o + 2, true);
+    if (type === 0) break;
+    extensions.push(EXTENSIONS[type] || `extension ${type}`);
+    o += 4 + len;
+  }
+  return { mintAuthority: v.getUint32(0, true) ? k58(d, 4) : null, supply: rd64(d, 36), decimals: d[44], initialized: d[45] === 1, freezeAuthority: v.getUint32(46, true) ? k58(d, 50) : null,
+    extensions, riskyExtensions: extensions.filter((e) => RISKY_EXTENSIONS.includes(e)) };
 }
+/** The token program's address for what an account's owner says ("spl", "2022"), and back. */
+export const TOKEN_PROGRAMS = { spl: TOKEN, 2022: TOKEN_2022 };
 
 // ---------------------------------------------------------------- the reward arithmetic, as the program does it
 

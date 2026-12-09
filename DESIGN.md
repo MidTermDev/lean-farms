@@ -1671,6 +1671,58 @@ lease runs out without a result was handed out again every 20 minutes for ever, 
 backend now doubles the wait each time, `takeJobs`; no verdict rule changed.) The two v1 statements proven before v1.1
 replaced v1 are shown on the program's page as statements of a superseded standard.
 
+### 9.11 The reference farm on two clusters (prepared for mainnet, 2026-12-09)
+
+The farm's app, the relay and the directory are ready for the reference farm on mainnet beside devnet's; mainnet is
+switched on by configuration, and nothing of mainnet is relayed until then. The backend still holds no key and
+sends nothing of its own.
+
+**Configuration** (the backend's environment): `FARM_PROGRAM` is the market cluster's farm program (devnet's),
+`FARM_PROGRAM_MAINNET` the other cluster's (unset until deployed), `MAINNET_RPC_URL` the mainnet node (the public
+endpoint by default), `FARM_TOKEN2022` the clusters whose program takes Token-2022 mints (`mainnet-beta`, once the
+new program is there). `/api/config`'s `farm.clusters` lists the configured clusters, mainnet first, each with its
+program; the page is driven by it (`web/src/farmpage.js` `farmClusters`).
+
+**The relay** (`POST /api/rpc?cluster=mainnet-beta`): refused altogether while no mainnet farm program is
+configured. With one: the same read methods as devnet's, cached two seconds and backed off on the node's 429 as
+before, 240 reads and 12 sends a minute per address (counted apart from devnet's); `sendTransaction` passes only
+`farmTransaction` for the configured mainnet program: its instructions (at most four), beside them only a System
+`createAccount` of an account owned by the farm program (at most 1,024 bytes) or of a token account owned by SPL
+Token (165 bytes) or Token-2022 (165 to 512), `InitializeAccount3` of either token program, an associated token
+account's creation for either, the wallet's compute-budget and memo instructions. No transfer of SOL or tokens, no
+market instruction, no other program is ever sent to mainnet from here (`server/test/farms.mjs`).
+
+**The page.** `#farm` lists each configured cluster's farms, mainnet's first, devnet's marked "devnet beta · test
+tokens only"; `#farm/<farm>[/<cluster>]` and `#farm/open[/<cluster>]` (an address without a cluster is looked for
+on mainnet first). Every read, every transaction, the wallet's chain, the explorer links and the clock (the slot
+and its pace) are the farm's cluster's. On a mainnet farm there is no devnet or test wording and no faucet; it
+says "Real funds. This program is frozen and under review", that its properties are proven of the Lean source and
+the proof of the deployed bytes is in progress, and links what is and is not covered. Names: on mainnet only
+$LEAN, lSOL, SOL and USDC are named, by their mint addresses; every other mint is shown by its address, marked
+*unverified*. Mints of both token programs are read (decimals, freeze and mint authority); a Token-2022 mint's
+extensions are listed and those through which someone else can take, block or shrink a holding are flagged (the
+directory's list, until the program's own allow-list is mirrored). Token accounts are derived under each mint's own
+token program. Amounts are kept in base units and shown with each token's own decimals (lSOL 9, $LEAN 6).
+
+**Positions.** A position is an account its staker creates with a fresh key, so it cannot be derived. The page
+remembers every position it creates (per cluster and wallet, in the browser) and reads those by address, and also
+asks the backend to scan the program (`/api/farms/positions?owner=&cluster=`); when the node refuses the scan (a
+public mainnet node may) the backend answers with an error and no positions, and the page shows the remembered ones
+and says that a position made elsewhere is not shown. `/api/farms` likewise names the clusters whose scan failed;
+a farm is still opened by its address.
+
+**The directory.** A statement may be about a program on the other cluster: `bounty.json`'s `cluster` (bound by
+the statement hash) says where the program is. The bounty and the records stay the market's (devnet); the
+properties attach to the row of that cluster and address, and its build is compared with that cluster's chain,
+read by the backend (run.mjs "mainnet statements: …"). The checker's preflight takes such a statement when
+`LPM_OTHER_CLUSTER`/`LPM_OTHER_RPC` are set and reads the program there for `chain_match` (account reads only). A
+farm program's page, on either cluster, links to its farms.
+
+**To switch mainnet on:** set `FARM_PROGRAM_MAINNET` (and `MAINNET_RPC_URL`, `FARM_TOKEN2022=mainnet-beta`) on the
+backend; update `web/src/farm.js` to the new program's interface (record sizes and layouts, the accounts of the
+four instructions, the token program per token) and its allow-list of Token-2022 extensions, with new LiteSVM
+fixtures; pin the new standard and put the statements through.
+
 ---
 
 ## Appendix A. Facts checked for this design (2026-12-08)

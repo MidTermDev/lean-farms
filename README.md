@@ -86,6 +86,7 @@ make test                      # the programs in LiteSVM (Rust)
 node tests/market-js.mjs web/src/market-fixtures.json
 node web/test/farm.mjs         # the farm page's arithmetic and instructions against a LiteSVM run of the build (make farm-fixtures)
 node server/test/run.mjs       # the backend on a fixture chain: the allow-list, the directory (facts, tiers, stale proofs)
+node server/test/farms.mjs     # the reference farm on two clusters: the relay's rule, mainnet through the relay, lists and positions
 node checker/test/api.mjs      # the checker's two processes against a mock backend: the allow-list, standard statements and their level
 checker/test/isolation.sh      # what the sandbox blocks
 node checker/test/corpus.mjs   # every honest and malicious case through the real pipeline

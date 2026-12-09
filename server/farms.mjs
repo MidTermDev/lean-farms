@@ -13,33 +13,38 @@
 
 import { b58encode } from "../web/src/market.js";
 
-const DAY = 86400, MAGIC = b58encode(Buffer.from("LFARM001"));
+const DAY = 86400, MAGIC = b58encode(Buffer.from("LFARM001")), POS_MAGIC = b58encode(Buffer.from("LFPOS001"));
 
 /** Is this parsed transaction one the farm page sends? `ixs`: [{ program, keys, data }] (top level). At least one
- * instruction of the farm program, and beside it only: wallet programs (compute budget, memo, guard), a System
- * createAccount of a farm (152 bytes) or a position (96 bytes) owned by the farm program, or of a token account
- * (165 bytes) owned by SPL Token; SPL Token InitializeAccount3; an associated-token-account creation. Without a
- * farm instruction: only the creation of one or two associated token accounts (what the faucet asks for first). */
-export function farmTransaction(ixs, { farm, system, token, ata, walletPrograms }) {
+ * instruction of the farm program (`farm`: the reference farm's program id on the cluster the transaction is for),
+ * and beside it only: wallet programs (compute budget, memo, guard); a System createAccount of an account owned by
+ * the farm program (a farm or a position: at most 1,024 bytes) or of a token account owned by SPL Token (165
+ * bytes) or Token-2022 (165 to 512 bytes: extensions); InitializeAccount3 of either token program; an
+ * associated-token-account creation for either token program. Without a farm instruction: only the creation of one
+ * or two associated token accounts (what the devnet faucet asks for first). Nothing else is sent from here: no
+ * transfer, no other program. */
+export function farmTransaction(ixs, { farm, system, tokens, ata, walletPrograms }) {
   if (!farm) return false;
   let ours = 0, atas = 0;
   for (const x of ixs) {
     if (x.program === farm) { ours++; continue; }
     if (walletPrograms.includes(x.program)) continue;
-    if (x.program === ata && (x.data.length === 0 || (x.data.length === 1 && x.data[0] <= 1)) && x.keys[5] === token) { atas++; continue; }
+    if (x.program === ata && (x.data.length === 0 || (x.data.length === 1 && x.data[0] <= 1)) && tokens.includes(x.keys[5])) { atas++; continue; }
     if (x.program === system && x.data.length === 52 && x.data.readUInt32LE(0) === 0) {
       const space = x.data.readBigUInt64LE(12), owner = b58encode(x.data.subarray(20, 52));
-      if ((owner === farm && (space === 152n || space === 96n)) || (owner === token && space === 165n)) continue;
+      if ((owner === farm && space >= 1n && space <= 1024n) || (owner === tokens[0] && space === 165n) || (tokens.indexOf(owner) > 0 && space >= 165n && space <= 512n)) continue;
       return false;
     }
-    if (x.program === token && x.data.length === 33 && x.data[0] === 18) continue;
+    if (tokens.includes(x.program) && x.data.length === 33 && x.data[0] === 18) continue;
     return false;
   }
   return ours > 0 ? ours <= 4 : atas >= 1 && atas <= 2;
 }
 
-/** ctx: { program, demo, stakeMint, rewardMint, faucetMint, faucetAmount (string, base units), maxPerDay, rpc: { call },
- * isKey, now(), record(entry) } */
+/** ctx: { cluster (the market's: where the demo and the faucet are), program (the reference farm's id there), demo,
+ * stakeMint, rewardMint, faucetMint, faucetAmount (string, base units), maxPerDay, rpc: { call }, isKey, now(),
+ * record(entry), others: { cluster: { program, rpc: { call } } } (the reference farm on another cluster: mainnet,
+ * once it is deployed there; empty until then) } */
 export function createFarms(ctx) {
   const last = new Map(); // wallet → { at, state: "queued" | "taken" | "sent" | "failed", taken_at, signature, error }
   const byIp = new Map(); // address → times of its attempts in the last day
@@ -99,35 +104,55 @@ export function createFarms(ctx) {
     return { ok: true };
   }
 
-  // ---- the farms opened on the reference program: every 152-byte account of it tagged "LFARM001" ----
-  let farms = { at: 0, list: [], error: null }, reading = null;
-  async function list() {
-    if (!ctx.program) return { program: null, farms: [] };
-    if (Date.now() - farms.at > 30000 && !reading) {
-      reading = (async () => {
+  // ---- the reference farm by cluster: every 152-byte account of its program tagged "LFARM001", and a wallet's positions ----
+  const where = { ...(ctx.program ? { [ctx.cluster]: { program: ctx.program, rpc: ctx.rpc } } : {}), ...Object.fromEntries(Object.entries(ctx.others || {}).filter(([, v]) => v?.program && v.rpc)) };
+  const order = Object.keys(where).sort((a, b) => (b === "mainnet-beta") - (a === "mainnet-beta")); // mainnet first
+  const scans = new Map(); // cluster → { at, list, error, reading }
+  async function scan(cluster) {
+    const w = where[cluster];
+    let f = scans.get(cluster);
+    if (!f) scans.set(cluster, (f = { at: 0, list: [], error: null, reading: null }));
+    if (Date.now() - f.at > 30000 && !f.reading) {
+      f.reading = (async () => {
         try {
-          const r = await ctx.rpc.call("getProgramAccounts", [ctx.program, { encoding: "base64", commitment: "confirmed", filters: [{ dataSize: 152 }, { memcmp: { offset: 0, bytes: MAGIC } }] }]);
-          farms = { at: Date.now(), list: r.slice(0, 500).map((a) => ({ address: a.pubkey, data: a.account.data[0] })), error: null };
-        } catch (e) { farms = { ...farms, at: Date.now() - 20000, error: "the node did not answer" }; }
-        finally { reading = null; }
+          const r = await w.rpc.call("getProgramAccounts", [w.program, { encoding: "base64", commitment: "confirmed", filters: [{ memcmp: { offset: 0, bytes: MAGIC } }] }]);
+          f.list = r.slice(0, 500).map((a) => ({ cluster, address: a.pubkey, data: a.account.data[0] })); f.error = null; f.at = Date.now();
+        } catch { f.error = `the ${cluster} node did not answer the scan for farms: open a farm by its address`; f.at = Date.now() - 20000; }
+        finally { f.reading = null; }
       })();
     }
-    if (reading && !farms.list.length) await reading;
-    return { program: ctx.program, demo: ctx.demo, farms: farms.list, read_at: Math.floor(farms.at / 1000), error: farms.error };
+    if (f.reading && !f.list.length) await f.reading;
+    return f;
   }
-  /** The positions a wallet holds on the program (96-byte accounts whose owner field, at byte 40, is the wallet). */
+  /** Every farm of the configured programs, mainnet's first; `errors`: the clusters whose node refused the scan
+   * (a public node may): the page then still opens a farm by its address. */
+  async function list() {
+    const got = await Promise.all(order.map(scan));
+    return { programs: Object.fromEntries(order.map((c) => [c, where[c].program])), program: ctx.program || null, demo: ctx.demo || null, farms: got.flatMap((f) => f.list),
+      errors: Object.fromEntries(order.map((c, i) => [c, got[i].error]).filter(([, e]) => e)), read_at: Math.floor(Math.max(0, ...got.map((f) => f.at)) / 1000) };
+  }
+  /** The positions a wallet holds on a cluster's farm program (accounts tagged "LFPOS001" whose owner field, at
+   * byte 40, is the wallet). A node that refuses the scan gives `error` and no positions: the page then reads the
+   * positions it remembers having created. */
   const posCache = new Map();
-  async function positions(owner) {
-    if (!ctx.program || !ctx.isKey(owner)) return { positions: [] };
-    const hit = posCache.get(owner);
+  async function positions(owner, cluster = ctx.cluster) {
+    const w = where[cluster];
+    if (!w || !ctx.isKey(owner)) return { cluster, positions: [] };
+    const key = `${cluster}:${owner}`, hit = posCache.get(key);
     if (hit && Date.now() - hit.at < 1500) return hit.body;
-    const r = await ctx.rpc.call("getProgramAccounts", [ctx.program, { encoding: "base64", commitment: "confirmed", filters: [{ dataSize: 96 }, { memcmp: { offset: 40, bytes: owner } }] }]);
-    const body = { positions: r.slice(0, 200).map((a) => ({ address: a.pubkey, data: a.account.data[0] })) };
+    let body;
+    try {
+      const r = await w.rpc.call("getProgramAccounts", [w.program, { encoding: "base64", commitment: "confirmed", filters: [{ memcmp: { offset: 0, bytes: POS_MAGIC } }, { memcmp: { offset: 40, bytes: owner } }] }]);
+      body = { cluster, positions: r.slice(0, 200).map((a) => ({ address: a.pubkey, data: a.account.data[0] })) };
+    } catch { body = { cluster, positions: [], error: `the ${cluster} node did not answer the scan for positions` }; }
     if (posCache.size > 2000) posCache.clear();
-    posCache.set(owner, { at: Date.now(), body });
+    posCache.set(key, { at: Date.now(), body });
     return body;
   }
-  const config = () => (ctx.program ? { program: ctx.program, demo: ctx.demo || null, stake_mint: ctx.stakeMint || null, reward_mint: ctx.rewardMint || null,
-    faucet: on ? { mint: ctx.faucetMint, amount: ctx.faucetAmount, every: DAY } : null } : null);
-  return { apply, ask, view, take, done, list, positions, config, on };
+  const programOn = (cluster) => where[cluster]?.program || null;
+  /** For /api/config: the old fields are the market cluster's farm; `clusters` has every configured one, mainnet first. */
+  const config = () => (order.length ? { program: ctx.program || null, demo: ctx.demo || null, stake_mint: ctx.stakeMint || null, reward_mint: ctx.rewardMint || null,
+    faucet: on ? { mint: ctx.faucetMint, amount: ctx.faucetAmount, every: DAY } : null,
+    clusters: Object.fromEntries(order.map((c) => [c, { program: where[c].program, token2022: (ctx.token2022 || []).includes(c), ...(c === ctx.cluster ? { demo: ctx.demo || null, stake_mint: ctx.stakeMint || null, reward_mint: ctx.rewardMint || null, faucet: on } : {}) }])) } : null);
+  return { apply, ask, view, take, done, list, positions, config, programOn, on };
 }

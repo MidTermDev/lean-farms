@@ -71,5 +71,44 @@ check('an Exit reads nothing of the reward state: the mirror returns the stake f
 })());
 check('decoders refuse what is not a record: a zeroed account, another tag, another length', F.decodeFarm(new Uint8Array(152)) === null && F.decodePosition(new Uint8Array(96)) === null
   && F.decodeFarm(unhex(fx.steps[0].pos_before.padEnd(304, '0'))) === null && F.decodePosition(unhex(fx.steps[0].farm_before).slice(0, 96)) === null && F.decodeFarm(new Uint8Array(151)) === null);
+
+// ---- clusters, routes, names, Token-2022 (DESIGN.md §9.11) ----
+{
+  const { farmClusters, parseRoute, nameOf, VERIFIED } = await import('../src/farmpage.js');
+  const M = await import('../src/market.js');
+  const web3 = (await import('../node_modules/@solana/web3.js/lib/index.cjs.js')).default;
+  const DEV = 'GYHtKD4fzYYdVFyHjSFApeF9zFa9zuiJsAdHoJNoZXWb', MAIN = 'Stake11111111111111111111111111111111111111', LEAN = 'B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111', LSOL = 'LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib';
+  const devOnly = { program: DEV, demo: 'd', stake_mint: 's', reward_mint: 'r', faucet: { mint: 's' }, clusters: { devnet: { program: DEV, demo: 'd', stake_mint: 's', reward_mint: 'r', faucet: true } } };
+  const both = { ...devOnly, clusters: { devnet: devOnly.clusters.devnet, 'mainnet-beta': { program: MAIN, token2022: true } } };
+  const cl = (f) => farmClusters(f, 'devnet').map((k) => k.cluster).join();
+  check('clusters: none without a farm; devnet alone until a mainnet program is configured; mainnet first when it is, whatever the order given; an older backend\'s config (no `clusters`) is devnet\'s farm',
+    cl(null) === '' && cl(devOnly) === 'devnet' && cl(both) === 'mainnet-beta,devnet' && cl({ program: DEV, demo: 'd' }) === 'devnet' && cl({ ...both, clusters: { 'mainnet-beta': { program: '' }, devnet: both.clusters.devnet } }) === 'devnet'
+    && farmClusters(both, 'devnet')[0].token2022 === true && farmClusters(both, 'devnet')[1].faucet === true && !farmClusters(both, 'devnet')[0].faucet);
+  const ks = farmClusters(both, 'devnet'), r = (a) => { const x = parseRoute(a, ks); return [x.view, x.address ?? '', x.cluster ?? ''].join('|'); };
+  check('routes: #farm and a farm program\'s address are the list; open, with or without a cluster; a farm with or without its cluster; an unknown cluster or a non-address is refused',
+    r('') === 'list||' && r(MAIN) === 'list||' && r(DEV) === 'list||' && r('open') === 'open||' && r('open/mainnet-beta') === 'open||mainnet-beta' && r('open/devnet') === 'open||devnet'
+    && r(`${LEAN}/mainnet-beta`) === `farm|${LEAN}|mainnet-beta` && r(LEAN) === `farm|${LEAN}|` && r(`${LEAN}/testnet`) === 'bad||' && r('nonsense') === 'bad||' && parseRoute(`${LEAN}/mainnet-beta`, farmClusters(devOnly, 'devnet')).view === 'bad');
+  check('names: on mainnet only $LEAN, lSOL, SOL and USDC are named, each by its address; any other mint, and the same address on devnet, is its address marked unverified; devnet names its two test tokens',
+    nameOf(LEAN, 'mainnet-beta')[0] === '$LEAN' && nameOf(LSOL, 'mainnet-beta')[0] === 'lSOL' && nameOf('So11111111111111111111111111111111111111112', 'mainnet-beta')[0] === 'SOL' && nameOf('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'mainnet-beta')[0] === 'USDC'
+    && Object.keys(VERIFIED['mainnet-beta']).length === 4 && nameOf(DEV, 'mainnet-beta').join() === 'GYHt…ZXWb (unverified),false' && nameOf(LEAN, 'devnet')[1] === false && /unverified/.test(nameOf(LEAN, 'devnet')[0])
+    && nameOf('s', 'devnet', devOnly.clusters.devnet)[0] === 'test stake token' && nameOf('s', 'mainnet-beta', both.clusters['mainnet-beta'])[1] === false);
+  const ataOf = (owner, mint, tp) => web3.PublicKey.findProgramAddressSync([new web3.PublicKey(owner).toBuffer(), new web3.PublicKey(tp).toBuffer(), new web3.PublicKey(mint).toBuffer()], new web3.PublicKey(M.ATA))[0].toBase58();
+  check('token accounts: the associated account of a mint is derived under its own token program (SPL Token for lSOL, Token-2022 for $LEAN), as web3.js derives it', F.ata(DEV, LSOL) === ataOf(DEV, LSOL, M.TOKEN)
+    && F.ata(DEV, LEAN, M.TOKEN_2022) === ataOf(DEV, LEAN, M.TOKEN_2022) && F.ata(DEV, LEAN, M.TOKEN_2022) !== F.ata(DEV, LEAN) && F.createAta({ payer: DEV, owner: DEV, mint: LEAN, tokenProgram: M.TOKEN_2022 }).keys[5].pubkey === M.TOKEN_2022
+    && F.claim({ program: MAIN, farm: DEV, position: DEV, user: DEV, userToken: DEV, authority: DEV, rewardVault: DEV, rewardMint: LEAN, tokenProgram: M.TOKEN_2022 }).keys[7].pubkey === M.TOKEN_2022
+    && F.claim({ program: MAIN, farm: DEV, position: DEV, user: DEV, userToken: DEV, authority: DEV, rewardVault: DEV, rewardMint: LSOL }).keys[7].pubkey === M.TOKEN);
+  const mint = (decimals, exts) => { const d = new Uint8Array(exts ? 166 + exts.reduce((n, [, l]) => n + 4 + l, 0) : 82), v = new DataView(d.buffer); d[44] = decimals; d[45] = 1; if (exts) { d[165] = 1; let o = 166; for (const [t, l] of exts) { v.setUint16(o, t, true); v.setUint16(o + 2, l, true); o += 4 + l; } } return d; };
+  const lean = F.decodeMint(mint(6, [[18, 64], [19, 130]])), fee = F.decodeMint(mint(9, [[1, 108], [12, 32], [14, 64], [99, 4]]));
+  check('Token-2022 mints: extensions are read by name; metadata only is not risky; a transfer fee, a permanent delegate and a transfer hook are; an unknown one is shown by number; a plain 82-byte mint has none; other lengths are not a mint',
+    lean.decimals === 6 && lean.extensions.join() === 'metadata pointer,token metadata' && lean.riskyExtensions.length === 0 && fee.decimals === 9 && fee.extensions.join() === 'transfer fee,permanent delegate,transfer hook,extension 99'
+    && fee.riskyExtensions.join() === 'transfer fee,permanent delegate,transfer hook' && F.decodeMint(mint(9)).extensions.length === 0 && F.decodeMint(new Uint8Array(120)) === null && F.decodeMint(new Uint8Array(81)) === null);
+  const acct = (n, type) => { const d = new Uint8Array(n); new DataView(d.buffer).setBigUint64(64, 123456789n, true); d[108] = 1; if (n > 165) d[165] = type; return d; };
+  check('token accounts: 165 bytes, or longer with the account type after them (Token-2022 extensions); a mint\'s bytes or a short account are not one', F.decodeTokenAccount(acct(165)).amount === 123456789n && F.decodeTokenAccount(acct(170, 2)).amount === 123456789n
+    && F.decodeTokenAccount(acct(170, 1)) === null && F.decodeTokenAccount(acct(164)) === null);
+  // amounts of tokens with different decimals (lSOL 9, $LEAN 6): the mirror counts base units and never mixes them
+  const f = { rate: 2500n, start: 100n, end: 1_000_100n, scale: F.scaleOf(2500n * 1_000_000n), last: 100n, acc: 0n, carry: 0n, total: 7_000_000_000n, paid: 0n }, p = { amount: 7_000_000_000n, mark: 0n, rewards: 0n };
+  const due = F.pending(f, p, 400_100n);
+  check(`decimals: 7 lSOL (9 decimals) staked alone for 400,000 slots at 0.0025 $LEAN (6 decimals) a slot is owed just under 1,000 $LEAN (${due} base units), never more than was released`, due <= 1_000_000_000n && due > 999_999_000n && F.released(f, 400_100n) === 1_000_000_000n);
+}
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

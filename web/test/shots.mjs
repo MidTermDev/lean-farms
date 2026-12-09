@@ -81,7 +81,7 @@ for (const vp of ["desktop", "mobile"]) {
   await tab.goto(`${page0}/`); await tab.waitForTimeout(1500);
   const rowsText = await tab.locator("#dlist a.drow").allTextContents();
   check(`${vp}: the directory's first row is the pure farm; the upgradeable AMM follows; unproven rows are folded below`, /Reference farm/.test(rowsText[0] || "") && /Pure/i.test(rowsText[0]) && /Frozen/.test(rowsText[0]) && /Build match/.test(rowsText[0])
-    && /Lean AMM \(devnet\)/.test(rowsText[1] || "") && /Upgradeable/.test(rowsText[1]) && rowsText.length === 2 && !(await tab.locator("#dlistUnproven").isVisible()) && (await tab.locator("#dlistUnproven a.drow").count()) === 4);
+    && /Lean AMM \(devnet\)/.test(rowsText[1] || "") && /Upgradeable/.test(rowsText[1]) && rowsText.length === 2 && !(await tab.locator("#dlistUnproven").isVisible()) && (await tab.locator("#dlistUnproven a.drow").count()) === 5);
   const unproven = await tab.locator("#dlistUnproven a.drow").evaluateAll((els) => els.map((e) => e.textContent));
   check(`${vp}: every row leads with its address and marks its name self-described; a second program listed under the farm's name is another address in the unproven fold, not beside it`,
     rowsText.every((t) => /self-described|no name given/.test(t)) && rowsText[0].includes(farm.slice(0, 6)) && unproven.some((t) => /Reference farm/.test(t) && /Tokenz/.test(t) && /Listed, unproven/i.test(t)) && /names upgradeable code/.test(rowsText[0]));
@@ -146,6 +146,76 @@ for (const vp of ["desktop", "mobile"]) {
   await tab.waitForSelector("#subInfo .msg.ok", { timeout: 30000 }).catch(() => {});
   await shot(tab, `submit-revealed-${vp}`, false);
   check(`${vp}: commit then reveal: the archive is uploaded against its on-chain commitment`, /Revealed as #\d+/.test(await tab.locator("#subInfo").textContent()));
+  await ctx.close();
+}
+
+// the reference farm on two clusters (DESIGN.md §9.11): the list with mainnet's farms first, a mainnet farm's page
+// (real funds, verified names, a Token-2022 mint's extensions, no test wording), a devnet farm's page (test), and
+// the open form on mainnet. The fixture's wallet has a position in a farm of each cluster.
+{
+  const mainProgram = addr("mainnet-farm-program"), mainFarm = addr("farm:lsol-lean"), riskyFarm = addr("farm:risky"), devFarm = addr("farm:dev");
+  const FORBIDDEN = /\baudited\b|risk[ -]free|\bguaranteed?\b|\bsafe\b|\bsecure\b/i, clean = (t) => t.replace(/Farm Safety Standard v1(\.\d)?/g, "").replace(/not an audit/gi, "");
+  for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["mobile", "night"]]) {
+    const { ctx, tab } = await open(vp, theme, true);
+    const errors = []; tab.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+    const tag = `${vp}${theme === "night" ? " (night)" : ""}`, text = () => tab.evaluate(() => document.getElementById("view-farm").innerText);
+    const wide = () => tab.evaluate(() => [...document.querySelectorAll("#view-farm *")].filter((e) => e.offsetParent && e.getBoundingClientRect().right > innerWidth + 1).map((e) => `${e.tagName}.${e.className}`).slice(0, 4));
+    const fact = (label) => tab.evaluate((l) => { for (const d of document.querySelectorAll("#farm .facts > div")) if (d.firstElementChild?.textContent.trim() === l) return d.lastElementChild.textContent.trim(); return null; }, label);
+    await tab.goto(`${page0}/#farm`); await tab.waitForSelector(`#farm a[href="#farm/${mainFarm}/mainnet-beta"]`, { timeout: 20000 });
+    const hrefs = await tab.locator("#farm table a").evaluateAll((as) => as.map((a) => a.getAttribute("href")));
+    let t = await text();
+    check(`${tag}: the farms list shows mainnet's farms first, then devnet's marked as test; names $LEAN and lSOL, shows another mint by its address as unverified and flags its freeze authority and risky extension`,
+      hrefs.join() === [`#farm/${mainFarm}/mainnet-beta`, `#farm/${riskyFarm}/mainnet-beta`, `#farm/${devFarm}/devnet`].join() && t.indexOf("MAINNET · REAL FUNDS") < t.indexOf("DEVNET BETA · TEST TOKENS ONLY") && /\$LEAN/.test(t) && /lSOL/.test(t)
+      && /\(unverified\)/.test(t) && /freeze authority/.test(t) && /risky extension/.test(t) && /test stake token/.test(t) && /Real funds\. This program is frozen and under review/.test(t) && /Devnet beta, test tokens only/.test(t));
+    check(`${tag}: the list: nothing past the screen's edge, no forbidden word`, (await wide()).length === 0 && !FORBIDDEN.test(clean(t)));
+    await shot(tab, `farms-two-clusters-${vp}${theme === "night" ? "-night" : ""}`);
+    // a mainnet farm
+    await tab.goto(`${page0}/#farm/${mainFarm}/mainnet-beta`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(1200);
+    t = await text();
+    const links = await tab.locator("#farm .facts a").evaluateAll((as) => as.map((a) => a.href));
+    check(`${tag}: a mainnet farm's page says real funds, frozen and under review, source proven and the bytes' proof in progress, with the link to what is covered; it has no devnet or test-token wording`,
+      /Real funds\. This program is frozen and under review/.test(t) && /proven of the Lean source/.test(t) && /in progress/.test(t) && (await tab.locator('#farm .bhead a[href="#assumptions"]').count()) === 1 && /MAINNET · REAL FUNDS/.test(t)
+      && !/devnet/i.test(t) && !/test token/i.test(t) && !/faucet/i.test(t) && (await tab.locator("#fFaucet").count()) === 0);
+    check(`${tag}: mainnet farm: lSOL staked for $LEAN, each amount in its own decimals (rate 0.0025 $LEAN a slot, budget 5,000, 7 lSOL staked), the Token-2022 mint's extensions listed, explorer links without a cluster`,
+      /^lSOL/.test(await fact("Stake token")) && /^\$LEAN/.test(await fact("Reward token")) && /^0\.0025 a slot/.test(await fact("Rate")) && (await fact("Budget (deposited when it opened)")) === "5,000" && (await fact("Total staked")) === "7"
+      && /Token-2022, extensions: metadata pointer, token metadata\.$/.test(await fact("its token program")) && links.length > 4 && links.every((l) => /^https:\/\/solscan\.io\//.test(l) && !/cluster=/.test(l)), `${await fact("Rate")} | ${await fact("its token program")}`);
+    const pend = Number((await tab.textContent("#fPending")).replace(/,/g, "").match(/[\d.]+/)[0]);
+    check(`${tag}: mainnet farm: the wallet's position is found on mainnet (7 lSOL staked), with pending $LEAN computed for mainnet's slot (${pend})`, /^7 lSOL/.test(await fact("Staked")) && pend > 0 && pend <= 5000 && /\$LEAN/.test(await tab.textContent("#fPending")));
+    check(`${tag}: mainnet farm: nothing past the screen's edge, no forbidden word`, (await wide()).length === 0 && !FORBIDDEN.test(clean(t)));
+    await shot(tab, `farm-mainnet-${vp}${theme === "night" ? "-night" : ""}`);
+    // a mainnet farm whose reward token is an unknown Token-2022 mint with a transfer fee and a freeze authority
+    await tab.goto(`${page0}/#farm/${riskyFarm}`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(800);
+    t = await text();
+    check(`${tag}: a farm found without its cluster in the address (mainnet is looked at first); its unknown reward mint is shown by address as unverified, its transfer fee and freeze authority as warnings`,
+      /MAINNET · REAL FUNDS/.test(t) && /\(unverified\)/.test(await fact("Reward token")) && /transfer fee/.test(await fact("its token program")) && /take, block or shrink/.test(await fact("its token program")) && /it can freeze the vault/.test(t));
+    // a devnet farm
+    await tab.goto(`${page0}/#farm/${devFarm}/devnet`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(800);
+    t = await text();
+    const dlinks = await tab.locator("#farm .facts a").evaluateAll((as) => as.map((a) => a.href));
+    check(`${tag}: a devnet farm's page says devnet beta, test tokens only; its links name the devnet cluster; the wallet's devnet position is shown (400 test stake tokens)`, /Devnet beta, test tokens only/.test(t) && !/Real funds/.test(t)
+      && dlinks.filter((l) => /solscan/.test(l)).every((l) => /cluster=devnet/.test(l)) && /^400 test stake token/.test(await fact("Staked")));
+    // the open form on mainnet
+    await tab.goto(`${page0}/#farm/open/mainnet-beta`); await tab.waitForSelector("#oGo", { timeout: 20000 });
+    await tab.fill("#oStake", "LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib"); await tab.fill("#oReward", "B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111"); await tab.fill("#oTotal", "1000.0000015");
+    await tab.waitForFunction(() => /lSOL/.test(document.getElementById("oStakeMsg")?.innerText || "") && document.getElementById("oRewardMsg")?.innerText, null, { timeout: 20000 });
+    await tab.waitForTimeout(1200);
+    t = await text();
+    check(`${tag}: open on mainnet: "real funds"; lSOL is named with 9 decimals; $LEAN, a Token-2022 mint, is refused while this program takes SPL Token only, its extensions listed; a total with more decimals than the token has is not taken`,
+      /Mainnet: real funds/.test(t) && /lSOL\. 9 decimals/.test(await tab.textContent("#oStakeMsg")) && /Token-2022 mint: this farm program refuses it/.test(await tab.textContent("#oRewardMsg")) && /metadata pointer, token metadata/.test(await tab.textContent("#oRewardMsg"))
+      && !/devnet/i.test(t) && (await wide()).length === 0 && !FORBIDDEN.test(clean(t)));
+    await tab.fill("#oReward", "LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib"); await tab.fill("#oTotal", "1000.0000015");
+    await tab.waitForFunction(() => /Budget to deposit now/.test(document.getElementById("oSum")?.innerText || ""), null, { timeout: 20000 });
+    const sum = (await tab.textContent("#oSum")).replace(/\s+/g, " ");
+    check(`${tag}: open on mainnet with a 9-decimal reward: the budget is in lSOL's own units, and the form says by how much it is under the total (a whole number of base units per slot)`, /Budget to deposit now ?999\.\d+ lSOL|Budget to deposit now ?1,000(\.\d+)? lSOL/.test(sum) && /under your total because the program pays a whole number of the token's smallest units \(9 decimals\) per slot/.test(sum), sum.slice(0, 200));
+    await shot(tab, `open-mainnet-${vp}${theme === "night" ? "-night" : ""}`);
+    check(`${tag}: no console errors on the farm pages`, errors.length === 0, errors.slice(0, 3).join(" | "));
+    await ctx.close();
+  }
+  // the program pages link to their farms
+  const { ctx, tab } = await open("desktop", "blue", false);
+  await tab.goto(`${page0}/#p/${mainProgram}/mainnet-beta`); await tab.waitForSelector("#program .fgrid", { timeout: 20000 });
+  const pt = await tab.evaluate(() => document.getElementById("program").innerText);
+  check("the mainnet farm program's page links to its farms and says real funds, under review; it has no devnet wording", (await tab.locator('#program a[href="#farm"]').count()) === 1 && /On mainnet: real funds/.test(pt) && /under review/i.test(pt) && !/Devnet beta/i.test(pt));
   await ctx.close();
 }
 await browser.close();

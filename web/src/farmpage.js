@@ -1,20 +1,59 @@
-// The reference farm's app (DESIGN.md §9.10): `#farm` lists the farms opened on the reference farm program,
-// `#farm/<farm address>` is one farm (its terms read from the chain, the connected wallet's position, pending rewards
-// computed as the program computes them, Stake, Claim, Claim and exit, Exit), `#farm/open` opens a farm. Every
-// transaction is built here with farm.js and signed by the visitor's wallet; nothing is held for anyone.
-// Devnet beta: test tokens only. The program is under review.
+// The reference farm's app (DESIGN.md §9.10, §9.11): `#farm` lists the farms opened on the reference farm program,
+// mainnet's first when the program is deployed there, devnet's marked as test; `#farm/<farm address>[/<cluster>]` is
+// one farm (its terms read from its cluster's chain, the connected wallet's position, pending rewards computed as
+// the program computes them, Stake, Claim, Claim and exit, Exit); `#farm/open[/<cluster>]` opens a farm. Every read
+// and every transaction of a farm goes to that farm's cluster (the backend's relay); every transaction is built
+// here with farm.js and signed by the visitor's wallet; nothing is held for anyone. The program is under review.
 import { Keypair } from "@solana/web3.js";
 import * as M from "./market.js";
 import * as F from "./farm.js";
 
+/** Mints this page names: mainnet's by these addresses and nothing else; every other mint is shown by its address
+ * and marked unverified (a token's own name is whatever its maker wrote). */
+export const VERIFIED = { "mainnet-beta": { B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111: "$LEAN", LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib: "lSOL",
+  So11111111111111111111111111111111111111112: "SOL", EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: "USDC" } };
+/** The clusters the reference farm is configured on, mainnet first: [{ cluster, program, demo, stake_mint, reward_mint, faucet, token2022 }]
+ * from /api/config's `farm` (an older backend gives only the market cluster's farm). */
+export function farmClusters(farm, marketCluster) {
+  if (!farm) return [];
+  const by = farm.clusters || (farm.program ? { [marketCluster]: { program: farm.program, demo: farm.demo, stake_mint: farm.stake_mint, reward_mint: farm.reward_mint, faucet: !!farm.faucet } } : {});
+  return Object.entries(by).filter(([, v]) => v?.program).map(([cluster, v]) => ({ cluster, ...v })).sort((a, b) => (b.cluster === "mainnet-beta") - (a.cluster === "mainnet-beta"));
+}
+/** `#farm/…` → { view: "list" | "open" | "farm" | "bad", address, cluster (null: not said) }. */
+export function parseRoute(arg, clusters) {
+  const [a = "", c = ""] = String(arg || "").split("/"), cluster = clusters.some((k) => k.cluster === c) ? c : null;
+  if (c && !cluster) return { view: "bad" };
+  if (!a || clusters.some((k) => k.program === a)) return { view: "list" };
+  if (a === "open") return { view: "open", cluster };
+  return M.isKey(a) ? { view: "farm", address: a, cluster } : { view: "bad" };
+}
+/** A mint's name for the page: [text, verified]. */
+export function nameOf(mint, cluster, cfg) {
+  if (!mint) return ["–", false];
+  const v = VERIFIED[cluster]?.[mint];
+  if (v) return [v, true];
+  if (cfg && mint === cfg.stake_mint) return ["test stake token", true];
+  if (cfg && mint === cfg.reward_mint) return ["test reward token", true];
+  return [`${mint.slice(0, 4)}…${mint.slice(-4)} (unverified)`, false];
+}
+
 export function farmPage(x) {
-  const { $, esc, getJson, rawRpc, send, toast, askWallet, runButton, short, date, span } = x;
+  const { $, esc, getJson, send, toast, askWallet, runButton, short, date, span } = x;
   const C = () => x.config(), me = () => x.user()?.toBase58() ?? null;
-  const prog = () => C().farm?.program || null;
+  const clusters = () => farmClusters(C().farm, C().cluster);
+  const cfgOf = (c) => clusters().find((k) => k.cluster === c) || null;
+  // the cluster of the page being shown: every helper below takes a cluster and defaults to it
+  let K = null;
+  const prog = (c = K) => cfgOf(c)?.program || null;
+  const isTest = (c = K) => c !== "mainnet-beta";
+  const clusterName = (c) => (c === "mainnet-beta" ? "mainnet" : c);
+  const rawRpc = (method, params, c = K) => x.rawRpc(method, params, c);
   const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   const num = (n) => Number(n).toLocaleString("en-US");
-  const explorer = (kind, id) => `https://solscan.io/${kind}/${id}?cluster=devnet`;
-  const acct = (a, text) => (a ? `<a href="${explorer("account", a)}" target="_blank" rel="noopener"><code>${esc(text || short(a))}</code></a>` : "–");
+  const explorer = (kind, id, c = K) => `https://solscan.io/${kind}/${id}${c === "devnet" ? "?cluster=devnet" : ""}`;
+  const acct = (a, text, c = K) => (a ? `<a href="${explorer("account", a, c)}" target="_blank" rel="noopener"><code>${esc(text || short(a))}</code></a>` : "–");
+  const hrefOf = (address, c) => `#farm/${address}${clusters().length > 1 ? `/${c}` : ""}`;
+  const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch { return []; } }, add: (k, v) => { try { localStorage.setItem(k, JSON.stringify([...new Set([...store.get(k), v])].slice(-50))); } catch {} } };
 
   // ---- amounts of a token with `d` decimals ----
   function fmt(units, d, digits = 6) {
@@ -30,38 +69,50 @@ export function farmPage(x) {
     if (f.length > d) return null;
     return BigInt(w || "0") * 10n ** BigInt(d) + BigInt((f + "0".repeat(d)).slice(0, d) || "0");
   }
-  /** What this page calls a mint: the two test tokens by name, anything else by its address. */
-  const tokenName = (mint) => (mint && mint === C().farm?.stake_mint ? "test stake token" : mint && mint === C().farm?.reward_mint ? "test reward token" : mint ? short(mint) : "–");
+  /** What this page calls a mint: a verified name (mainnet's few, devnet's two test tokens), or its address, "unverified". */
+  const tokenName = (mint, c = K) => nameOf(mint, c, cfgOf(c))[0];
 
   // ---- the chain's clock: the slot, read every few seconds and run forward in between at the network's recent pace ----
-  const clock = { slot: null, at: 0, pace: 0.4 };
-  async function readClock() {
-    const slot = await rawRpc("getSlot", [{ commitment: "confirmed" }]);
+  const clocks = {};
+  const clockOf = (c = K) => (clocks[c] ||= { slot: null, at: 0, pace: 0.4 });
+  async function readClock(c = K) {
+    const clock = clockOf(c), slot = await rawRpc("getSlot", [{ commitment: "confirmed" }], c);
     clock.slot = BigInt(slot); clock.at = Date.now();
     if (!clock.paced) {
       clock.paced = true;
-      try { const s = await rawRpc("getRecentPerformanceSamples", [4]); const n = s.reduce((a, r) => a + r.numSlots, 0), t = s.reduce((a, r) => a + r.samplePeriodSecs, 0); if (n > 0 && t > 0) clock.pace = t / n; } catch {}
+      try { const s = await rawRpc("getRecentPerformanceSamples", [4], c); const n = s.reduce((a, r) => a + r.numSlots, 0), t = s.reduce((a, r) => a + r.samplePeriodSecs, 0); if (n > 0 && t > 0) clock.pace = t / n; } catch {}
     }
   }
-  const slotNow = () => (clock.slot == null ? null : clock.slot + BigInt(Math.floor((Date.now() - clock.at) / 1000 / clock.pace)));
+  const slotNow = (c = K) => { const clock = clockOf(c); return clock.slot == null ? null : clock.slot + BigInt(Math.floor((Date.now() - clock.at) / 1000 / clock.pace)); };
   /** The time a slot falls at, estimated from the slot now and the recent pace (unix seconds). */
-  const timeOf = (slot) => (clock.slot == null ? null : Math.floor(clock.at / 1000 + Number(BigInt(slot) - clock.slot) * clock.pace));
-  const when = (slot) => { const t = timeOf(slot); return t == null ? "" : `about ${date(t)}`; };
+  const timeOf = (slot, c = K) => { const clock = clockOf(c); return clock.slot == null ? null : Math.floor(clock.at / 1000 + Number(BigInt(slot) - clock.slot) * clock.pace); };
+  const when = (slot, c = K) => { const t = timeOf(slot, c); return t == null ? "" : `about ${date(t)}`; };
 
-  async function accounts(keys) {
+  async function accounts(keys, c = K) {
     const out = [];
-    for (let i = 0; i < keys.length; i += 100) out.push(...(await rawRpc("getMultipleAccounts", [keys.slice(i, i + 100), { encoding: "base64", commitment: "confirmed" }])).value);
+    for (let i = 0; i < keys.length; i += 100) out.push(...(await rawRpc("getMultipleAccounts", [keys.slice(i, i + 100), { encoding: "base64", commitment: "confirmed" }], c)).value);
     return out.map((a) => (a ? { owner: a.owner, lamports: a.lamports, data: b64(a.data[0]) } : null));
   }
-  /** A mint as this page needs it: { address, program: "spl" | "2022" | null, decimals, freezeAuthority, mintAuthority }. */
+  /** A mint as this page needs it: { address, program: "spl" | "2022" | null, tokenProgram, decimals, freezeAuthority,
+   * mintAuthority, extensions, riskyExtensions } (the last two: Token-2022). */
   function mintOf(address, a) {
     if (!a || (a.owner !== M.TOKEN && a.owner !== M.TOKEN_2022)) return { address, program: null };
     const m = F.decodeMint(a.data);
-    return m && m.initialized ? { address, program: a.owner === M.TOKEN ? "spl" : "2022", ...m } : { address, program: null };
+    if (!m || !m.initialized || (a.owner === M.TOKEN && a.data.length !== F.MINT_SIZE)) return { address, program: null };
+    return { address, program: a.owner === M.TOKEN ? "spl" : "2022", tokenProgram: a.owner, ...m };
   }
+  /** A token account of the right token program, decoded; null otherwise. */
+  const tokOf = (acc, mint) => (acc && acc.owner === mint.tokenProgram ? F.decodeTokenAccount(acc.data) : null);
+  /** What a Token-2022 mint carries, in words: its extensions, the risky ones as a warning. Until the program's
+   * own allow-list is mirrored here, every extension is shown and the risky ones flagged. */
+  const extLine = (m) => (m.program !== "2022" ? "" : `Token-2022${m.extensions.length ? `, extensions: ${m.extensions.map((e) => (m.riskyExtensions.includes(e) ? `<b class="bad">${esc(e)}</b>` : esc(e))).join(", ")}` : ", no extensions"}.${m.riskyExtensions.length ? ` <b class="bad">Through ${esc(m.riskyExtensions.join(", "))} someone other than the holder can take, block or shrink a holding, a vault's included.</b>` : ""}`);
 
-  const WORDING = `<div class="kindband" style="border-left-color:var(--warn)"><div><b>Devnet beta, test tokens only. The farm program is under review.</b>
-    <p>The standard's seven properties are proven of its Lean source so far; the proof that the deployed bytes do what that source says is in progress, so today the compiled program is tested, not proven. Nothing here has any value: the tokens are devnet test tokens.</p></div></div>`;
+  const COVERED = `<a href="#assumptions">Read what is and is not covered.</a>`;
+  const wording = (c = K) => (isTest(c)
+    ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>Devnet beta, test tokens only. The farm program is under review.</b>
+    <p>The standard's seven properties are proven of its Lean source so far; the proof that the deployed bytes do what that source says is in progress, so today the compiled program is tested, not proven. Nothing here has any value: the tokens are devnet test tokens.</p></div></div>`
+    : `<div class="kindband" style="border-left-color:var(--bad)"><div><b>Real funds. This program is frozen and under review.</b>
+    <p>Its properties are proven of the Lean source; the proof of the deployed bytes is in progress, so today the compiled program is tested, not proven. Nothing here is advice, and no proof covers a token's price or its mint's powers. ${COVERED}</p></div></div>`);
   const KNOW = `<ul class="know">
     <li><b>The clock is the slot.</b> Rewards are paid per slot, not per second; every time on this page is an estimate from the network's recent pace.</li>
     <li><b>Exit returns your stake only.</b> Rewards you have not claimed are forfeited by an Exit. "Claim and exit" sends a Claim and then an Exit in one transaction.</li>
@@ -69,84 +120,114 @@ export function farmPage(x) {
     <li><b>Rewards released while nobody is staked belong to nobody.</b> They stay in the reward vault for ever, as does what rounding leaves.</li>
     <li><b>The budget cannot be taken back.</b> Whoever opens a farm deposits the whole reward budget, and no one, the opener included, can ever withdraw it or change the farm.</li>
     <li><b>Rent is not returned.</b> A position is an account you create (about 0.0016 SOL) and a farm likewise; the program has no instruction to close them.</li>
-    <li><b>The tokens keep their own powers.</b> A mint's freeze authority can freeze a vault or your account (an exit then fails), and a mint authority can make more of a token. SPL Token only: Token-2022 mints are refused.</li>
+    <li><b>The tokens keep their own powers.</b> A mint's freeze authority can freeze a vault or your account (an exit then fails), and a mint authority can make more of a token. A Token-2022 mint can carry extensions (a transfer fee, a permanent delegate, a hook): the page lists them.</li>
   </ul>`;
-  const head = (title, backHref, backText, extra = "") => `<a class="back" href="${backHref}">← ${backText}</a>
+  const REVIEW = `<span class="chip" style="box-shadow:inset 0 0 0 1.5px var(--warn);background:transparent;color:var(--warn-ink)">under review</span>`;
+  const clusterChip = (c) => (isTest(c) ? `<span class="chip" title="Devnet: test tokens only">devnet beta · test tokens only</span>` : `<span class="chip" style="background:var(--bad);color:#fff" title="Mainnet: real funds">mainnet · real funds</span>`);
+  /** `c`: the page's cluster; null for a page of both (the list). */
+  const head = (title, backHref, backText, extra = "", c = K) => `<a class="back" href="${backHref}">← ${backText}</a>
     <div class="bhead"><h1 class="${title.length > 30 ? "addr" : ""}">${esc(title)}</h1>
-      <div class="row"><span class="chip" title="Devnet: test tokens only">devnet beta · test tokens only</span><span class="chip" style="box-shadow:inset 0 0 0 1.5px var(--warn);background:transparent;color:var(--warn-ink)">under review</span>${extra}</div>
-      ${WORDING}</div>`;
+      <div class="row">${c ? clusterChip(c) : ""}${REVIEW}${extra}</div>
+      ${c ? wording(c) : clusters().map((k) => wording(k.cluster)).join("")}</div>`;
   const noProgram = () => `<a class="back" href="#">← The directory</a><div class="empty-state">The reference farm is not deployed on this cluster.</div>`;
 
   // ------------------------------------------------------------------ the list
 
-  let list = null;
+  let list = null; // { groups: [{ cluster, program, farms, mints, error }], demo }
   async function loadList() {
     const j = await getJson("/api/farms");
-    await readClock();
-    const farms = j.farms.map((f) => ({ address: f.address, f: F.decodeFarm(b64(f.data)) })).filter((e) => e.f);
-    const vaults = await accounts(farms.flatMap((e) => [e.f.stakeVault, e.f.rewardVault]));
-    farms.forEach((e, i) => { e.sv = vaults[2 * i] && F.decodeTokenAccount(vaults[2 * i].data); e.rv = vaults[2 * i + 1] && F.decodeTokenAccount(vaults[2 * i + 1].data); });
-    const mintKeys = [...new Set(farms.flatMap((e) => [e.sv?.mint, e.rv?.mint]).filter(Boolean))], ms = await accounts(mintKeys);
-    const mints = new Map(mintKeys.map((k, i) => [k, mintOf(k, ms[i])]));
-    farms.sort((a, b) => (b.address === j.demo) - (a.address === j.demo) || Number(b.f.end - a.f.end));
-    list = { farms, mints, demo: j.demo, error: j.error };
+    const groups = [];
+    for (const k of clusters()) {
+      const c = k.cluster, g = { cluster: c, program: k.program, farms: [], mints: new Map(), error: j.errors?.[c] || null };
+      try {
+        await readClock(c);
+        g.farms = j.farms.filter((f) => (f.cluster || C().cluster) === c).map((f) => ({ address: f.address, f: F.decodeFarm(b64(f.data)) })).filter((e) => e.f);
+        const vaults = await accounts(g.farms.flatMap((e) => [e.f.stakeVault, e.f.rewardVault]), c);
+        g.farms.forEach((e, i) => { e.sv = vaults[2 * i] && F.decodeTokenAccount(vaults[2 * i].data); e.rv = vaults[2 * i + 1] && F.decodeTokenAccount(vaults[2 * i + 1].data); });
+        const mintKeys = [...new Set(g.farms.flatMap((e) => [e.sv?.mint, e.rv?.mint]).filter(Boolean))], ms = await accounts(mintKeys, c);
+        g.mints = new Map(mintKeys.map((m, i) => [m, mintOf(m, ms[i])]));
+        g.farms.sort((a, b) => (b.address === j.demo) - (a.address === j.demo) || Number(b.f.end - a.f.end));
+      } catch (e) { g.error = `the ${clusterName(c)} node did not answer: ${e.message}`; }
+      groups.push(g);
+    }
+    list = { groups, demo: j.demo };
   }
   const status = (f, s) => (s == null ? "" : s < f.start ? "not started" : s >= f.end ? "ended" : "running");
   function renderList() {
-    if (!prog()) { $("farm").innerHTML = noProgram(); return; }
-    const s = slotNow();
-    const row = (e) => {
-      const sm = list.mints.get(e.sv?.mint), rm = list.mints.get(e.rv?.mint), st = status(e.f, s);
-      return `<tr><td><a href="#farm/${esc(e.address)}"><code>${short(e.address)}</code></a>${e.address === list.demo ? ' <span class="chip">demo</span>' : ""}</td>
-        <td>${esc(tokenName(e.sv?.mint))}${sm?.freezeAuthority ? ' <small class="bad">freeze authority</small>' : ""}</td><td>${esc(tokenName(e.rv?.mint))}${rm?.freezeAuthority ? ' <small class="bad">freeze authority</small>' : ""}</td>
+    if (!clusters().length) { $("farm").innerHTML = noProgram(); return; }
+    const flag = (m) => (m?.freezeAuthority ? ' <small class="bad">freeze authority</small>' : "") + (m?.riskyExtensions?.length ? ' <small class="bad">risky extension</small>' : "");
+    const row = (g) => (e) => {
+      const c = g.cluster, sm = g.mints.get(e.sv?.mint), rm = g.mints.get(e.rv?.mint), st = status(e.f, slotNow(c));
+      return `<tr><td><a href="${hrefOf(e.address, c)}"><code>${short(e.address)}</code></a>${e.address === list.demo ? ' <span class="chip">demo</span>' : ""}</td>
+        <td>${esc(tokenName(e.sv?.mint, c))}${flag(sm)}</td><td>${esc(tokenName(e.rv?.mint, c))}${flag(rm)}</td>
         <td class="hide-s num">${rm?.decimals != null ? fmt(e.f.rate, rm.decimals) : esc(String(e.f.rate))} a slot</td><td class="num">${sm?.decimals != null ? fmt(e.f.total, sm.decimals, 2) : esc(String(e.f.total))}</td>
-        <td><span class="${st === "running" ? "good" : "note"}">${st}</span><br><small class="note hide-s">ends ${when(e.f.end)}</small></td></tr>`;
+        <td><span class="${st === "running" ? "good" : "note"}">${st}</span><br><small class="note hide-s">ends ${when(e.f.end, c)}</small></td></tr>`;
     };
-    $("farm").innerHTML = `${head("Farms on the reference program", "#", "The directory")}
+    const group = (k) => {
+      const c = k.cluster, g = list?.groups.find((y) => y.cluster === c);
+      return `<div class="card panel"><h3><span class="tag">${isTest(c) ? "devnet · test" : "mainnet"}</span>Farms on <code>${short(k.program)}</code> ${clusterChip(c)}</h3>
+          ${!g ? `<p class="note">Reading the chain…</p>` : g.farms.length ? `<table class="t"><thead><tr><th>farm</th><th>stake</th><th>reward</th><th class="hide-s">rate</th><th>staked</th><th>schedule</th></tr></thead><tbody>${g.farms.map(row(g)).join("")}</tbody></table>`
+            : `<p class="note">${g.error ? "" : "No farm is open on this program yet."}</p>`}
+          ${g?.error ? `<div class="msg warn">${esc(g.error)}. A farm can still be opened by its address: <code>#farm/&lt;farm address&gt;/${esc(c)}</code>.</div>` : ""}
+          <p class="note">Every account of the program that is a farm, read from ${esc(clusterName(c))}. Anyone can open one: a listing here says nothing about a farm's tokens${isTest(c) ? "" : ", and a token shown by its address is unverified"}. <a href="#p/${esc(k.program)}/${esc(c)}">What is proven about the program</a>.</p></div>`;
+    };
+    $("farm").innerHTML = `${head("Farms on the reference program", "#", "The directory", "", null)}
       <div class="bgrid"><div style="display:grid;gap:18px;min-width:0">
-        <div class="card panel"><h3><span class="tag">farms</span>Opened on <code>${short(prog())}</code></h3>
-          ${!list ? `<p class="note">Reading the chain…</p>` : list.farms.length ? `<table class="t"><thead><tr><th>farm</th><th>stake</th><th>reward</th><th class="hide-s">rate</th><th>staked</th><th>schedule</th></tr></thead><tbody>${list.farms.map(row).join("")}</tbody></table>`
-            : `<p class="note">${list.error ? esc(list.error) : "No farm is open on this program yet."}</p>`}
-          <p class="note">Every account of the program that is a farm, read from the chain. Anyone can open one: a listing here says nothing about a farm's tokens. <a href="#p/${esc(prog())}/devnet">What is proven about the program</a>.</p></div>
+        ${clusters().map(group).join("")}
         <div class="card panel"><h3><span class="tag">before using it</span>What the program does and does not do</h3>${KNOW}</div></div>
         <div class="side"><div class="card panel"><h3><span class="tag">permissionless</span>Open a farm</h3>
-          <p class="note">Any two SPL Token mints, a total of rewards, a start and a length in days, hours and minutes. The whole reward budget is deposited when the farm opens and can never be withdrawn by anyone.</p>
-          <a class="go" style="display:grid;place-items:center;text-decoration:none" href="#farm/open">Open a farm</a></div></div></div>`;
+          <p class="note">Any two token mints the program takes, a total of rewards, a start and a length in days, hours and minutes. The whole reward budget is deposited when the farm opens and can never be withdrawn by anyone.</p>
+          ${clusters().map((k) => `<a class="go${isTest(k.cluster) && clusters().length > 1 ? " ghost" : ""}" style="display:grid;place-items:center;text-decoration:none" href="#farm/open${clusters().length > 1 ? `/${k.cluster}` : ""}">Open a farm${clusters().length > 1 ? ` on ${clusterName(k.cluster)}${isTest(k.cluster) ? " (test)" : ""}` : ""}</a>`).join("")}</div></div></div>`;
   }
 
   // ------------------------------------------------------------------ one farm
 
   let cur = null; // { address, f, sv, rv, stakeMint, rewardMint, positions: [{ address, p }], balances: { stake, reward, sol }, faucet }
-  async function loadFarm(address) {
+  const posKey = (c, w) => `farm.positions.${c}.${w}`;
+  /** `cluster` null: the address is looked for on each configured cluster, mainnet first. */
+  async function loadFarm(address, cluster) {
+    let a = null, c = cluster;
+    for (const k of cluster ? [cfgOf(cluster)] : clusters()) {
+      const [got] = await accounts([address], k.cluster).catch((e) => { if (cluster) throw e; return [null]; });
+      if (got && got.owner === k.program) { a = got; c = k.cluster; break; }
+    }
+    const f = a ? F.decodeFarm(a.data) : null;
+    if (!f) { cur = { address, cluster: cluster || null, missing: true }; return; }
+    K = c;
     await readClock();
-    const [a] = await accounts([address]);
-    const f = a && a.owner === prog() ? F.decodeFarm(a.data) : null;
-    if (!f) { cur = { address, missing: true }; return; }
     const [sva, rva] = await accounts([f.stakeVault, f.rewardVault]);
     const sv = sva && F.decodeTokenAccount(sva.data), rv = rva && F.decodeTokenAccount(rva.data);
     const [sm, rm] = await accounts([sv.mint, rv.mint]);
-    const next = { address, f, sv, rv, stakeMint: mintOf(sv.mint, sm), rewardMint: mintOf(rv.mint, rm), authority: F.authorityOf(address, f.bump, prog()), positions: [], balances: null, faucet: null, wallet: me() };
+    const next = { address, cluster: c, f, sv, rv, stakeMint: mintOf(sv.mint, sm), rewardMint: mintOf(rv.mint, rm), authority: F.authorityOf(address, f.bump, prog()), positions: [], balances: null, faucet: null, wallet: me(), scanError: null };
     if (me()) {
-      const w = me(), sAta = F.ata(w, sv.mint), rAta = F.ata(w, rv.mint);
-      const [pos, [sa, ra], sol] = await Promise.all([getJson(`/api/farms/positions?owner=${w}`).catch(() => ({ positions: [] })), accounts([sAta, rAta]), rawRpc("getBalance", [w, { commitment: "confirmed" }])]);
-      next.positions = pos.positions.map((q) => ({ address: q.address, p: F.decodePosition(b64(q.data)) })).filter((q) => q.p && q.p.farm === address && q.p.owner === w).sort((p, q) => Number(q.p.amount - p.p.amount));
-      const tok = (acc) => (acc && acc.owner === M.TOKEN ? F.decodeTokenAccount(acc.data) : null);
-      next.balances = { stake: tok(sa)?.amount ?? null, reward: tok(ra)?.amount ?? null, sol: BigInt(sol.value), stakeAta: sAta, rewardAta: rAta };
-      if (C().farm?.faucet?.mint === sv.mint) next.faucet = await getJson(`/api/faucet?wallet=${w}`).catch(() => null);
+      const w = me(), sAta = F.ata(w, sv.mint, next.stakeMint.tokenProgram), rAta = F.ata(w, rv.mint, next.rewardMint.tokenProgram);
+      const [pos, [sa, ra], sol] = await Promise.all([getJson(`/api/farms/positions?owner=${w}&cluster=${c}`).catch(() => ({ positions: [], error: "the backend did not answer the scan for positions" })), accounts([sAta, rAta]), rawRpc("getBalance", [w, { commitment: "confirmed" }])]);
+      // the wallet's positions: what the backend's scan of the program finds, and the ones this browser remembers
+      // having created (read by address: a public node may refuse the scan, and then these are what there is)
+      const found = new Map(pos.positions.map((q) => [q.address, b64(q.data)]));
+      const kept = store.get(posKey(c, w)).filter((k) => M.isKey(k) && !found.has(k));
+      if (kept.length) (await accounts(kept).catch(() => [])).forEach((acc, i) => { if (acc && acc.owner === prog()) found.set(kept[i], acc.data); });
+      next.positions = [...found].map(([k, d]) => ({ address: k, p: F.decodePosition(d) })).filter((q) => q.p && q.p.farm === address && q.p.owner === w).sort((p, q) => Number(q.p.amount - p.p.amount));
+      next.scanError = pos.error || null;
+      next.balances = { stake: tokOf(sa, next.stakeMint)?.amount ?? null, reward: tokOf(ra, next.rewardMint)?.amount ?? null, sol: BigInt(sol.value), stakeAta: sAta, rewardAta: rAta };
+      if (isTest(c) && cfgOf(c)?.faucet && C().farm?.faucet?.mint === sv.mint) next.faucet = await getJson(`/api/faucet?wallet=${w}`).catch(() => null);
     }
     cur = next;
   }
   /** What a Claim landing now would pay the position, as the program computes it; null if it would fail. */
-  const pendingNow = (q) => (cur && q && slotNow() != null ? F.pending(cur.f, q.p, slotNow()) : null);
-  function renderFarm(address) {
-    if (!prog()) { $("farm").innerHTML = noProgram(); return; }
+  const pendingNow = (q) => (cur && !cur.missing && q && slotNow(cur.cluster) != null ? F.pending(cur.f, q.p, slotNow(cur.cluster)) : null);
+  function renderFarm(address, cluster = null) {
+    if (!clusters().length) { $("farm").innerHTML = noProgram(); return; }
     const back = ["#farm", "Farms on the reference program"];
-    if (!cur || cur.address !== address) { $("farm").innerHTML = `${head(address, ...back)}<div class="empty-state">Reading the farm from the chain…</div>`; return; }
-    if (cur.missing) { $("farm").innerHTML = `${head(address, ...back)}<div class="empty-state">This address is not a farm of the reference program <code>${short(prog())}</code> on devnet.</div>`; return; }
+    if (!cur || cur.address !== address) { $("farm").innerHTML = `${head(address, ...back, "", cluster)}<div class="empty-state">Reading the farm from the chain…</div>`; return; }
+    if (cur.missing) { $("farm").innerHTML = `${head(address, ...back, "", cluster)}<div class="empty-state">This address is not a farm of the reference program${cluster ? ` <code>${short(prog(cluster))}</code> on ${esc(clusterName(cluster))}` : ` on ${clusters().map((k) => esc(clusterName(k.cluster))).join(" or ")}`}.</div>`; return; }
+    K = cur.cluster;
+    const clock = clockOf();
     const { f, sv, rv, stakeMint: sm, rewardMint: rm } = cur, s = slotNow(), sd = sm.decimals ?? 0, rd = rm.decimals ?? 0;
     const budget = F.budget(f), released = F.released(f, s ?? f.start), st = status(f, s), q = cur.positions[0] || null;
     const perDay = BigInt(Math.round(86400 / clock.pace)) * f.rate;
     const mintFact = (m, what) => `<div><span>${what}</span><b>${esc(tokenName(m.address))} ${acct(m.address, "mint")}</b></div>
+      ${m.program === "2022" ? `<div><span>its token program</span><b>${extLine(m)}</b></div>` : ""}
       <div><span>its freeze authority</span><b class="${m.freezeAuthority ? "bad" : "good"}">${m.freezeAuthority ? `${acct(m.freezeAuthority)}: it can freeze the vault` : "none"}</b></div>
       <div><span>its mint authority</span><b class="${m.mintAuthority ? "warn" : "good"}">${m.mintAuthority ? `${acct(m.mintAuthority)}: it can make more` : "none: fixed supply"}</b></div>`;
     const w = me(), bal = cur.balances;
@@ -158,7 +239,8 @@ export function farmPage(x) {
           ${q ? `<div><span>Position account</span><b>${acct(q.address)}</b></div>` : ""}</div>
         <p class="note" id="fPendingNote">Pending rewards are computed here the way the program computes them, for the slot the network is at now; a Claim pays what the program computes at the slot it lands in.</p>
         ${cur.positions.length > 1 ? `<p class="note">This wallet has ${cur.positions.length} positions in this farm; the largest is shown. The others: ${cur.positions.slice(1).map((o) => acct(o.address)).join(", ")}.</p>` : ""}
-        ${bal && bal.sol < 5_000_000n ? `<div class="msg warn">This wallet has almost no devnet SOL for fees and rent. Get some from <a href="https://faucet.solana.com" target="_blank" rel="noopener">faucet.solana.com</a> (devnet).</div>` : ""}
+        ${cur.scanError ? `<p class="note">The ${esc(clusterName(K))} node did not answer the search for this wallet's positions, so only positions created in this browser are shown. One made elsewhere is still on chain, and still yours.</p>` : ""}
+        ${bal && bal.sol < 5_000_000n ? (isTest() ? `<div class="msg warn">This wallet has almost no devnet SOL for fees and rent. Get some from <a href="https://faucet.solana.com" target="_blank" rel="noopener">faucet.solana.com</a> (devnet).</div>` : `<div class="msg warn">This wallet has almost no SOL for fees and rent.</div>`) : ""}
         <div class="field"><label for="fAmount">Stake ${esc(tokenName(sm.address))}${q ? "" : " (creates your position account: about 0.0016 SOL of rent, not returned)"}</label>
           <div class="topup"><input id="fAmount" inputmode="decimal" placeholder="0.0" autocomplete="off"><button id="fMax" type="button">max</button></div></div>
         <button class="go" id="fStake" type="button"${st === "ended" ? ' title="The schedule has ended: a stake earns nothing now"' : ""}>Stake</button>
@@ -185,14 +267,15 @@ export function farmPage(x) {
             <div><span>Stake vault</span><b class="num">${fmt(sv.amount, sd)} ${acct(f.stakeVault, "account")}</b></div>
             <div><span>Vault authority</span><b>${acct(cur.authority)}</b></div>
             <div><span>Farm account</span><b>${acct(address)}</b></div></div>
-          <p class="note">The clock is the slot: the times are estimates at ${clock.pace.toFixed(2)} s a slot. Only the program can sign for the vault authority. Nothing above can be changed by anyone; there is no owner. <a href="#p/${esc(prog())}/devnet">What is proven about the program</a>.</p></div>
+          <p class="note">The clock is the slot: the times are estimates at ${clock.pace.toFixed(2)} s a slot. Only the program can sign for the vault authority. Nothing above can be changed by anyone; there is no owner. <a href="#p/${esc(prog())}/${esc(K)}">What is proven about the program</a>.</p></div>
         <div class="card panel"><h3><span class="tag">before using it</span>What the program does and does not do</h3>${KNOW}</div></div>
         <div class="side"><div class="card panel"><h3><span class="tag">you</span>Your position</h3>${posHtml}</div></div></div>`;
     tick();
     if (!w) { $("fConnect").onclick = askWallet; return; }
     const say = (cls, text) => { $("fMsg").innerHTML = text ? `<div class="msg ${cls}">${esc(text)}</div>` : ""; };
     const base = { program: prog(), farm: address, user: w, authority: cur.authority };
-    const after = async () => { await x.sleep(2500); await loadFarm(address); renderFarm(address); };
+    const c = K, after = async () => { await x.sleep(2500); await loadFarm(address, c); renderFarm(address, c); };
+    const sTok = { tokenProgram: sm.tokenProgram }, rTok = { tokenProgram: rm.tokenProgram };
     $("fMax").onclick = () => { $("fAmount").value = fmt(bal?.stake ?? 0n, sd, sd).replace(/,/g, ""); };
     $("fStake").onclick = (e) => runButton(e.target, async () => {
       const amount = parse($("fAmount").value, sd);
@@ -201,22 +284,23 @@ export function farmPage(x) {
       say("", "");
       const kp = q ? null : Keypair.generate(), position = q ? q.address : kp.publicKey.toBase58();
       const ixs = [...(q ? [] : [F.createAccount({ from: w, to: position, space: F.POS_SIZE, owner: prog() })]),
-        F.stake({ ...base, position, userToken: bal.stakeAta, stakeVault: f.stakeVault, stakeMint: sm.address, amount, newPosition: !q })];
-      await send(`Stake ${fmt(amount, sd)}`, ixs, kp ? [kp] : []);
+        F.stake({ ...base, ...sTok, position, userToken: bal.stakeAta, stakeVault: f.stakeVault, stakeMint: sm.address, amount, newPosition: !q })];
+      if (kp) store.add(posKey(c, w), position); // remembered before it is sent: a position that was never made is simply not found
+      await send(`Stake ${fmt(amount, sd)}`, ixs, kp ? [kp] : [], c);
       await after();
     });
-    const claimIxs = () => [F.createAta({ payer: w, owner: w, mint: rm.address }), F.claim({ ...base, position: q.address, userToken: bal.rewardAta, rewardVault: f.rewardVault, rewardMint: rm.address })];
-    const exitIxs = () => [F.createAta({ payer: w, owner: w, mint: sm.address }), F.exit({ ...base, position: q.address, userToken: bal.stakeAta, stakeVault: f.stakeVault, stakeMint: sm.address })];
-    $("fClaim").onclick = (e) => runButton(e.target, async () => { say("", ""); await send("Claim rewards", claimIxs()); await after(); });
-    $("fClaimExit").onclick = (e) => runButton(e.target, async () => { say("", ""); const c = claimIxs(), o = exitIxs(); await send("Claim and exit", [c[0], o[0], c[1], o[1]]); await after(); });
+    const claimIxs = () => [F.createAta({ payer: w, owner: w, mint: rm.address, ...rTok }), F.claim({ ...base, ...rTok, position: q.address, userToken: bal.rewardAta, rewardVault: f.rewardVault, rewardMint: rm.address })];
+    const exitIxs = () => [F.createAta({ payer: w, owner: w, mint: sm.address, ...sTok }), F.exit({ ...base, ...sTok, position: q.address, userToken: bal.stakeAta, stakeVault: f.stakeVault, stakeMint: sm.address })];
+    $("fClaim").onclick = (e) => runButton(e.target, async () => { say("", ""); await send("Claim rewards", claimIxs(), [], c); await after(); });
+    $("fClaimExit").onclick = (e) => runButton(e.target, async () => { say("", ""); const cl = claimIxs(), o = exitIxs(); await send("Claim and exit", [cl[0], o[0], cl[1], o[1]], [], c); await after(); });
     $("fExit").onclick = (e) => runButton(e.target, async () => {
       const due = pendingNow(q);
       if (!confirm(`Exit only returns your stake (${fmt(q.p.amount, sd)} ${tokenName(sm.address)}).\n\nIt pays no rewards, and the rewards you have not claimed${due ? ` (about ${fmt(due, rd)} ${tokenName(rm.address)} now)` : ""} are forfeited for good.\n\nTo take both, cancel and use "Claim and exit".\n\nExit without claiming?`)) return;
-      say("", ""); await send("Exit (stake only)", exitIxs()); await after();
+      say("", ""); await send("Exit (stake only)", exitIxs(), [], c); await after();
     });
     if (cur.faucet) $("fFaucet").onclick = (e) => runButton(e.target, async () => {
       const out = (cls, text) => { $("fFaucetMsg").innerHTML = `<div class="msg ${cls}">${esc(text)}</div>`; };
-      if (bal.stake == null) { out("", "Creating your token account for the test stake token…"); await send("Create your token account", [F.createAta({ payer: w, owner: w, mint: sm.address })]); }
+      if (bal.stake == null) { out("", "Creating your token account for the test stake token…"); await send("Create your token account", [F.createAta({ payer: w, owner: w, mint: sm.address, ...sTok })], [], c); }
       out("", "Asking the faucet…");
       const r = await fetch(`${x.api}/api/faucet`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ wallet: w }), signal: AbortSignal.timeout(20000) });
       let j = await r.json().catch(() => ({}));
@@ -237,14 +321,14 @@ export function farmPage(x) {
   /** Each second: the slot the network is at (estimated between readings) and what a Claim would pay there. */
   function tick() {
     if (!cur || cur.missing || !$("fSlot")) return;
-    const s = slotNow(), rd = cur.rewardMint.decimals ?? 0, q = cur.positions[0];
+    const s = slotNow(cur.cluster), rd = cur.rewardMint.decimals ?? 0, q = cur.positions[0];
     if (s == null) return;
     $("fSlot").textContent = num(s);
     $("fReleased").textContent = fmt(F.released(cur.f, s), rd, 2);
     $("fLeft").textContent = fmt(F.budget(cur.f) - F.released(cur.f, s), rd, 2);
     if ($("fPending")) {
       const due = q ? pendingNow(q) : 0n;
-      $("fPending").textContent = due === null ? "cannot be computed" : `${fmt(due, rd)} ${tokenName(cur.rewardMint.address)}`;
+      $("fPending").textContent = due === null ? "cannot be computed" : `${fmt(due, rd)} ${tokenName(cur.rewardMint.address, cur.cluster)}`;
       if (due === null) $("fPendingNote").textContent = "The program's arithmetic would refuse a Claim in this state, so no number is shown. An Exit does not depend on it.";
     }
   }
@@ -258,15 +342,19 @@ export function farmPage(x) {
     `<label><input id="${id}${k}" inputmode="numeric" value="${v}" autocomplete="off" aria-label="${name}"><span>${name}</span></label>`).join("")}</div>`;
   /** The seconds three such boxes say, or null when one is not a whole number. */
   const secondsOf = (id) => { let t = 0; for (const [k, w] of [["d", 86400], ["h", 3600], ["m", 60]]) { const v = $(id + k).value.trim(); if (!/^\d{0,5}$/.test(v)) return null; t += Number(v || 0) * w; } return t; };
-  const slotsIn = (seconds) => BigInt(Math.round(seconds / clock.pace));
-  function renderOpen() {
-    if (!prog()) { $("farm").innerHTML = noProgram(); return; }
-    const d = C().farm || {};
-    $("farm").innerHTML = `${head("Open a farm", "#farm", "Farms on the reference program")}
+  const slotsIn = (seconds) => BigInt(Math.round(seconds / clockOf().pace));
+  /** Does this cluster's farm program take Token-2022 mints? (the backend's config says; today's program does not) */
+  const takes2022 = (c = K) => !!cfgOf(c)?.token2022;
+  function renderOpen(cluster) {
+    if (!clusters().length) { $("farm").innerHTML = noProgram(); return; }
+    K = cluster || clusters()[0].cluster;
+    const d = cfgOf(K) || {}, kinds = takes2022() ? "SPL Token or Token-2022" : "SPL Token";
+    $("farm").innerHTML = `${head(`Open a farm${clusters().length > 1 ? ` on ${clusterName(K)}` : ""}`, "#farm", "Farms on the reference program")}
       <div class="twocol"><div class="card panel">
-        <h3><span class="tag">permissionless</span>A farm for any two SPL Token mints</h3>
-        <div class="field"><label for="oStake">Stake token (an SPL Token mint's address)</label><input id="oStake" spellcheck="false" autocomplete="off" value="${esc(d.stake_mint || "")}"></div><div id="oStakeMsg"></div>
-        <div class="field"><label for="oReward">Reward token (an SPL Token mint's address; may be the same mint)</label><input id="oReward" spellcheck="false" autocomplete="off" value="${esc(d.stake_mint || "")}"></div><div id="oRewardMsg"></div>
+        <h3><span class="tag">permissionless</span>A farm for any two ${kinds} mints</h3>
+        ${isTest() ? "" : `<div class="msg warn"><b>Mainnet: real funds.</b> What you deposit as the budget is gone from your wallet for good. Check both addresses character by character: a token shown as "unverified" may carry any name.</div>`}
+        <div class="field"><label for="oStake">Stake token (a mint's address: ${kinds})</label><input id="oStake" spellcheck="false" autocomplete="off" value="${esc(d.stake_mint || "")}"></div><div id="oStakeMsg"></div>
+        <div class="field"><label for="oReward">Reward token (a mint's address; may be the same mint)</label><input id="oReward" spellcheck="false" autocomplete="off" value="${esc(d.stake_mint || "")}"></div><div id="oRewardMsg"></div>
         <div class="field"><label for="oTotal">Total rewards to hand out over the whole farm</label><input id="oTotal" inputmode="decimal" placeholder="1000" autocomplete="off"></div>
         <div class="field"><label for="oSd">Starts in (at least one minute from now)</label>${dhm("oS", 0, 0, 5)}</div>
         <div class="field"><label for="oLd">Runs for</label>${dhm("oL", 7, 0, 0)}</div>
@@ -281,16 +369,22 @@ export function farmPage(x) {
           <li><b>Rewards released while nobody is staked stay in the vault for ever.</b> If nobody stakes, the whole budget stays there.</li>
           <li><b>This transaction creates three accounts</b> (the farm and its two vault token accounts, about 0.006 SOL of rent in all). The rent is not returned: the program has no instruction to close them.</li>
           <li><b>The vaults belong to an address only the program can sign for</b>, derived from the farm's address. The form creates them empty, with no delegate and no close authority, as the program requires.</li>
-          <li><b>Check the mints.</b> A freeze authority can freeze a vault, and stakers could then not exit; a mint authority can make more of a token. The form reads both and tells you. Token-2022 mints are refused by the program.</li>
+          <li><b>Check the mints.</b> A freeze authority can freeze a vault, and stakers could then not exit; a mint authority can make more of a token. The form reads both and tells you, and lists a Token-2022 mint's extensions.${takes2022() ? "" : " Token-2022 mints are refused by this program."}</li>
           <li><b>The clock is the slot.</b> The program counts slots, not seconds. The form turns your days, hours and minutes into slots at the network's recent pace, so the real start and end can drift from the times shown if the pace changes.</li>
-        </ul>${WORDING}</div></div>`;
+        </ul>${wording()}</div></div>`;
     const inputs = ["oStake", "oReward", "oTotal", "oSd", "oSh", "oSm", "oLd", "oLh", "oLm"];
     for (const i of inputs) $(i).oninput = () => { clearTimeout(open.t); open.t = setTimeout(checkOpen, 350); };
     $("oGo").onclick = (e) => runButton(e.target, sendOpen);
     checkOpen();
   }
-  const mintLine = (m) => !m ? "" : !m.program ? `<div class="msg bad">Not an SPL Token mint on devnet.</div>` : m.program === "2022" ? `<div class="msg bad">A Token-2022 mint: the farm program refuses it. SPL Token mints only.</div>`
-    : `<div class="msg ${m.freezeAuthority ? "bad" : m.mintAuthority ? "warn" : "ok"}">${m.decimals} decimals. ${m.freezeAuthority ? `<b>Freeze authority ${esc(short(m.freezeAuthority))}</b>: it can freeze the farm's vault at any time, and stakers could then not exit. ` : "No freeze authority. "}${m.mintAuthority ? `Mint authority ${esc(short(m.mintAuthority))}: it can make more of this token.` : "No mint authority: the supply is fixed."}</div>`;
+  const mintLine = (m) => {
+    if (!m) return "";
+    if (!m.program) return `<div class="msg bad">Not a token mint on ${esc(clusterName(K))}.</div>`;
+    const name = nameOf(m.address, K, cfgOf(K)), ext = extLine(m);
+    if (m.program === "2022" && !takes2022()) return `<div class="msg bad">A Token-2022 mint: this farm program refuses it. SPL Token mints only. ${ext}</div>`;
+    const bad = m.freezeAuthority || m.riskyExtensions.length;
+    return `<div class="msg ${bad ? "bad" : m.mintAuthority || !name[1] ? "warn" : "ok"}">${name[1] ? `<b>${esc(name[0])}</b>. ` : isTest() ? "" : "<b>Unverified token</b>: this page does not know this mint; go by its address. "}${m.decimals} decimals. ${m.freezeAuthority ? `<b>Freeze authority ${esc(short(m.freezeAuthority))}</b>: it can freeze the farm's vault at any time, and stakers could then not exit. ` : "No freeze authority. "}${m.mintAuthority ? `Mint authority ${esc(short(m.mintAuthority))}: it can make more of this token.` : "No mint authority: the supply is fixed."}${ext ? ` ${ext}` : ""}</div>`;
+  };
   async function checkOpen() {
     if (!$("oStake")) return null;
     // Only the newest check writes to the page: an older one, slower to hear from the chain, would put back what it read before.
@@ -300,7 +394,8 @@ export function farmPage(x) {
     try { [open.stake, open.reward] = await Promise.all([got(sk), got(rk)]); await readClock(); } catch (e) { put("oSum").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; return null; }
     put("oStakeMsg").innerHTML = sk ? (open.stake ? mintLine(open.stake) : `<div class="msg bad">Not an address.</div>`) : "";
     put("oRewardMsg").innerHTML = rk ? (open.reward ? mintLine(open.reward) : `<div class="msg bad">Not an address.</div>`) : "";
-    const rm = open.reward, okMints = open.stake?.program === "spl" && rm?.program === "spl";
+    const takes = (m) => m?.program === "spl" || (m?.program === "2022" && takes2022());
+    const rm = open.reward, okMints = takes(open.stake) && takes(rm);
     const total = okMints ? parse($("oTotal").value, rm.decimals) : null, fromS = secondsOf("oS"), lenS = secondsOf("oL");
     const from = fromS == null ? null : slotsIn(fromS), len = lenS == null ? null : slotsIn(lenS), rate = total != null && len != null && len > 0n ? total / len : null;
     let plan = null, why = "";
@@ -314,16 +409,16 @@ export function farmPage(x) {
     else {
       const budget = rate * len, w = me();
       let have = null;
-      if (w) { const [a] = await accounts([F.ata(w, rm.address)]); have = a && a.owner === M.TOKEN ? F.decodeTokenAccount(a.data).amount : 0n; }
+      if (w) { const [a] = await accounts([F.ata(w, rm.address, rm.tokenProgram)]); have = tokOf(a, rm)?.amount ?? 0n; }
       plan = { rate, from, len, budget, have };
       const start = slotNow() + from, scale = F.scaleOf(budget);
       put("oSum").innerHTML = `<div class="facts"><div><span>Budget to deposit now</span><b class="num">${fmt(budget, rm.decimals)} ${esc(tokenName(rm.address))}</b></div>
         ${have != null ? `<div><span>In your wallet</span><b class="num ${have < budget ? "bad" : ""}">${fmt(have, rm.decimals)}</b></div>` : ""}
-        <div><span>Rate</span><b class="num">${fmt(rate, rm.decimals)} a slot <small class="note">(${num(len)} slots at ${clock.pace.toFixed(2)} s a slot)</small></b></div>
+        <div><span>Rate</span><b class="num">${fmt(rate, rm.decimals)} a slot <small class="note">(${num(len)} slots at ${clockOf().pace.toFixed(2)} s a slot)</small></b></div>
         <div><span>Starts</span><b class="num">${when(start)} <small class="note">slot ${num(start)}</small></b></div>
         <div><span>Ends</span><b class="num">${when(start + len)} <small class="note">slot ${num(start + len)}</small></b></div>
         <div><span>Precision (scale)</span><b class="num">${num(scale)}</b></div></div>
-        ${budget < total ? `<p class="note">The budget is a little under your total because the program pays a whole number of the token's smallest units per slot.</p>` : ""}
+        ${budget < total ? `<p class="note">The budget is ${fmt(total - budget, rm.decimals, rm.decimals)} under your total because the program pays a whole number of the token's smallest units (${rm.decimals} decimals) per slot.</p>` : ""}
         <p class="note">The scale is ⌊(2^64 − 1) / budget⌋: rewards are handed out in steps of (total staked ÷ scale) units, and what a step cannot hand out is carried to the next.</p>
         ${have != null && have < budget ? `<div class="msg bad">This wallet does not hold the budget.</div>` : ""}`;
     }
@@ -339,31 +434,36 @@ export function farmPage(x) {
     if (plan.have != null && plan.have < plan.budget) return say("bad", "This wallet does not hold the budget.");
     if (!$("oOk").checked) return say("bad", "Tick the box: the budget cannot be taken back.");
     const sm = open.stake, rm = open.reward;
+    const risky = [...new Set([...(sm.riskyExtensions || []), ...(rm.riskyExtensions || [])])];
+    if (risky.length && !confirm(`A token of this farm is a Token-2022 mint with: ${risky.join(", ")}. Through these someone other than the holder can take, block or shrink what a vault holds.\n\nOpen the farm anyway?`)) return;
+    if (!isTest() && !confirm(`This is mainnet. ${fmt(plan.budget, rm.decimals)} ${tokenName(rm.address)} will leave your wallet now and can never be withdrawn by anyone, including you.\n\nOpen the farm?`)) return;
     if ((sm.freezeAuthority || rm.freezeAuthority) && !confirm(`${sm.freezeAuthority ? "The stake token" : "The reward token"} has a freeze authority. It can freeze the farm's vault at any time; stakers could then not exit, and no one could undo it.\n\nOpen the farm anyway?`)) return;
     await readClock();
     const farm = Keypair.generate(), sv = Keypair.generate(), rv = Keypair.generate(), k = (p) => p.publicKey.toBase58();
     const [auth, bump] = F.authority(k(farm), prog()), start = slotNow() + plan.from, end = start + plan.len;
-    const vault = (p, mint) => [F.createAccount({ from: w, to: k(p), space: F.TOKEN_ACCOUNT_SIZE, owner: M.TOKEN }), F.initializeAccount({ account: k(p), mint, owner: auth })];
+    const c = K, vault = (p, m) => [F.createAccount({ from: w, to: k(p), space: F.TOKEN_ACCOUNT_SIZE, owner: m.tokenProgram }), F.initializeAccount({ account: k(p), mint: m.address, owner: auth, tokenProgram: m.tokenProgram })];
     say("", "");
-    await send("Open the farm", [F.createAccount({ from: w, to: k(farm), space: F.FARM_SIZE, owner: prog() }), ...vault(sv, sm.address), ...vault(rv, rm.address),
-      F.open({ program: prog(), farm: k(farm), funder: w, funderToken: F.ata(w, rm.address), rewardVault: k(rv), rewardMint: rm.address, authority: auth, stakeVault: k(sv), bump, rate: plan.rate, start, end })], [farm, sv, rv]);
+    await send("Open the farm", [F.createAccount({ from: w, to: k(farm), space: F.FARM_SIZE, owner: prog() }), ...vault(sv, sm), ...vault(rv, rm),
+      F.open({ program: prog(), farm: k(farm), funder: w, funderToken: F.ata(w, rm.address, rm.tokenProgram), rewardVault: k(rv), rewardMint: rm.address, authority: auth, stakeVault: k(sv), bump, rate: plan.rate, start, end, tokenProgram: rm.tokenProgram })], [farm, sv, rv], c);
     list = null;
-    location.hash = `#farm/${k(farm)}`;
+    location.hash = hrefOf(k(farm), c);
   }
 
   // ------------------------------------------------------------------ the route
 
-  /** `#farm`, `#farm/<the program's address>`: the list; `#farm/open`: the form; `#farm/<address>`: one farm. */
+  /** `#farm`, `#farm/<a farm program's address>`: the list; `#farm/open[/<cluster>]`: the form;
+   * `#farm/<address>[/<cluster>]`: one farm. */
   async function show(arg, force = false) {
-    if (!prog()) { $("farm").innerHTML = noProgram(); return; }
-    if (arg === "open") { if (!$("oStake") || force === "nav") renderOpen(); return; }
-    if (!arg || arg === prog()) { if (!list) renderList(); if (!list || force) { await loadList(); } renderList(); return; }
-    if (!M.isKey(arg)) { $("farm").innerHTML = `${head("Not a farm", "#farm", "Farms on the reference program")}<div class="empty-state">That is not an address.</div>`; return; }
-    if (!cur || cur.address !== arg) { cur = null; renderFarm(arg); }
+    if (!clusters().length) { $("farm").innerHTML = noProgram(); return; }
+    const r = parseRoute(arg, clusters());
+    if (r.view === "bad") { $("farm").innerHTML = `${head("Not a farm", "#farm", "Farms on the reference program", "", null)}<div class="empty-state">That is not a farm's address${String(arg).includes("/") ? " on a cluster the reference farm is on" : ""}.</div>`; return; }
+    if (r.view === "open") { if (!$("oStake") || force === "nav") renderOpen(r.cluster); return; }
+    if (r.view === "list") { if (!list) renderList(); if (!list || force) { await loadList(); } renderList(); return; }
+    if (!cur || cur.address !== r.address) { cur = null; renderFarm(r.address, r.cluster); }
     // while a form of the farm's page has the visitor's attention, a timed refresh leaves it alone
-    if (force === true && cur && (document.activeElement?.id === "fAmount" || $("fAmount")?.value)) { await readClock().catch(() => {}); return; }
-    if (!cur || force || cur.wallet !== me()) await loadFarm(arg);
-    renderFarm(arg);
+    if (force === true && cur && !cur.missing && (document.activeElement?.id === "fAmount" || $("fAmount")?.value)) { await readClock(cur.cluster).catch(() => {}); return; }
+    if (!cur || force || cur.wallet !== me()) await loadFarm(r.address, r.cluster);
+    renderFarm(r.address, r.cluster);
   }
-  return { show, explainError: (code) => F.FARM_ERRORS[code] || null, program: prog };
+  return { show, explainError: (code) => F.FARM_ERRORS[code] || null, clusters };
 }

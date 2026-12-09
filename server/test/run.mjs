@@ -659,6 +659,26 @@ try {
         && (hostile !== "nolevel" || (p.slots.P1 === null && p.counts.slots_bytecode === 6 && p.properties.some((q) => q.slot === null && q.sponsor_title === "Reference farm: P1"))), JSON.stringify([p?.tier, p?.slots, p?.warnings]));
     } finally { x.child.kill(); x.rpc.server.close(); }
   }
+  {
+    // statements for a program on the other cluster (bounty.json: mainnet-beta): the bounties and the records are
+    // the market's (devnet), the properties are the mainnet program's, and its build is compared with mainnet's chain
+    const { FARM_SO } = await import("./world.mjs");
+    const { startFakeRpc } = await import("./fake-rpc.mjs");
+    const main = newWorld(), mrpc2 = await startFakeRpc(main);
+    const x = await boot({ port: port++, farm: true, hostile: "mainnet", env: { ...denv, MAINNET_RPC_URL: mrpc2.url } });
+    try {
+      await seed(x);
+      setProgram(main, x.farmProgram, { so: FARM_SO, authority: null, slot: 381_000_000 });
+      const list = (cluster) => api(x, "/api/programs", { method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": "203.0.113.77" }, body: JSON.stringify({ address: x.farmProgram, cluster }) });
+      const mr = await list("mainnet-beta"); if (!mr.json?.program) console.log("mainnet listing:", mr.status, mr.text?.slice(0, 300)); const m = mr.json?.program, d = (await list("devnet")).json?.program;
+      check("mainnet statements: the mainnet program has the seven properties, its build matched against mainnet's chain (pure, on the fixture); the same address on devnet, running the same build, has none of them",
+        m?.tier === "pure" && m.build_match === "match" && m.counts.slots_bytecode === 7 && m.open_bounties === 7 && m.records_here === true && m.properties.every((q) => q.build === "match")
+        && d?.tier === "listed" && d.counts.properties === 0 && d.open_bounties === 0 && d.facts.frozen === "frozen", JSON.stringify([m?.tier, m?.build_match, m?.counts, d?.tier, d?.counts]));
+      setProgram(main, x.farmProgram, { so: Buffer.from("another build on mainnet ".repeat(60)), authority: null, slot: 381_000_500 });
+      let stale = null; for (let i = 0; i < 60 && stale?.build_match !== "stale"; i++) { await new Promise((r) => setTimeout(r, 250)); stale = (await api(x, `/api/programs/${x.farmProgram}?cluster=mainnet-beta`)).json?.program; }
+      check("mainnet statements: when the code on mainnet is another build, the proofs are stale and the row unproven", stale?.build_match === "stale" && stale.tier === "listed", JSON.stringify([stale?.tier, stale?.build_match]));
+    } finally { x.child.kill(); x.rpc.server.close(); mrpc2.server.close(); }
+  }
 }
 
 // ------------------------------------------------------------------ the watchdog

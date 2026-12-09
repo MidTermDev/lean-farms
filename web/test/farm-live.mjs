@@ -1,5 +1,6 @@
 // The reference farm's app walked from outside, on devnet, with real transactions (DESIGN.md §9.10):
 //   FUNDER=<keypair file with devnet SOL> node web/test/farm-live.mjs [OUT_DIR]
+//   PREFUND=<the faucet's key file>: skip the faucet's step (its daily limit per address) and mint the test tokens directly
 //   SITE (default https://farms.leanclient.app; "local": web/dist served here with vercel.json's headers, the live backend)
 // A throwaway keypair is made here (never written to disk), given 0.05 devnet SOL by FUNDER, and registered in the
 // page as a wallet-standard wallet whose signTransaction signs with it. The walk: the directory row and the program
@@ -122,11 +123,23 @@ try {
   check("farm page: both mints read from the chain: no freeze authority; the reward token has no mint authority", (await tab.evaluate(() => [...document.querySelectorAll("#farm .facts > div")].filter((d) => d.firstElementChild.textContent.includes("freeze authority")).map((d) => d.lastElementChild.textContent.trim()).join(","))) === "none,none");
 
   // ---- test tokens ----
-  await tab.click("#fFaucet");
-  const got = await waitFact(tab, "In your wallet", (v) => numOf(v) === 1000, 120);
-  check("faucet: the wallet's token account is created, and 1,000 test stake tokens arrive", numOf(got) === 1000 && (await tokenBal(STAKE)) === 1_000_000_000n, `${got}`);
-  const again = await (await fetch(`${process.env.API || "https://lpm-api-production.up.railway.app"}/api/faucet`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ wallet: ME }) })).json();
-  check("faucet: a second request the same day gives nothing more", again.already === true && (await tokenBal(STAKE)) === 1_000_000_000n);
+  if (process.env.PREFUND) {
+    // PREFUND=<the faucet's key file>: the faucet's API allows six requests a day from one address; when a test
+    // machine has used them, the test wallet is given its 1,000 test stake tokens here, by the same mint authority
+    // (one token account, one MintTo), and the faucet's own step is left out
+    const fk = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(process.env.PREFUND, "utf8"))));
+    const toIx = (m) => new web3.TransactionInstruction({ programId: new PublicKey(m.programId), keys: m.keys.map((k) => ({ ...k, pubkey: new PublicKey(k.pubkey) })), data: Buffer.from(m.data) });
+    await sendAndConfirmTransaction(conn, new Transaction().add(toIx(F.createAta({ payer: funder.publicKey.toBase58(), owner: ME, mint: STAKE })), toIx(F.mintTo({ mint: STAKE, to: F.ata(ME, STAKE), authority: fk.publicKey.toBase58(), amount: 1_000_000_000n }))), [funder, fk]);
+    await tab.reload(); await tab.waitForSelector("#fStake", { timeout: 40000 });
+    const got = await waitFact(tab, "In your wallet", (v) => numOf(v) === 1000, 60);
+    check("(faucet step left out: the test wallet was given 1,000 test stake tokens by the mint authority directly) the page shows them", numOf(got) === 1000, `${got}`);
+  } else {
+    await tab.click("#fFaucet");
+    const got = await waitFact(tab, "In your wallet", (v) => numOf(v) === 1000, 120);
+    check("faucet: the wallet's token account is created, and 1,000 test stake tokens arrive", numOf(got) === 1000 && (await tokenBal(STAKE)) === 1_000_000_000n, `${got}`);
+    const again = await (await fetch(`${process.env.API || "https://lpm-api-production.up.railway.app"}/api/faucet`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ wallet: ME }) })).json();
+    check("faucet: a second request the same day gives nothing more", again.already === true && (await tokenBal(STAKE)) === 1_000_000_000n);
+  }
 
   // ---- stake, wait, claim ----
   await tab.fill("#fAmount", "400");
