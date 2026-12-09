@@ -45,6 +45,8 @@ axioms are `propext`, `Classical.choice`, `Quot.sound`; anything else would be p
 #print axioms LeanFarms.model_live
 #print axioms LeanFarms.layout_example
 #print axioms LeanFarms.round_up_breaks
+#print axioms LeanFarms.pace
+#print axioms LeanFarms.earned_pace_upper
 #print axioms LeanFarms.step_source_iff
 #print axioms LeanFarms.p4_source_iff
 #print axioms LeanFarms.entrypoint_nz

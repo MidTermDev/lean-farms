@@ -1,4 +1,4 @@
-# Farm Safety Standard v1.3
+# Farm Safety Standard v1.4
 
 Seven statements about a staking program ("farm") on Solana, written in Lean, that a proof can be checked against.
 They are meant to be read with this threat model: **the project claiming them is a hostile, well-funded attacker,
@@ -175,7 +175,8 @@ Everything below is a hypothesis of the model (`Machine`, `Env`, `ofBuild`), not
 * **For P4 only** (`TransferCheckedLive`): a token program does not refuse a transfer that meets its checks
   (accounts initialized, not frozen, not native, of one mint and of that program, without extensions that could
   refuse a transfer: none, or the immutable-owner extension of an associated token account; under Token-2022 a
-  mint laid out as a mint with allowed extensions only; enough balance; the authority signing or derived).
+  mint laid out as a mint with allowed extensions only; enough balance; the authority signing or derived), for
+  accounts that lie in the input region without wrapping the end of memory (`InInput`).
   On a real chain an exit can still fail for reasons the model does not have: the compute budget, a frozen token
   account, a malformed transaction.
 
@@ -328,3 +329,19 @@ v1.2 modelled SPL Token only: a farm over a Token-2022 token could have none of 
   extension but immutable owner (`Plain`) and that the mint is an initialized mint of that program, under
   Token-2022 with allowed extensions only; `TransferCheckedLive` is assumed of both programs.
 * The adapter is unchanged.
+
+## Changes from v1.3
+
+* `TransferCheckedLive` is asked only of calls whose four accounts lie where the runtime serializes the accounts
+  of an input, their data ending before the end of memory (`InInput`). Without that it contradicted
+  `CpiSeesContents`, the assumption under which a build is related to its source (an account whose data wraps
+  around the end of memory has bytes below the input region, which that assumption lets differ): no machine met
+  both, so P4 of a build held of every program and said nothing. Every account a program is handed lies so
+  (`Machine.laid`), so P4 of a source is proven as before, of every machine.
+* Nothing else changes: the other slots, the allow-list and the other assumptions are those of v1.3.
+
+What is shown and not shown of the assumptions holding together: one call handler meets `TransferCheckedSpec`,
+`TransferChecked2022Spec`, `AgaveSigners` and the narrowed `TransferCheckedLive` together, and a concrete machine
+with it meets `Machine` and runs an Open to success (the reference farm's `LeanFarms/Sanity.lean` and
+`Witness.lean`). That this handler also has `CpiSeesContents`, and so that a build's `on` holds of a machine
+together with the rest, is NOT proven: until it is, non-vacuity of P4 of a build is argued, not checked.

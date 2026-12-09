@@ -12,13 +12,20 @@ namespace LeanFarms
 
 open LeanSVM Kit FarmSafety
 
+/-- A farm's `acc` from its record, in units of `1 / (2^64 - 1)`: whole units and fraction. -/
+def accN (f : Account) : Nat := (f.u64 128).toNat * accS + (f.u64 120).toNat
+
+/-- A position's mark from its record, likewise. -/
+def markN (p : Account) : Nat := (p.u64 88).toNat * accS + (p.u64 80).toNat
+
 /-- The farm's records, for the standard: a farm is a 152-byte account tagged "LFARM001" with its stake vault at
 16 and its reward vault at 48; a position a 96-byte account tagged "LFPOS001" with its farm at 8, its owner at 40
-and its amount at 72. A farm's parameters are bytes 8 to 112 (the bump, the two vaults, rate, start, end, scale).
+and its amount at 72. A farm's parameters are bytes 8 to 112 (the bump, the two vaults, rate, start, end, an unused word).
 The exit is instruction 3 with the eight accounts in the program's order; the reward state an exit does not depend
 on is a farm's bytes 48 to 136 (the reward vault, the schedule and its state) and 144 to 152 (paid), and a
-position's bytes 80 to 96 (mark, rewards).
-What a position is owed at a slot is its settled rewards plus `amount * (acc - mark) / scale`, with `acc` as the
+position's bytes 80 to 104 (mark, rewards).
+What a position is owed at a slot is its settled rewards plus `amount * (acc - mark) / (2^64 - 1)`, with `acc` (its
+whole units times `2^64 - 1`, plus its fraction) as the
 schedule brings it up to that slot; a farm was funded with `rate * (end - start)` and has paid its `paid`. -/
 def adapter : Adapter where
   farmTag := farmMagic
@@ -26,21 +33,21 @@ def adapter : Adapter where
   stakeVaultAt := 16
   rewardVaultAt := 48
   posTag := posMagic
-  posLen := 96
+  posLen := 104
   posFarmAt := 8
   posOwnerAt := 40
   posAmountAt := 72
   params := [(8, 104)]
-  owed := fun f p slot => (p.u64 88).toNat + earnedSpec (p.u64 72).toNat (p.u64 80).toNat
-    (accrueSpec (f.u64 80).toNat (f.u64 96).toNat (f.u64 104).toNat (f.u64 112).toNat (f.u64 120).toNat
-      (f.u64 128).toNat (f.u64 136).toNat slot.toNat).2.1 (f.u64 104).toNat
+  owed := fun f p slot => (p.u64 96).toNat + earnedSpec (p.u64 72).toNat (markN p)
+    (accrueSpec (f.u64 80).toNat (f.u64 96).toNat accS (f.u64 112).toNat (accN f) 0 (f.u64 136).toNat
+      slot.toNat).2.1 accS
   funded := fun f => (f.u64 80).toNat * ((f.u64 96).toNat - (f.u64 88).toNat)
   paid := fun f => (f.u64 144).toNat
-  settled := fun p => (p.u64 88).toNat
-  mark := fun p => (p.u64 80).toNat
-  perUnit := fun f slot => (accrueSpec (f.u64 80).toNat (f.u64 96).toNat (f.u64 104).toNat (f.u64 112).toNat
-    (f.u64 120).toNat (f.u64 128).toNat (f.u64 136).toNat slot.toNat).2.1
-  scale := fun f => (f.u64 104).toNat
+  settled := fun p => (p.u64 96).toNat
+  mark := markN
+  perUnit := fun f slot => (accrueSpec (f.u64 80).toNat (f.u64 96).toNat accS (f.u64 112).toNat (accN f) 0
+    (f.u64 136).toNat slot.toNat).2.1
+  scale := fun _ => accS
   exitData := [3]
   exitCount := 8
   xFarm := 0
@@ -52,12 +59,17 @@ def adapter : Adapter where
   xAuth := 6
   xToken := 7
   farmRewards := [(48, 88), (144, 8)]
-  posRewards := [(80, 16)]
+  posRewards := [(80, 24)]
 
-/-- The farm's schedule brought up to `slot`, from its record: `(last, acc, carry)`. -/
+/-- The farm's schedule brought up to `slot`, from its record: `(last, acc, 0)`. -/
 def sched (f : Account) (slot : UInt64) : Nat × Nat × Nat :=
-  accrueSpec (f.u64 80).toNat (f.u64 96).toNat (f.u64 104).toNat (f.u64 112).toNat (f.u64 120).toNat
-    (f.u64 128).toNat (f.u64 136).toNat slot.toNat
+  accrueSpec (f.u64 80).toNat (f.u64 96).toNat accS (f.u64 112).toNat (accN f) 0 (f.u64 136).toNat slot.toNat
+
+/-- The schedule keeps no carry. -/
+theorem sched_carry (f : Account) (slot : UInt64) : (sched f slot).2.2 = 0 := by
+  unfold sched accrueSpec; split
+  · rfl
+  · split <;> rfl
 
 /-! ## A token transfer, on the chain -/
 
@@ -156,16 +168,16 @@ theorem isFarm_of_ok (hm : Machine s pid) (hload : Loads c s) {i : Nat} (hi : Fu
   refine ⟨owner_pid hm hload hi ho, (ld_len hload hi).trans hlen, ?_⟩
   rw [ld_u64 hload hi 0 (by rw [hl8]; decide), UInt64.add_zero]; exact hmag
 
-/-- A position record: an account of the program, 96 bytes, tagged. -/
+/-- A position record: an account of the program, 104 bytes, tagged. -/
 def IsPosRec (pid : Key) (c : Chain) (p : Key) : Prop :=
-  (c p).owner = pid ∧ (c p).len = 96 ∧ (c p).u64 0 = posMagic
+  (c p).owner = pid ∧ (c p).len = 104 ∧ (c p).u64 0 = posMagic
 
 theorem pos_of_ok (hm : Machine s pid) (hload : Loads c s) {i j u : Nat} (hj : Full s j) (hu : Full s u)
     (h : PosOk s (entry s j) (entry s i) (entry s u) (dataPtr s + dataLen s)) :
     IsPosRec pid c (keyAt s (entry s j)) ∧ (c (keyAt s (entry s j))).key 8 = keyAt s (entry s i) ∧
     (c (keyAt s (entry s j))).key 40 = keyAt s (entry s u) ∧ Signed s (keyAt s (entry s u)) := by
   obtain ⟨⟨-, ho, hlen⟩, hmag, hf, hown, hsig⟩ := h
-  have hl8 : (s.readU64 (entry s j + 80)).toNat = 96 := by rw [hlen]; rfl
+  have hl8 : (s.readU64 (entry s j + 80)).toNat = 104 := by rw [hlen]; rfl
   have e96 : entry s j + 88 + 8 = entry s j + 96 := by rw [UInt64.add_assoc]; rfl
   have e128 : entry s j + 88 + 40 = entry s j + 128 := by rw [UInt64.add_assoc]; rfl
   refine ⟨⟨owner_pid hm hload hj ho, (ld_len hload hj).trans hlen, ?_⟩, ?_, ?_, ⟨u, hu, hsig, rfl⟩⟩
@@ -219,8 +231,8 @@ theorem lift_exit (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hload
   have lf : (s.readU64 (entry s 0 + 80)).toNat = 152 := by rw [← ld_len hload (hF 0 (by decide)), hfarm.2.1]; rfl
   have lf' : (s'.readU64 (entry s 0 + 80)).toNat = 152 := by
     rw [← st_len hstore (hF 0 (by decide)), f'.2.1, hfarm.2.1]; rfl
-  have lp : (s.readU64 (entry s 1 + 80)).toNat = 96 := by rw [← ld_len hload (hF 1 (by decide)), hpos.2.1]; rfl
-  have lp' : (s'.readU64 (entry s 1 + 80)).toNat = 96 := by
+  have lp : (s.readU64 (entry s 1 + 80)).toNat = 104 := by rw [← ld_len hload (hF 1 (by decide)), hpos.2.1]; rfl
+  have lp' : (s'.readU64 (entry s 1 + 80)).toNat = 104 := by
     rw [← st_len hstore (hF 1 (by decide)), p'.2.1, hpos.2.1]; rfl
   have a224 : entry s 0 + 88 + 136 = entry s 0 + 224 := by rw [UInt64.add_assoc]; rfl
   have a160 : entry s 1 + 88 + 72 = entry s 1 + 160 := by rw [UInt64.add_assoc]; rfl
@@ -265,23 +277,22 @@ theorem sched_eq (hload : Loads c s) {i : Nat} (hi : Full s i) (hlen : (s.readU6
     (slot : UInt64) : sched (c (keyAt s (entry s i))) slot = accrued s (entry s i) slot.toNat := by
   have a : ∀ o : UInt64, o.toNat + 8 ≤ 152 → (c (keyAt s (entry s i))).u64 o = s.readU64 (entry s i + (88 + o)) :=
     fun o ho => by rw [ld_u64 hload hi o (by rw [hlen]; exact ho), UInt64.add_assoc]
-  unfold sched accrued
-  rw [a 80 (by decide), a 96 (by decide), a 104 (by decide), a 112 (by decide), a 120 (by decide), a 128 (by decide),
+  unfold sched accrued accN accOf
+  rw [a 80 (by decide), a 96 (by decide), a 112 (by decide), a 120 (by decide), a 128 (by decide),
     a 136 (by decide)]
   rfl
 
 theorem owed_eq (hload : Loads c s) {i j : Nat} (hi : Full s i) (hj : Full s j)
-    (hlen : (s.readU64 (entry s i + 80)).toNat = 152) (hlen' : (s.readU64 (entry s j + 80)).toNat = 96)
+    (hlen : (s.readU64 (entry s i + 80)).toNat = 152) (hlen' : (s.readU64 (entry s j + 80)).toNat = 104)
     (slot : UInt64) :
     adapter.owed (c (keyAt s (entry s i))) (c (keyAt s (entry s j))) slot = dueAt s (entry s i) (entry s j) slot.toNat := by
-  have a : ∀ o : UInt64, o.toNat + 8 ≤ 96 → (c (keyAt s (entry s j))).u64 o = s.readU64 (entry s j + (88 + o)) :=
+  have a : ∀ o : UInt64, o.toNat + 8 ≤ 104 → (c (keyAt s (entry s j))).u64 o = s.readU64 (entry s j + (88 + o)) :=
     fun o ho => by rw [ld_u64 hload hj o (by rw [hlen']; exact ho), UInt64.add_assoc]
-  have b : (c (keyAt s (entry s i))).u64 104 = s.readU64 (entry s i + (88 + 104)) := by
-    rw [ld_u64 hload hi 104 (by rw [hlen]; decide), UInt64.add_assoc]
   have := sched_eq hload hi hlen slot
   unfold sched at this
-  show (_ : Nat) + earnedSpec _ _ (accrueSpec _ _ _ _ _ _ _ _).2.1 _ = _
-  rw [this, a 88 (by decide), a 72 (by decide), a 80 (by decide), b]
+  show (_ : Nat) + earnedSpec _ (markN _) (accrueSpec _ _ _ _ _ _ _ _).2.1 _ = _
+  unfold markN
+  rw [this, a 96 (by decide), a 72 (by decide), a 80 (by decide), a 88 (by decide)]
   rfl
 
 end
@@ -300,12 +311,12 @@ structure ClaimStep (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chai
   tokLen : 165 ≤ (c t).len
   farm' : SameExcept (c' f) (c f) [(144, 8), (128, 8), (120, 8), (112, 8)]
   last' : ((c' f).u64 112).toNat = (sched (c f) slot).1
-  acc' : ((c' f).u64 120).toNat = (sched (c f) slot).2.1
-  carry' : ((c' f).u64 128).toNat = (sched (c f) slot).2.2
+  acc' : accN (c' f) = (sched (c f) slot).2.1
+  carry' : (0 : Nat) = (sched (c f) slot).2.2
   paid' : ((c' f).u64 144).toNat = ((c f).u64 144).toNat + adapter.owed (c f) (c p) slot
-  pos' : SameExcept (c' p) (c p) [(88, 8), (80, 8)]
-  mark' : ((c' p).u64 80).toNat = (sched (c f) slot).2.1
-  rewards' : (c' p).u64 88 = 0
+  pos' : SameExcept (c' p) (c p) [(96, 8), (88, 8), (80, 8)]
+  mark' : markN (c' p) = (sched (c f) slot).2.1
+  rewards' : (c' p).u64 96 = 0
   move : TokMove c c' v t A (adapter.owed (c f) (c p) slot)
   pda : ¬ sg A → createProgramAddress [tagBytes tagAuth, f, ⟨#[(c f).u8 8]⟩] pid = some A
   rest : ∀ k, k ≠ f → k ≠ p → k ≠ t → k ≠ v → (c' k).Same (c k)
@@ -327,16 +338,16 @@ theorem lift_claim (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hloa
   have hf := hd.frame
   have f' : SameExcept (c' (keyAt s (entry s 0))) (c (keyAt s (entry s 0))) [(144, 8), (128, 8), (120, 8), (112, 8)] :=
     sameExcept_of_frame hl hsp hf hload hstore F0 (by hw_tac)
-  have p' : SameExcept (c' (keyAt s (entry s 1))) (c (keyAt s (entry s 1))) [(88, 8), (80, 8)] :=
+  have p' : SameExcept (c' (keyAt s (entry s 1))) (c (keyAt s (entry s 1))) [(96, 8), (88, 8), (80, 8)] :=
     sameExcept_of_frame hl hsp hf hload hstore F1 (by hw_tac)
   have lf : (s.readU64 (entry s 0 + 80)).toNat = 152 := by rw [← ld_len hload F0, hfarm.2.1]; rfl
   have lf' : (s'.readU64 (entry s 0 + 80)).toNat = 152 := by rw [← st_len hstore F0, f'.2.1, hfarm.2.1]; rfl
-  have lp : (s.readU64 (entry s 1 + 80)).toNat = 96 := by rw [← ld_len hload F1, hpos.2.1]; rfl
-  have lp' : (s'.readU64 (entry s 1 + 80)).toNat = 96 := by rw [← st_len hstore F1, p'.2.1, hpos.2.1]; rfl
+  have lp : (s.readU64 (entry s 1 + 80)).toNat = 104 := by rw [← ld_len hload F1, hpos.2.1]; rfl
+  have lp' : (s'.readU64 (entry s 1 + 80)).toNat = 104 := by rw [← st_len hstore F1, p'.2.1, hpos.2.1]; rfl
   have rf' : ∀ o : UInt64, o.toNat + 8 ≤ 152 →
       (c' (keyAt s (entry s 0))).u64 o = s'.readU64 (entry s 0 + (88 + o)) := fun o ho => by
     rw [st_u64 hstore F0 o (by rw [lf']; exact ho), UInt64.add_assoc]
-  have rp' : ∀ o : UInt64, o.toNat + 8 ≤ 96 →
+  have rp' : ∀ o : UInt64, o.toNat + 8 ≤ 104 →
       (c' (keyAt s (entry s 1))).u64 o = s'.readU64 (entry s 1 + (88 + o)) := fun o ho => by
     rw [st_u64 hstore F1 o (by rw [lp']; exact ho), UInt64.add_assoc]
   have hs := sched_eq hload F0 lf s.slot
@@ -352,11 +363,11 @@ theorem lift_claim (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hloa
     fun hns => ?_, fun k h1 h2 h3 h4 => ?_⟩
   · rw [ld_key hload F0 48 (by rw [lf]; decide), a136]; exact key_eq_iff.mp hd.vaultKey
   · rw [rf' 112 (by decide), hs]; exact hd.last'
-  · rw [rf' 120 (by decide), hs]; exact hd.acc'
-  · rw [rf' 128 (by decide), hs]; exact hd.carry'
+  · unfold accN; rw [rf' 120 (by decide), rf' 128 (by decide), hs]; exact hd.acc'
+  · exact (sched_carry _ _).symm
   · rw [rf' 144 (by decide), pd, ho]; exact hd.paid'
-  · rw [rp' 80 (by decide), hs]; exact hd.mark'
-  · rw [rp' 88 (by decide)]; exact hd.rewards'
+  · unfold markN; rw [rp' 80 (by decide), rp' 88 (by decide), hs]; exact hd.mark'
+  · rw [rp' 96 (by decide)]; exact hd.rewards'
   · rw [ho, ← hdue]
     exact tokMove_of_moved hm hsp hf hload hstore F4 F3 (hF 6 (by decide)) (by decide) hmv (by hw_tac) (by hw_tac)
   · have := hd.pda (Signed s) pid hm.signers (fun h => hns ((hsg _).mpr h))
@@ -377,7 +388,7 @@ end
 
 /-- A position's amount, mark and rewards before a Stake: nothing for an account not yet tagged. -/
 def priorOf (a : Account) : Nat × Nat × Nat :=
-  if a.u64 0 = 0 then (0, 0, 0) else ((a.u64 72).toNat, (a.u64 80).toNat, (a.u64 88).toNat)
+  if a.u64 0 = 0 then (0, 0, 0) else ((a.u64 72).toNat, markN a, (a.u64 96).toNat)
 
 /-- A Stake on the chain: the farm `f`'s schedule is brought up to the slot; the account `p` of the program, new
 (first word 0) or already a position of `f` owned by `u`, is settled and becomes a position of `f` owned by the
@@ -389,20 +400,20 @@ structure StakeStep (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chai
   vault : v = (c f).key 16
   signed : sg u
   userKey : ¬ IsPda pid u
-  posAcc : (c p).owner = pid ∧ (c p).len = 96
+  posAcc : (c p).owner = pid ∧ (c p).len = 104
   posCase : (c p).u64 0 = 0 ∨ ((c p).u64 0 = posMagic ∧ (c p).key 8 = f ∧ (c p).key 40 = u)
   keys : f ≠ p ∧ f ≠ t ∧ f ≠ v ∧ p ≠ t ∧ p ≠ v
   tokLen : 165 ≤ (c t).len
   farm' : SameExcept (c' f) (c f) [(136, 8), (128, 8), (120, 8), (112, 8)]
   last' : ((c' f).u64 112).toNat = (sched (c f) slot).1
-  acc' : ((c' f).u64 120).toNat = (sched (c f) slot).2.1
-  carry' : ((c' f).u64 128).toNat = (sched (c f) slot).2.2
+  acc' : accN (c' f) = (sched (c f) slot).2.1
+  carry' : (0 : Nat) = (sched (c f) slot).2.2
   total' : ((c' f).u64 136).toNat = ((c f).u64 136).toNat + amt
   pos' : IsPosRec pid c' p ∧ (c' p).key 8 = f ∧ (c' p).key 40 = u
   amount' : ((c' p).u64 72).toNat = (priorOf (c p)).1 + amt
-  mark' : ((c' p).u64 80).toNat = (sched (c f) slot).2.1
-  rewards' : ((c' p).u64 88).toNat = (priorOf (c p)).2.2 +
-    earnedSpec (priorOf (c p)).1 (priorOf (c p)).2.1 (sched (c f) slot).2.1 ((c f).u64 104).toNat
+  mark' : markN (c' p) = (sched (c f) slot).2.1
+  rewards' : ((c' p).u64 96).toNat = (priorOf (c p)).2.2 +
+    earnedSpec (priorOf (c p)).1 (priorOf (c p)).2.1 (sched (c f) slot).2.1 accS
   move : TokMove c c' t v u amt
   mintOk : 72 ≤ (c v).len.toNat → MintAllowed c v
   rest : ∀ k, k ≠ f → k ≠ p → k ≠ t → k ≠ v → (c' k).Same (c k)
@@ -425,25 +436,25 @@ theorem lift_stake (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hloa
   have f' : SameExcept (c' (keyAt s (entry s 0))) (c (keyAt s (entry s 0))) [(136, 8), (128, 8), (120, 8), (112, 8)] :=
     sameExcept_of_frame hl hsp hf hload hstore F0 (by hw_tac)
   have p' : SameExcept (c' (keyAt s (entry s 1))) (c (keyAt s (entry s 1)))
-      [(0, 8), (8, 32), (40, 32), (72, 8), (80, 8), (88, 8)] :=
+      [(0, 8), (8, 32), (40, 32), (72, 8), (80, 8), (88, 8), (96, 8)] :=
     sameExcept_of_frame hl hsp hf hload hstore F1 (by hw_tac)
   obtain ⟨-, po, plen⟩ := hd.posAccount
   have hpo : (c (keyAt s (entry s 1))).owner = pid := owner_pid hm hload F1 po
-  have hpl : (c (keyAt s (entry s 1))).len = 96 := (ld_len hload F1).trans plen
+  have hpl : (c (keyAt s (entry s 1))).len = 104 := (ld_len hload F1).trans plen
   have lf : (s.readU64 (entry s 0 + 80)).toNat = 152 := by rw [← ld_len hload F0, hfarm.2.1]; rfl
   have lf' : (s'.readU64 (entry s 0 + 80)).toNat = 152 := by rw [← st_len hstore F0, f'.2.1, hfarm.2.1]; rfl
-  have lp : (s.readU64 (entry s 1 + 80)).toNat = 96 := by rw [plen]; rfl
-  have lp' : (s'.readU64 (entry s 1 + 80)).toNat = 96 := by rw [← st_len hstore F1, p'.2.1, hpl]; rfl
+  have lp : (s.readU64 (entry s 1 + 80)).toNat = 104 := by rw [plen]; rfl
+  have lp' : (s'.readU64 (entry s 1 + 80)).toNat = 104 := by rw [← st_len hstore F1, p'.2.1, hpl]; rfl
   have rf : ∀ o : UInt64, o.toNat + 8 ≤ 152 →
       (c (keyAt s (entry s 0))).u64 o = s.readU64 (entry s 0 + (88 + o)) := fun o ho => by
     rw [ld_u64 hload F0 o (by rw [lf]; exact ho), UInt64.add_assoc]
   have rf' : ∀ o : UInt64, o.toNat + 8 ≤ 152 →
       (c' (keyAt s (entry s 0))).u64 o = s'.readU64 (entry s 0 + (88 + o)) := fun o ho => by
     rw [st_u64 hstore F0 o (by rw [lf']; exact ho), UInt64.add_assoc]
-  have rp : ∀ o : UInt64, o.toNat + 8 ≤ 96 →
+  have rp : ∀ o : UInt64, o.toNat + 8 ≤ 104 →
       (c (keyAt s (entry s 1))).u64 o = s.readU64 (entry s 1 + (88 + o)) := fun o ho => by
     rw [ld_u64 hload F1 o (by rw [lp]; exact ho), UInt64.add_assoc]
-  have rp' : ∀ o : UInt64, o.toNat + 8 ≤ 96 →
+  have rp' : ∀ o : UInt64, o.toNat + 8 ≤ 104 →
       (c' (keyAt s (entry s 1))).u64 o = s'.readU64 (entry s 1 + (88 + o)) := fun o ho => by
     rw [st_u64 hstore F1 o (by rw [lp']; exact ho), UInt64.add_assoc]
   have hs := sched_eq hload F0 lf s.slot
@@ -451,13 +462,12 @@ theorem lift_stake (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hloa
   have a96 : entry s 1 + 88 + 8 = entry s 1 + 96 := by rw [UInt64.add_assoc]; rfl
   have a128 : entry s 1 + 88 + 40 = entry s 1 + 128 := by rw [UInt64.add_assoc]; rfl
   have m0 : (c (keyAt s (entry s 1))).u64 0 = s.readU64 (entry s 1 + 88) := rp 0 (by decide)
-  have hprior : priorOf (c (keyAt s (entry s 1))) =
-      ((prior s (entry s 1)).1.toNat, (prior s (entry s 1)).2.1.toNat, (prior s (entry s 1)).2.2.toNat) := by
-    unfold priorOf prior
+  have hprior : priorOf (c (keyAt s (entry s 1))) = prior s (entry s 1) := by
+    unfold priorOf prior markN markOf
     rw [m0]
     split
     · rfl
-    · rw [rp 72 (by decide), rp 80 (by decide), rp 88 (by decide)]; rfl
+    · rw [rp 72 (by decide), rp 80 (by decide), rp 88 (by decide), rp 96 (by decide)]; rfl
   refine ⟨hfarm, ?_, (hsg _).mpr ⟨2, F2, hd.userSigned, rfl⟩, hm.keysHeld _ ⟨2, F2, hd.userSigned, rfl⟩, ⟨hpo, hpl⟩, ?_,
     ⟨key_ne hm F0 F1 (by decide), key_ne hm F0 F3 (by decide), key_ne hm F0 F4 (by decide), key_ne hm F1 F3 (by decide),
       key_ne hm F1 F4 (by decide)⟩, (ld_len hload F3).symm ▸ hd.tokLen, f', ?_, ?_, ?_, ?_,
@@ -469,15 +479,15 @@ theorem lift_stake (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hloa
     · obtain ⟨hp, hpf, hpo', -⟩ := pos_of_ok hm hload F1 F2 hok
       exact Or.inr ⟨hp.2.2, hpf, hpo'⟩
   · rw [rf' 112 (by decide), hs]; exact hd.last'
-  · rw [rf' 120 (by decide), hs]; exact hd.acc'
-  · rw [rf' 128 (by decide), hs]; exact hd.carry'
+  · unfold accN; rw [rf' 120 (by decide), rf' 128 (by decide), hs]; exact hd.acc'
+  · exact (sched_carry _ _).symm
   · rw [rf' 136 (by decide), rf 136 (by decide)]; exact hd.total'
   · rw [rp' 0 (by decide)]; exact hd.magic'
   · rw [st_key hstore F1 8 (by rw [lp']; decide), a96]; exact key_eq_iff.mp hd.farm'
   · rw [st_key hstore F1 40 (by rw [lp']; decide), a128]; exact key_eq_iff.mp hd.owner'
   · rw [rp' 72 (by decide), hprior]; exact hd.amount'
-  · rw [rp' 80 (by decide), hs]; exact hd.mark'
-  · rw [rp' 88 (by decide), hprior, hs, rf 104 (by decide)]; exact hd.rewards'
+  · unfold markN; rw [rp' 80 (by decide), rp' 88 (by decide), hs]; exact hd.mark'
+  · rw [rp' 96 (by decide), hprior, hs]; exact hd.rewards'
   · exact tokMove_of_moved hm hsp hf hload hstore F3 F4 F2 (by decide) hd.moved (by hw_tac) (by hw_tac)
   · by_cases hk : ∃ i, Full s i ∧ keyAt s (entry s i) = k
     · obtain ⟨i, hi, rfl⟩ := hk
@@ -554,7 +564,6 @@ structure OpenStep (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chain
   farm' : IsFarm adapter pid c' f ∧ (c' f).key 16 = sv ∧ (c' f).key 48 = v
   schedule : slot.toNat ≤ ((c' f).u64 88).toNat ∧ ((c' f).u64 88).toNat < ((c' f).u64 96).toNat
   budget : 0 < adapter.funded (c' f) ∧ adapter.funded (c' f) < 2 ^ 64
-  scale' : ((c' f).u64 104).toNat = (2 ^ 64 - 1) / adapter.funded (c' f)
   last' : (c' f).u64 112 = (c' f).u64 88
   zero' : (c' f).u64 120 = 0 ∧ (c' f).u64 128 = 0 ∧ (c' f).u64 136 = 0 ∧ (c' f).u64 144 = 0
   move : TokMove c c' t v u (adapter.funded (c' f))
@@ -606,7 +615,7 @@ theorem lift_open (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hload
     vault_of_ok hload F7 hd.stakeVaultOk, vault_of_ok hload F3 hd.rewardVaultOk,
     ⟨key_ne hm F7 F3 (by decide), key_ne hm F0 F2 (by decide), key_ne hm F0 F3 (by decide), key_ne hm F0 F7 (by decide),
       key_ne hm F7 F2 (by decide)⟩, (ld_len hload F2).symm ▸ hd.tokLen,
-    ⟨⟨f'.1.trans ho, f'.2.1.trans hlen, ?_⟩, ?_, ?_⟩, ?_, ?_, ?_, ?_, ⟨?_, ?_, ?_, ?_⟩, ?_,
+    ⟨⟨f'.1.trans ho, f'.2.1.trans hlen, ?_⟩, ?_, ?_⟩, ?_, ?_, ?_, ⟨?_, ?_, ?_, ?_⟩, ?_,
     mintAllowed_of_tok hload F3 (hF 4 (by decide)) hmv.dstMint hd.tokenOk.2, fun k h1 h2 h3 => ?_⟩
   · rw [ld_u64 hload F0 0 (by rw [lf]; decide), UInt64.add_zero]; exact hd.farmNew
   · have := hd.pda (Signed s) pid hm.signers huns
@@ -617,7 +626,6 @@ theorem lift_open (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hload
   · rw [st_key hstore F0 48 (by rw [lf']; decide), a136]; exact key_eq_iff.mp hd.rewardVault'
   · rw [r88, r96]; exact hd.schedule
   · rw [hfund]; exact hd.budget
-  · rw [rf' 104 (by decide), hfund]; exact hd.scale'
   · rw [r88, rf' 112 (by decide)]; exact hd.last'
   · rw [rf' 120 (by decide)]; exact hd.acc'
   · rw [rf' 128 (by decide)]; exact hd.carry'

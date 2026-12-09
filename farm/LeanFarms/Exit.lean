@@ -236,7 +236,9 @@ theorem transferSigned_runs_frame {tp source mint dest pda : AccountView} {amt :
     {keySeed : Ptr} {bump : UInt8} {s t : SvmState} {ws : List (UInt64 × Nat)} {signed : Key → Prop} {pid : Key}
     (hL : TransferCheckedLive s.cpiHandler signed pid)
     (hh : t.cpiHandler = s.cpiHandler) (hst : t.stackSp = s.stackSp) (hf : Frame s t s.stackSp ws)
-    (hsp : 448 < s.stackSp.toNat)
+    (hsp : 448 < s.stackSp.toNat) (hlow : s.stackSp.toNat ≤ 0x400000000)
+    (hin : 0x400000000 ≤ source.toNat ∧ 0x400000000 ≤ mint.toNat ∧ 0x400000000 ≤ dest.toNat ∧ 0x400000000 ≤ pda.toNat)
+    (hla : (s.readU64 (pda + 80)).toNat ≤ 10485760)
     (htp : AboveStack s.stackSp tp) (hsrc : AboveStack s.stackSp source) (hmint : AboveStack s.stackSp mint)
     (hdst : AboveStack s.stackSp dest) (hpda : AboveStack s.stackSp pda) (hks : AboveStack s.stackSp keySeed)
     (ctp : Clear tp ws) (csrc : Clear source ws) (cmint : Clear mint ws) (cdst : Clear dest ws) (cpda : Clear pda ws)
@@ -302,7 +304,8 @@ theorem transferSigned_runs_frame {tp source mint dest pda : AccountView} {amt :
     have e : (mint + 88 + j).toNat = mint.toNat + 88 + j.toNat := by
       rw [UInt64.toNat_add, UInt64.toNat_add]; simp; omega
     exact (hf _ (by omega) (fun w hw => by have := cdata w hw; omega)).symm
-  refine transferSigned_runs (hh ▸ hL) (by rw [hst]; exact hsp) (hst ▸ htp) (hst ▸ hsrc) (hst ▸ hmint) (hst ▸ hdst)
+  refine transferSigned_runs (hh ▸ hL) (by rw [hst]; exact hsp) (by rw [hst]; exact hlow) hin
+    (by rw [W pda hpda cpda 80 (by decide)]; exact hla) (hst ▸ htp) (hst ▸ hsrc) (hst ▸ hmint) (hst ▸ hdst)
     (hst ▸ hpda) (hst ▸ hks) hpg ((B tp htp ctp 8 32 (by decide)).trans hprog) ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
   · rw [B source hsrc csrc 40 32 (by decide), W source hsrc csrc 80 (by decide), M source hsrc csrc 196 (by decide),
       R32 source hsrc csrc 197 (by decide)]
@@ -387,10 +390,10 @@ theorem p4 : P4 (ofSource entrypoint) adapter := by
         Mint2022Ok (c₂ (keyAt s (entry s 5))).data (c₂ (keyAt s (entry s 5))).len)) := by
     have := hcall.mintLive; rw [eSV, emint] at this; exact this
   -- the records as they were before the reward state was replaced
-  have lp2 : (c₂ (keyAt s (entry s 1))).len = 96 := hP2.2.1
+  have lp2 : (c₂ (keyAt s (entry s 1))).len = 104 := hP2.2.1
   have lf2 : (c₂ (keyAt s (entry s 0))).len = 152 := hFf2.2.1
   obtain ⟨hPc, Ep⟩ : PosAcc pid (c (keyAt s (entry s 1))) ∧
-      SameExcept (c₂ (keyAt s (entry s 1))) (c (keyAt s (entry s 1))) [(80, 16)] := by
+      SameExcept (c₂ (keyAt s (entry s 1))) (c (keyAt s (entry s 1))) [(80, 24)] := by
     obtain ⟨hfa, hpt, hno⟩ := hsame (keyAt s (entry s 1))
     by_cases hpc : PosAcc pid (c (keyAt s (entry s 1)))
     · exact ⟨hpc, sameExcept_of_except (hpt hpc)⟩
@@ -433,7 +436,7 @@ theorem p4 : P4 (ofSource entrypoint) adapter := by
   have hl := hm.laid
   obtain ⟨lsp, l0, l01, l12, l23, l34, l45, l56, l67, lhi, -, -, -, -⟩ := layout_of_machine hm hF
   have lf : (s.readU64 (entry s 0 + 80)).toNat = 152 := by rw [← ld_len hload F0, lf2]; rfl
-  have lp : (s.readU64 (entry s 1 + 80)).toNat = 96 := by rw [← ld_len hload F1, lp2]; rfl
+  have lp : (s.readU64 (entry s 1 + 80)).toNat = 104 := by rw [← ld_len hload F1, lp2]; rfl
   have lv : 165 ≤ (s.readU64 (entry s 4 + 80)).toNat := by rw [← ld_len hload F4]; exact (Plain.le vPlain).1
   have ld : 165 ≤ (s.readU64 (entry s 3 + 80)).toNat := by rw [← ld_len hload F3]; exact (Plain.le dPlain).1
   have lm : 82 ≤ (s.readU64 (entry s 5 + 80)).toNat := by
@@ -560,7 +563,9 @@ theorem p4 : P4 (ofSource entrypoint) adapter := by
     (dest := entry s 3) (pda := entry s 6) (keySeed := entry s 0 + 8) (tag := tagAuth)
     (bump := s.readU8 (entry s 0 + 96)) (dec := s.readU8 (entry s 5 + 132)) (s := s)
     (t := (s.writeU64 (entry s 0 + 224) (s.readU64 (entry s 0 + 224) - s.readU64 (entry s 1 + 160))).writeU64
-      (entry s 1 + 160) 0) hlive rfl rfl hfr (by omega)
+      (entry s 1 + 160) 0) hlive rfl rfl hfr (by omega) (by rw [hm.stack]; decide)
+    ⟨(entry_region hl (Nat.le_of_lt F4.1)).1, (entry_region hl (Nat.le_of_lt F5.1)).1,
+      (entry_region hl (Nat.le_of_lt F3.1)).1, (entry_region hl (Nat.le_of_lt F6.1)).1⟩ (entry_len hl F6)
     ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
     ⟨by omega, by omega⟩
     (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges)

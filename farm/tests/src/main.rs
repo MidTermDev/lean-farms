@@ -18,6 +18,9 @@ use {
     solana_transaction::Transaction,
 };
 
+mod rt2;
+mod rt2b;
+
 const TOKEN: Address = address!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const TOKEN_2022: Address = address!("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const SYSTEM: Address = address!("11111111111111111111111111111111");
@@ -27,7 +30,7 @@ const LEAN: Address = address!("B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111");
 const LSOL: Address = address!("LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib");
 const SOL: u64 = 1_000_000_000;
 const FARM_SIZE: usize = 152;
-const POS_SIZE: usize = 96;
+const POS_SIZE: usize = 104;
 const FARM_MAGIC: u64 = 0x3130304d5241464c;
 const POS_MAGIC: u64 = 0x313030534f50464c;
 
@@ -46,7 +49,20 @@ struct Chain {
 
 impl Chain {
     fn new(so: &[u8]) -> Chain {
-        let mut svm = LiteSVM::new();
+        // FEATURES=all enables every feature gate; FEATURES=legacy is mainnet's set with the old SPL Token (3.5.0)
+        let mut svm = match std::env::var("FEATURES").as_deref() {
+            Ok("all") => rt2::svm_with(agave_feature_set::FeatureSet::all_enabled()),
+            Ok("legacy") => { let mut fs = LiteSVM::mainnet_feature_set(); fs.deactivate(&agave_feature_set::replace_spl_token_with_p_token::id()); rt2::svm_with(fs) }
+            _ => LiteSVM::new(),
+        };
+        // MAINNET_ELF=dir replaces LiteSVM's bundled token programs with the ones read from mainnet
+        // (tests/fixtures/mainnet/token2022.so and ptoken.so)
+        if let Ok(dir) = std::env::var("MAINNET_ELF") {
+            for (id, file) in [(TOKEN_2022, "token2022.so"), (TOKEN, "ptoken.so")] {
+                let elf = std::fs::read(std::path::Path::new(&dir).join(file)).expect("mainnet elf");
+                svm.add_program(id, &elf).expect("mainnet token program does not load");
+            }
+        }
         let payer = Keypair::new();
         let prog = Address::new_unique();
         svm.add_program(prog, so).expect("lean_farms.so does not load");
@@ -207,8 +223,6 @@ impl Chain {
 struct Params { rate: u64, start: u64, end: u64 }
 impl Params {
     fn budget(&self) -> u64 { self.rate * (self.end - self.start) }
-    /// The scale the program gives a farm: the largest with budget * scale < 2^64.
-    fn scale(&self) -> u64 { u64::MAX / self.budget() }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -309,43 +323,50 @@ fn exit(c: &mut Chain, f: &Farm, u: &User) -> Result<(), String> { let ix = exit
 
 // ---------------------------------------------------------------- the model
 
+/// The accumulator's fixed point: `acc` and a position's `mark` are (fraction in units of 1/S, whole units).
+const S: u64 = u64::MAX;
+type Acc = (u64, u64);
+
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct MFarm { rate: u64, start: u64, end: u64, scale: u64, last: u64, acc: u64, carry: u64, total: u64, paid: u64 }
+struct MFarm { rate: u64, start: u64, end: u64, last: u64, acc: Acc, total: u64, paid: u64 }
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
-struct MPos { amount: u64, mark: u64, rewards: u64 }
+struct MPos { amount: u64, mark: Acc, rewards: u64 }
 
 impl MFarm {
-    fn new(p: Params) -> MFarm { MFarm { rate: p.rate, start: p.start, end: p.end, scale: p.scale(), last: p.start, acc: 0, carry: 0, total: 0, paid: 0 } }
+    fn new(p: Params) -> MFarm { MFarm { rate: p.rate, start: p.start, end: p.end, last: p.start, acc: (0, 0), total: 0, paid: 0 } }
     fn budget(&self) -> u64 { self.rate * (self.end - self.start) }
-    /// `last`, `acc`, `carry` at slot `now`; None where the program fails.
-    fn accrue(&self, now: u64) -> Option<(u64, u64, u64)> {
+    /// `last` and `acc` at slot `now`; None where the program fails.
+    fn accrue(&self, now: u64) -> Option<(u64, Acc)> {
         let t = now.min(self.end);
-        if t <= self.last { return Some((self.last, self.acc, self.carry)); }
-        if self.total == 0 { return Some((t, self.acc, self.carry)); }
-        let r = self.carry.checked_add(self.rate.checked_mul(t - self.last)?)?;
-        let inc = u64::try_from(r as u128 * self.scale as u128 / self.total as u128).ok()?;
-        let used = u64::try_from((inc as u128 * self.total as u128).div_ceil(self.scale as u128)).ok()?;
-        Some((t, self.acc.checked_add(inc)?, r.checked_sub(used)?))
+        if t <= self.last { return Some((self.last, self.acc)); }
+        if self.total == 0 { return Some((t, self.acc)); }
+        let r = self.rate.checked_mul(t - self.last)?;
+        let f = u64::try_from((r % self.total) as u128 * S as u128 / self.total as u128).ok()?;
+        let w = self.acc.1.checked_add(r / self.total)?;
+        if f >= S - self.acc.0 { Some((t, (f - (S - self.acc.0), w.checked_add(1)?))) } else { Some((t, (self.acc.0 + f, w))) }
     }
-    fn settle(&self, p: &MPos, acc: u64) -> Option<u64> {
-        let earned = u64::try_from(p.amount as u128 * acc.checked_sub(p.mark)? as u128 / self.scale as u128).ok()?;
-        p.rewards.checked_add(earned)
+    fn settle(&self, p: &MPos, acc: Acc) -> Option<u64> {
+        let d = acc.1.checked_sub(p.mark.1)?;
+        let (d, df) = if acc.0 >= p.mark.0 { (d, acc.0 - p.mark.0) } else { (d.checked_sub(1)?, S - (p.mark.0 - acc.0)) };
+        let whole = p.amount.checked_mul(d)?;
+        let frac = u64::try_from(p.amount as u128 * df as u128 / S as u128).ok()?;
+        p.rewards.checked_add(whole.checked_add(frac)?)
     }
     fn stake(&mut self, p: &mut MPos, amount: u64, now: u64) -> Option<()> {
-        let (last, acc, carry) = self.accrue(now)?;
+        let (last, acc) = self.accrue(now)?;
         let rewards = self.settle(p, acc)?;
         let a = p.amount.checked_add(amount)?;
         let total = self.total.checked_add(amount)?;
-        (self.last, self.acc, self.carry, self.total) = (last, acc, carry, total);
+        (self.last, self.acc, self.total) = (last, acc, total);
         *p = MPos { amount: a, mark: acc, rewards };
         Some(())
     }
     /// What a Claim pays.
     fn claim(&mut self, p: &mut MPos, now: u64) -> Option<u64> {
-        let (last, acc, carry) = self.accrue(now)?;
+        let (last, acc) = self.accrue(now)?;
         let due = self.settle(p, acc)?;
         let paid = self.paid.checked_add(due)?;
-        (self.last, self.acc, self.carry, self.paid) = (last, acc, carry, paid);
+        (self.last, self.acc, self.paid) = (last, acc, paid);
         p.mark = acc;
         p.rewards = 0;
         Some(due)
@@ -359,16 +380,16 @@ impl MFarm {
     }
     /// What a Claim at `now` would pay the position.
     fn owed(&self, p: &MPos, now: u64) -> u64 {
-        let (_, acc, _) = self.accrue(now).expect("the model's schedule overflows");
+        let (_, acc) = self.accrue(now).expect("the model's schedule overflows");
         self.settle(p, acc).expect("the model's settlement overflows")
     }
 }
 
 fn chain_farm(c: &Chain, f: &Address) -> MFarm {
-    MFarm { rate: c.u64_at(f, 80), start: c.u64_at(f, 88), end: c.u64_at(f, 96), scale: c.u64_at(f, 104), last: c.u64_at(f, 112),
-        acc: c.u64_at(f, 120), carry: c.u64_at(f, 128), total: c.u64_at(f, 136), paid: c.u64_at(f, 144) }
+    MFarm { rate: c.u64_at(f, 80), start: c.u64_at(f, 88), end: c.u64_at(f, 96), last: c.u64_at(f, 112),
+        acc: (c.u64_at(f, 120), c.u64_at(f, 128)), total: c.u64_at(f, 136), paid: c.u64_at(f, 144) }
 }
-fn chain_pos(c: &Chain, p: &Address) -> MPos { MPos { amount: c.u64_at(p, 72), mark: c.u64_at(p, 80), rewards: c.u64_at(p, 88) } }
+fn chain_pos(c: &Chain, p: &Address) -> MPos { MPos { amount: c.u64_at(p, 72), mark: (c.u64_at(p, 80), c.u64_at(p, 88)), rewards: c.u64_at(p, 96) } }
 
 // ---------------------------------------------------------------- reporting
 
@@ -556,13 +577,13 @@ fn open_tests(r: &mut Report, c: &mut Chain) {
     c.mint_to(&rm, &o.funder_tok, p.budget());
     let ix = open_ix(c, &o.farm.pubkey(), &o.funder.pubkey(), &o.funder_tok, &o.reward_vault, &o.reward_mint, &o.auth, &o.reward_prog, &o.stake_vault, o.bump, p);
     r.ok("open: starting at the current slot", c.send(&[ix], &[&o.farm, &o.funder]));
-    r.eq("open: the scale is the largest with budget * scale < 2^64", (c.u64_at(&o.farm.pubkey(), 104), c.balance(&o.reward_vault)), (u64::MAX / p.budget(), p.budget()));
-    // the largest budget there is: scale 1
+    r.eq("open: the word at 104 is not used, the reward vault holds the budget", (c.u64_at(&o.farm.pubkey(), 104), c.balance(&o.reward_vault)), (0, p.budget()));
+    // the largest budget there is
     let p = Params { rate: u64::MAX / 10, start: now, end: now + 10 };
     let big = c.mint(0);
     let o = prepare(c, &sm, &big, p);
     r.ok("open: the largest budget 64 bits hold", o.send(c));
-    r.eq("open: its scale is 1", c.u64_at(&o.farm.pubkey(), 104), 1);
+    r.eq("open: its reward vault holds it", c.balance(&o.reward_vault), p.budget());
 }
 
 // ---------------------------------------------------------------- Stake, Claim, Exit
@@ -817,14 +838,13 @@ fn zero_staked(r: &mut Report, c: &mut Chain) {
     r.eq("zero staked: a gap of 2000 slots in the middle is not paid", (c.balance(&u.reward_tok), c.balance(&f.reward_vault)), (8000 * P.rate, 2000 * P.rate));
 }
 
-/// Rounding is always in the vault's favour, and what a small scale cannot hand out at once is carried, not lost.
+/// Rounding is always in the vault's favour, and under one reward unit a settlement, whatever the budget.
 fn rounding(r: &mut Report, c: &mut Chain) {
     c.set_slot(1000);
     let (sm, rm) = (c.mint(0), c.mint(0));
-    // a budget so large that the scale is 2: acc moves in half reward units per staked unit; 7 units staked
+    // a budget of 9e18 (the old 64-bit accumulator moved in half reward units per staked unit here); 7 units staked
     let p = Params { rate: 90_000_000_000_000_001, start: 2000, end: 2100 };
     let f = make_farm(c, &sm, &rm, p);
-    r.eq("rounding: a budget of 9e18 has scale 2", c.u64_at(&f.key, 104), 2);
     let (a, b) = (make_user(c, &f, 10), make_user(c, &f, 10));
     stake(c, &f, &a, 3).unwrap();
     stake(c, &f, &b, 4).unwrap();
@@ -844,12 +864,12 @@ fn rounding(r: &mut Report, c: &mut Chain) {
     }
     claim(c, &f, &b).unwrap();
     m.claim(&mut mb, 2100).unwrap();
-    r.check("rounding: with scale 2 and a claim every slot, what is handed out never exceeds what was released",
+    r.check("rounding: with a budget of 9e18 and a claim every slot, what is handed out never exceeds what was released",
         m.paid <= p.budget(), format!("paid {} of {}", m.paid, p.budget()));
-    // the carry keeps what one step cannot hand out (under total / scale + 1 units); a settlement rounds down by
-    // less than a unit, so 101 settlements lose under 101 units
-    r.check("rounding: what stays behind is the carry and under a unit a settlement, not a share of the budget",
-        worst <= 4 + 101 && p.budget() - m.paid <= 4 + 101, format!("at most {worst} behind; left in the vault: {}", p.budget() - m.paid));
+    // a settlement rounds down by less than a unit and an update of the schedule by less than a unit a position,
+    // so 101 settlements lose under 202 units
+    r.check("rounding: what stays behind is under two units a settlement, not a share of the budget",
+        worst <= 202 && p.budget() - m.paid <= 202, format!("at most {worst} behind; left in the vault: {}", p.budget() - m.paid));
     r.eq("rounding: the vault holds exactly the budget less what was paid", c.balance(&f.reward_vault), p.budget() - m.paid);
     // one unit staked beside a huge stake: the small staker's share rounds down, never up
     let p = Params { rate: 1000, start: 3000, end: 4000 };
@@ -872,10 +892,10 @@ fn exit_despite_rewards(r: &mut Report, c: &mut Chain) {
     c.set_slot(1000);
     let (sm, rm) = (c.mint(6), c.mint(6));
     let cases: [(&str, [(usize, u64); 4], [(usize, u64); 2]); 4] = [
-        ("acc and carry at the maximum, a rate that overflows", [(80, u64::MAX), (120, u64::MAX), (128, u64::MAX), (104, 1)], [(80, 0), (88, 0)]),
-        ("a scale of 0", [(104, 0), (120, 5), (128, 0), (80, 1)], [(80, 0), (88, 0)]),
-        ("a mark above acc", [(120, 0), (128, 0), (80, 1), (104, 1)], [(80, u64::MAX), (88, 0)]),
-        ("rewards at the maximum and more earned", [(120, u64::MAX), (128, 0), (80, 0), (104, 1)], [(80, 0), (88, u64::MAX)]),
+        ("a rate that overflows", [(80, u64::MAX), (120, 0), (128, 0), (104, 0)], [(80, 0), (88, 0)]),
+        ("acc at the maximum", [(120, u64::MAX), (128, u64::MAX), (104, 0), (104, 0)], [(80, 0), (88, 0)]),
+        ("a mark above acc", [(120, 0), (128, 0), (104, 0), (104, 0)], [(80, 0), (88, u64::MAX)]),
+        ("rewards at the maximum and more earned", [(120, 0), (128, 0), (104, 0), (104, 0)], [(80, 0), (96, u64::MAX)]),
     ];
     for (what, farm_words, pos_words) in cases {
         let f = make_farm(c, &sm, &rm, P);
@@ -1082,6 +1102,7 @@ fn main() {
     assert_eq!(u32::from_le_bytes(so[48..52].try_into().unwrap()), 3, "not sBPF v3");
     println!("lean_farms.so {} bytes\n", so.len());
     let mut r = Report { passed: 0, failed: 0 };
+    if std::env::var("MAINNET_ELF").is_ok() { println!("token programs: mainnet's own builds\n"); }
     let mut c = Chain::new(&so);
     open_tests(&mut r, &mut c);
     flow_tests(&mut r, &mut c);
@@ -1094,6 +1115,7 @@ fn main() {
     let steps = std::env::var("STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(6000);
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     random_run(&mut r, &mut c, steps, seed);
+    rt2::run(&mut r, &so, &root.join("tests/fixtures"));
     println!("\n{} passed, {} failed", r.passed, r.failed);
     std::process::exit(if r.failed == 0 { 0 } else { 1 });
 }

@@ -24,7 +24,9 @@ accounts that meet the checks and an authority the seeds `[tag, key at keySeed, 
 theorem transferSigned_runs {tp source mint dest pda : AccountView} {amt : UInt64} {dec : UInt8} {tag : UInt32}
     {keySeed : Ptr} {bump : UInt8} {t : SvmState} {signed : Key → Prop} {pid : Key}
     (hL : TransferCheckedLive t.cpiHandler signed pid)
-    (hsp : 448 < t.stackSp.toNat)
+    (hsp : 448 < t.stackSp.toNat) (hlow : t.stackSp.toNat ≤ 0x400000000)
+    (hin : 0x400000000 ≤ source.toNat ∧ 0x400000000 ≤ mint.toNat ∧ 0x400000000 ≤ dest.toNat ∧ 0x400000000 ≤ pda.toNat)
+    (hla : (t.readU64 (pda + 80)).toNat ≤ 10485760)
     (htp : AboveStack t.stackSp tp) (hsrc : AboveStack t.stackSp source) (hmint : AboveStack t.stackSp mint)
     (hdst : AboveStack t.stackSp dest) (hpda : AboveStack t.stackSp pda) (hks : AboveStack t.stackSp keySeed)
     {prog : Key} (hpg : IsTokenProgram prog) (hprog : bytesAt t.mem (tp + 8) 32 = prog)
@@ -177,7 +179,16 @@ theorem transferSigned_runs {tp source mint dest pda : AccountView} {amt : UInt6
   -- the token program accepts the call
   have hrc : (T.cpiHandler T.mem (decodeCpiInvocation T.mem B (B + 104) 4 (b + 88) 1)).1 = 0 := by
     rw [hTh, hhS]
-    refine hL T.mem _ _ _ _ _ prog hpg ?_ ?_ ?_ hinfos ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    have lenA : S1.readU64 (pda + 80) = t.readU64 (pda + 80) :=
+      frS1.read64 (above _ hpda 80 (by decide)).1 (by have := (above _ hpda 80 (by decide)).2; omega) nil
+    have ipb : ∀ k : UInt64, k.toNat ≤ 300 → (B + k).toNat + 24 ≤ 0x400000000 := fun k hk => by
+      rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]; omega
+    refine hL T.mem _ _ _ _ _ prog hpg ?_ ?_ ?_ hinfos
+      (inInput_mk _ _ _ _ _ (ipb _ (by decide)) hin.1 hsrc.2 (by rw [lenS]; have := Plain.le srcTok.2.1; omega))
+      (inInput_mk _ _ _ _ _ (ipb _ (by decide)) hin.2.1 hmint.2 (by rw [lenM]; exact hml))
+      (inInput_mk _ _ _ _ _ (ipb _ (by decide)) hin.2.2.1 hdst.2 (by rw [lenD]; have := Plain.le dstTok.2.1; omega))
+      (inInput_mk _ _ _ _ _ (ipb _ (by decide)) hin.2.2.2 hpda.2 (by rw [lenA]; exact hla))
+      ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
     · show bytesAt T.mem (T.readU64 B) 32 = _
       rw [f0, by32 tp htp 8 (by decide)]
       exact hprog

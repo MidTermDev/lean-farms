@@ -44,6 +44,20 @@ elab "run1 " h:ident : tactic => withMainContext do
     | _ => throwError "run1: not a load, a store or a pure"
   evalTactic (← `(tactic| replace $h:ident := bind_run $lem $h))
 
+/-- The account info of an account of the input, written on the stack: it lies in the input region as the
+standard's liveness assumption asks (`InInput`). -/
+theorem inInput_mk (ip acc len : UInt64) (sg wr : Bool) (h1 : ip.toNat + 24 ≤ 0x400000000)
+    (h2 : 0x400000000 ≤ acc.toNat) (h3 : acc.toNat + 2 ^ 24 < 2 ^ 64) (h4 : len.toNat ≤ 10485760) :
+    InInput ⟨ip, acc + 8, acc + 72, len, acc + 88, acc + 40, sg, wr⟩ := by
+  have e8 : (acc + 8).toNat = acc.toNat + 8 := by addr
+  refine ⟨⟨?_, ?_, ?_, ?_, ?_, h1⟩, ?_⟩
+  · show acc + 40 = acc + 8 + 32; rw [UInt64.add_assoc]; rfl
+  · show acc + 72 = acc + 8 + 64; rw [UInt64.add_assoc]; rfl
+  · show acc + 88 = acc + 8 + 80; rw [UInt64.add_assoc]; rfl
+  · show (0x400000000 : UInt64).toNat ≤ (acc + 8).toNat; rw [e8]; exact Nat.le_trans h2 (Nat.le_add_right _ _)
+  · show (acc + 8).toNat + 128 < 2 ^ 64; rw [e8]; omega
+  · show (acc + 8).toNat + 80 + len.toNat ≤ 2 ^ 64; rw [e8]; omega
+
 /-- The account info lean-svm writes at `p` for the account at `acc`: key, lamports, data length, data, owner, and
 the signer and writable flags. -/
 def InfoAt (t : SvmState) (p : UInt64) (acc : AccountView) (s : SvmState) : Prop :=

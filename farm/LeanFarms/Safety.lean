@@ -279,7 +279,7 @@ theorem p2 : P2 (ofSource entrypoint) adapter := by
     · -- an Exit: the position's stake leaves its stake vault
       have If := hi.farm f h.farm
       have lf' : (c' f).len = 152 := h.farm'.2.1.trans h.farm.2.1
-      have lp' : (c' p).len = 96 := h.pos'.2.1.trans h.pos.2.1
+      have lp' : (c' p).len = 104 := h.pos'.2.1.trans h.pos.2.1
       have c1 : (c ((c p).key 8)).key 16 = v := by rw [h.posFarm]; exact h.vault.symm
       have c2 : ¬ (c ((c p).key 8)).key 48 = v := by rw [h.posFarm, h.vault]; exact fun e => If.vaultsNe e.symm
       have k8 : (c' p).key 8 = (c p).key 8 := h.pos'.fkey lp' 8
@@ -299,7 +299,7 @@ theorem p2 : P2 (ofSource entrypoint) adapter := by
     · -- a Claim: what the position is owed leaves its reward vault
       have If := hi.farm f h.farm
       have lf' : (c' f).len = 152 := h.farm'.2.1.trans h.farm.2.1
-      have lp' : (c' p).len = 96 := h.pos'.2.1.trans h.pos.2.1
+      have lp' : (c' p).len = 104 := h.pos'.2.1.trans h.pos.2.1
       have c1 : ¬ (c ((c p).key 8)).key 16 = v := by rw [h.posFarm, h.vault]; exact If.vaultsNe
       have c2 : (c ((c p).key 8)).key 48 = v := by rw [h.posFarm]; exact h.vault.symm
       have k8 : (c' p).key 8 = (c p).key 8 := h.pos'.fkey lp' 8
@@ -402,7 +402,7 @@ theorem farm_frozen {a b : Account} {rs : List (Nat × Nat)} (h : SameExcept a b
     have e8 : ((8 : UInt64) + i).toNat = 8 + i.toNat := by rw [UInt64.toNat_add]; simp; omega
     exact h.2.2 _ (UInt64.lt_iff_toNat_lt.mpr (by rw [la, e8]; simp; omega)) fun r'' hr'' => by
       have := hrs r'' hr''; omega
-  · unfold aScale; rw [e104]
+  · rfl
   · unfold aRate; rw [e80]
   · unfold aEnd; rw [e96]
 
@@ -539,10 +539,10 @@ theorem step_acc (hi : Inv pid c) (h : FarmStep pid sg slot c c') {g q : Key} (h
             (aTotal (c' f)) slot.toNat).2.1
         have e1 : aRate (c' f) = aRate (c f) := by unfold aRate; rw [h.farm'.f64 lf' 80]
         have e2 : aEnd (c' f) = aEnd (c f) := by unfold aEnd; rw [h.farm'.f64 lf' 96]
-        have e3 : aScale (c' f) = aScale (c f) := by unfold aScale; rw [h.farm'.f64 lf' 104]
+        have e3 : aScale (c' f) = aScale (c f) := rfl
         have e4 : aLast (c' f) = aLast (c f) := by unfold aLast; rw [h.farm'.f64 lf' 112]
-        have e5 : aAcc (c' f) = aAcc (c f) := by unfold aAcc; rw [h.farm'.f64 lf' 120]
-        have e6 : aCarry (c' f) = aCarry (c f) := by unfold aCarry; rw [h.farm'.f64 lf' 128]
+        have e5 : aAcc (c' f) = aAcc (c f) := by unfold aAcc accN; rw [h.farm'.f64 lf' 120, h.farm'.f64 lf' 128]
+        have e6 : aCarry (c' f) = aCarry (c f) := rfl
         rw [e1, e2, e3, e4, e5, e6]
         exact accrueSpec_acc_mono h0 (by omega)
       · refine Or.inl ?_
@@ -672,7 +672,7 @@ theorem p7 : P7 (ofSource entrypoint) adapter := by
         rw [e] at hP ⊢
         have lf' : (c' f).len = 152 := h.farm'.2.1.trans h.farm.2.1
         have eEnd : aEnd (c' f) = aEnd (c f) := by unfold aEnd; rw [h.farm'.f64 lf' 96]
-        have eScale : aScale (c' f) = aScale (c f) := by unfold aScale; rw [h.farm'.f64 lf' 104]
+        have eScale : aScale (c' f) = aScale (c f) := rfl
         have hne : (c pp).u64 0 ≠ 0 := hP.2.2 ▸ posMagic_ne
         have hfk : (c pp).key 8 = f := by
           rcases h.posCase with h0 | ⟨-, hfk, -⟩
@@ -692,7 +692,7 @@ theorem p7 : P7 (ofSource entrypoint) adapter := by
       · refine Or.inr ?_
         rw [e]
         have lf' : (c' f).len = 152 := h.farm'.2.1.trans h.farm.2.1
-        have lp' : (c' pp).len = 96 := h.pos'.2.1.trans h.pos.2.1
+        have lp' : (c' pp).len = 104 := h.pos'.2.1.trans h.pos.2.1
         have eEnd : aEnd (c' f) = aEnd (c f) := by unfold aEnd; rw [h.farm'.f64 lf' 96]
         have k8 : (c' pp).key 8 = (c pp).key 8 := h.pos'.fkey lp' 8
         show adapter.owed (c' ((c' pp).key 8)) (c' pp) slot ≤ _
@@ -706,9 +706,9 @@ theorem p7 : P7 (ofSource entrypoint) adapter := by
       by_cases e : p = pp
       · refine Or.inr ?_
         rw [e]
-        have lp' : (c' pp).len = 96 := h.pos'.2.1.trans h.pos.2.1
+        have lp' : (c' pp).len = 104 := h.pos'.2.1.trans h.pos.2.1
         have k8 : (c' pp).key 8 = (c pp).key 8 := h.pos'.fkey lp' 8
-        have e1 : qRew (c' pp) = qRew (c pp) := by unfold qRew; rw [h.pos'.f64 lp' 88]
+        have e1 : qRew (c' pp) = qRew (c pp) := by unfold qRew; rw [h.pos'.f64 lp' 96]
         have e0 : qAmt (c' pp) = 0 := by unfold qAmt; rw [h.amount']; rfl
         show adapter.owed (c' ((c' pp).key 8)) (c' pp) slot ≤ adapter.owed (c ((c pp).key 8)) (c pp) slot
         rw [k8, owed_def, owed_def, e1, e0]
@@ -745,5 +745,66 @@ theorem p7 : P7 (ofSource entrypoint) adapter := by
       by_cases e : p = pp
       · exact absurd (e ▸ isPos_iff.mpr ⟨h.pos, by rw [h.posFarm]; exact h.farm⟩) hnp
       · exact absurd (old (exit_touch hi h).1 p e hp') hnp
+
+/-! ## The pace of rewards (a property of this farm, not a slot of the standard)
+
+The standard's P7 fixes how rewards are shared, not when the farm's per-unit figure rises. For this farm the figure
+is a function of the record and the clock alone, exact to `1 / (2^64 - 1)` of a reward unit a staked unit, so there
+is no moment to time a stake around: between any two slots of the schedule, on an unchanged record, what a
+position is owed rises by at least its share by stake of what the schedule released in between, less one unit.
+Steps of others do not lower what a position is owed at their slot (P1), so the bound holds from update to update:
+at most one base unit a position an update. -/
+
+/-- The per-unit figure at a slot of the schedule not before `last`: `acc + ⌊rate * (slot - last) * S / total⌋`. -/
+theorem perUnit_eq (f : Account) (s : UInt64) (hT : 0 < aTotal f) (h1 : aLast f ≤ s.toNat) (h2 : s.toNat ≤ aEnd f) :
+    (sched f s).2.1 = aAcc f + aRate f * (s.toNat - aLast f) * accS / aTotal f := by
+  unfold aTotal at hT; unfold aLast at h1; unfold aEnd at h2
+  unfold sched accrueSpec aAcc aRate aLast aTotal
+  rw [Nat.min_eq_left h2]
+  split
+  · rename_i hle
+    have : s.toNat - (f.u64 112).toNat = 0 := by omega
+    rw [this, Nat.mul_zero, Nat.zero_mul, Nat.zero_div, Nat.add_zero]
+  · split
+    · rename_i h0; omega
+    · simp only [Nat.zero_add]
+
+/-- **Pace.** On a farm with somebody staked, for a position whose mark is not above `acc`, and two slots
+`s1 ≤ s2` of the schedule not before `last`: what the position is owed at `s2` is at least what it is owed at `s1`
+plus its share by stake of what the schedule releases from `s1` to `s2`, `⌊amount * rate * (s2 - s1) / total⌋`,
+less one unit. -/
+theorem pace (f p : Account) (s1 s2 : UInt64) (hT : 0 < aTotal f) (hmark : qMark p ≤ aAcc f)
+    (hl : aLast f ≤ s1.toNat) (h12 : s1.toNat ≤ s2.toNat) (he : s2.toNat ≤ aEnd f) :
+    qAmt p * (aRate f * (s2.toNat - s1.toNat)) / aTotal f ≤ adapter.owed f p s2 - adapter.owed f p s1 + 1 := by
+  rw [owed_def, owed_def, perUnit_eq f s1 hT hl (Nat.le_trans h12 he), perUnit_eq f s2 hT (Nat.le_trans hl h12) he]
+  unfold earnedSpec aScale
+  have ha : qAmt p ≤ accS := by
+    unfold qAmt; rw [accS_eq]; have := ((p.u64 72)).toNat_lt; omega
+  generalize qAmt p = a at ha ⊢
+  generalize aTotal f = T at hT ⊢
+  generalize aRate f = rate
+  obtain ⟨D, hD⟩ : ∃ D, aAcc f = qMark p + D := ⟨aAcc f - qMark p, by omega⟩
+  rw [hD]
+  generalize qMark p = m
+  generalize aLast f = l at hl
+  generalize qRew p = q0
+  -- what the schedule releases up to each slot, and in between
+  have hr : rate * (s2.toNat - l) = rate * (s1.toNat - l) + rate * (s2.toNat - s1.toNat) := by
+    rw [← Nat.mul_add]; congr 1; omega
+  generalize rate * (s1.toNat - l) = r1 at hr ⊢
+  generalize rate * (s2.toNat - s1.toNat) = r at hr ⊢
+  rw [hr]
+  have hsup : r1 * accS / T + r * accS / T ≤ (r1 + r) * accS / T := by
+    rw [Nat.le_div_iff_mul_le hT, Nat.add_mul, Nat.add_mul]
+    exact Nat.add_le_add (Nat.div_mul_le_self _ _) (Nat.div_mul_le_self _ _)
+  generalize r1 * accS / T = I1 at hsup ⊢
+  generalize (r1 + r) * accS / T = I2 at hsup ⊢
+  have e1 : m + D + I1 - m = D + I1 := by omega
+  have e2 : m + D + I2 - m = D + I2 := by omega
+  rw [e1, e2]
+  have hlow := earned_pace_lower (a := a) (r := r) (total := T) (S := accS) (D := D + I1) accS_pos hT ha
+  have hmono : a * (D + I1 + r * accS / T) / accS ≤ a * (D + I2) / accS :=
+    Nat.div_le_div_right (Nat.mul_le_mul_left a (by omega))
+  omega
 
 end LeanFarms

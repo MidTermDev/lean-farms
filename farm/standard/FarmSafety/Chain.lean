@@ -4,7 +4,7 @@ import Spec.Layout
 import Spec.Cpi
 
 /-!
-# Farm Safety Standard v1.3: the chain, and what a step is
+# Farm Safety Standard v1.4: the chain, and what a step is
 
 The slots of the standard (`FarmSafety.Standard`) are statements about every sequence of things that can happen to
 the accounts of a chain. This file says what those things are.
@@ -215,7 +215,16 @@ def MintInfo (prog : Key) (mem : Mem) (i : CpiAccountInfo) : Prop :=
    (prog = token2022ProgramId ∧ MintLayout2022 (fun j => mem (i.dataPtr + j)) i.dataLen ∧
      Mint2022Ok (fun j => mem (i.dataPtr + j)) i.dataLen))
 
-/-- **Assumed for P4 only**: a token program does not refuse a `TransferChecked` that meets its checks. A call of
+/-- An account as a call names it lies where the runtime serializes an account of the input (the kit's
+`SerialInfo`: key, owner, lamports and data in the input region, the info itself below it), and its data ends
+before the end of memory: no byte of it wraps around to the low addresses. -/
+def InInput (i : CpiAccountInfo) : Prop :=
+  Spec.SerialInfo i ∧ i.keyPtr.toNat + 80 + i.dataLen.toNat ≤ 2 ^ 64
+
+/-- **Assumed for P4 only**: a token program does not refuse a `TransferChecked` that meets its checks, of
+accounts that lie in the input region (`InInput`: every account a program is given does; without it the
+assumption would contradict `CpiSeesContents`, under which a build is related to its source, for an account whose
+data wraps around the end of memory). A call of
 SPL Token or of Token-2022 (`prog`) with opcode 12 and the four accounts `[source, mint, destination, authority]`,
 whose metas name those accounts (source and destination writable, the authority signing), succeeds when: source
 and destination are initialized, unfrozen, non-native token accounts of that program and of the mint, without
@@ -228,6 +237,7 @@ def TransferCheckedLive (h : Mem → CpiInvocation → UInt64 × Mem) (signed : 
   ∀ (mem : Mem) (inv : CpiInvocation) (src mint dst auth : CpiAccountInfo) (prog : Key),
     IsTokenProgram prog → bytesAt mem inv.progKeyPtr 32 = prog → inv.dataLen = 10 → mem inv.dataPtr = 12 →
     inv.infos = [src, mint, dst, auth] →
+    InInput src → InInput mint → InInput dst → InInput auth →
     (decodeMetas mem inv.metasPtr inv.metasLen.toNat).map (fun m => (bytesAt mem m.keyPtr 32, m.isWritable, m.isSigner)) =
       [(bytesAt mem src.keyPtr 32, true, false), (bytesAt mem mint.keyPtr 32, false, false),
         (bytesAt mem dst.keyPtr 32, true, false), (bytesAt mem auth.keyPtr 32, false, true)] →

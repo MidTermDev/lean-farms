@@ -38,17 +38,17 @@ Farm (owned by this program, 152 bytes, created by whoever opens it):
     [0..8]    magic "LFARM001"      [8]        bump of the authority
     [16..48]  stake vault           [48..80]   reward vault
     [80..88]  rate (reward units per slot)     [88..96] start slot     [96..104] end slot
-    [104..112] scale (the accumulator's fixed point: ⌊(2^64 - 1) / budget⌋)
+    [104..112] not used (Open writes 0)
     [112..120] last (the slot the schedule is accounted up to, start ≤ last ≤ end)
-    [120..128] acc (reward per staked unit so far, times scale, rounded down)
-    [128..136] carry (reward released by the schedule but not yet in acc)
+    [120..136] acc, the reward per staked unit so far, as two words: [120..128] its fraction, in units of
+               1/(2^64 - 1) of a reward unit, and [128..136] its whole reward units
     [136..144] total (staked units)            [144..152] paid (reward units paid out so far)
 
-Position (owned by this program, 96 bytes, created by the staker):
+Position (owned by this program, 104 bytes, created by the staker):
 
     [0..8]    magic "LFPOS001"      [8..40]    farm            [40..72]   owner
-    [72..80]  amount (staked units)            [80..88] mark (acc when the position was last settled)
-    [88..96]  rewards (settled, not yet paid)
+    [72..80]  amount (staked units)            [80..96] mark (acc when the position was last settled: fraction,
+              then whole, as in the farm)      [96..104] rewards (settled, not yet paid)
 
 ## Instructions (tag = first byte of the data; eight accounts each, none repeated)
 
@@ -66,9 +66,14 @@ Position (owned by this program, 96 bytes, created by the staker):
              authority, the stake token's program
 
 Open fixes everything: the two vaults, the rate and the two slots. The budget is `rate * (end - start)`, not zero,
-and is moved from the funder into the reward vault by the same instruction. The scale is the largest with
-`budget * scale < 2^64`: with that, no reward computation of a farm can overflow, and rewards are handed out in
-steps of `total / scale` units, a fraction `total / 2^64` of the budget. Stake settles the position's rewards, takes `amount`
+and is moved from the funder into the reward vault by the same instruction.
+
+The reward per staked unit, `acc`, is kept to 1/(2^64 - 1) of a reward unit, whatever the budget, the stake and
+the length of the schedule: with `S = 2^64 - 1`, bringing the schedule up to a slot adds `⌊r * S / total⌋ / S` to
+it, where `r` is what the schedule released since it was last brought up, and a position's rewards rise by
+`⌊amount * (acc - mark) / S⌋`. So every slot's release reaches every position at once, in proportion to its stake,
+each update rounding down by less than one reward unit per position. `acc` is at most the budget (it fits its two
+words for ever) and no settlement of a real position can overflow. Stake settles the position's rewards, takes `amount`
 from the user and adds it to the position. Claim settles and pays the position's rewards. Exit returns the whole
 stake and reads nothing of the reward state but the staked total: rewards not settled before are forfeited (a
 Claim before the Exit, in the same transaction, pays them). There is no instruction to withdraw part of a stake:
@@ -89,7 +94,10 @@ abbrev posMagic  : UInt64 := 0x313030534f50464c  -- "LFPOS001"
 abbrev tagAuth   : UInt32 := 0x6d726166          -- "farm"
 
 abbrev farmSize : UInt64 := 152
-abbrev posSize  : UInt64 := 96
+abbrev posSize  : UInt64 := 104
+
+/-- The accumulator's fixed point: its fraction counts units of `1 / accScale`. -/
+abbrev accScale : UInt64 := 0xFFFFFFFFFFFFFFFF
 
 abbrev fBump        : UInt64 := 8
 abbrev fStakeVault  : UInt64 := 16
@@ -97,10 +105,10 @@ abbrev fRewardVault : UInt64 := 48
 abbrev fRate        : UInt64 := 80
 abbrev fStart       : UInt64 := 88
 abbrev fEnd         : UInt64 := 96
-abbrev fScale       : UInt64 := 104
+abbrev fSpare       : UInt64 := 104
 abbrev fLast        : UInt64 := 112
 abbrev fAcc         : UInt64 := 120
-abbrev fCarry       : UInt64 := 128
+abbrev fAccW        : UInt64 := 128
 abbrev fTotal       : UInt64 := 136
 abbrev fPaid        : UInt64 := 144
 
@@ -108,7 +116,8 @@ abbrev pFarm    : UInt64 := 8
 abbrev pOwner   : UInt64 := 40
 abbrev pAmount  : UInt64 := 72
 abbrev pMark    : UInt64 := 80
-abbrev pRewards : UInt64 := 88
+abbrev pMarkW   : UInt64 := 88
+abbrev pRewards : UInt64 := 96
 
 -- The program's own errors
 namespace E
@@ -119,6 +128,7 @@ abbrev badSchedule : UInt64 := 4   -- Open: start before now, end not after star
 abbrev badVault    : UInt64 := 5   -- Open: a vault is not a plain token account of the authority
 abbrev authSigned  : UInt64 := 6   -- Open: the authority signed the transaction
 abbrev badMint     : UInt64 := 7   -- a Token-2022 mint with an extension that is not metadata or a group
+abbrev notOwner    : UInt64 := 8   -- Stake, Open: the token account to take from is not the signer's own
 end E
 
 /-! ## Checks -/
@@ -218,33 +228,47 @@ none of this program's own records, whatever the token program would do with one
   let _ ← getClock buf
   loadU64 buf 0
 
-/-- The schedule brought up to slot `now`: the new `last`, `acc` and `carry`.
+/-- The schedule of the farm whose record is at `d`, brought up to slot `now`: the new `last` and `acc` (its
+fraction and its whole units).
 
 Up to `t = min now end`. With nobody staked the time passes and its reward is released to nobody. Otherwise the
-reward to share is `r = carry + rate * (t - last)`; `acc` rises by `inc = ⌊r * scale / total⌋`, which hands out
-`inc * total / scale ≤ used = ⌈inc * total / scale⌉ ≤ r` to the stakers together, and `r - used` is carried to the
-next time. -/
-@[noinline] def accrue (rate endSlot scale last acc carry total now : UInt64) :
-    SolanaM (UInt64 × UInt64 × UInt64) := do
+schedule released `r = rate * (t - last)` and `acc` rises by `⌊r * S / total⌋ / S`: its whole part by
+`⌊r / total⌋`, its fraction by `⌊(r mod total) * S / total⌋`, with a carry into the whole part. That hands out
+`⌊r * S / total⌋ * total / S ≤ r` to the stakers together. -/
+@[noinline] def accrue (d : Ptr) (now : UInt64) : SolanaM (UInt64 × UInt64 × UInt64) := do
+  let rate ← loadU64 d fRate
+  let endSlot ← loadU64 d fEnd
+  let last ← loadU64 d fLast
+  let accF ← loadU64 d fAcc
+  let accW ← loadU64 d fAccW
+  let total ← loadU64 d fTotal
   let t := if now < endSlot then now else endSlot
   if t <= last then
-    return (last, acc, carry)
+    return (last, accF, accW)
   else if total == 0 then
-    return (t, acc, carry)
+    return (t, accF, accW)
   else
-    let fresh ← checkedMul64 rate (t - last)
-    let r ← checkedAdd64 carry fresh
-    let inc ← mulDiv64 r scale total
-    let used ← mulDiv64Ceil inc total scale
-    let acc' ← checkedAdd64 acc inc
-    let carry' ← checkedSub64 r used
-    return (t, acc', carry')
+    let r ← checkedMul64 rate (t - last)
+    let f ← mulDiv64 (r % total) accScale total
+    let w ← checkedAdd64 accW (r / total)
+    if f >= accScale - accF then
+      let w' ← checkedAdd64 w 1
+      return (t, f - (accScale - accF), w')
+    else
+      return (t, accF + f, w)
 
-/-- A position's settled rewards when `acc` has risen from its `mark`: `rewards + ⌊amount * (acc - mark) / scale⌋`. -/
-@[noinline] def settle (amount mark rewards acc scale : UInt64) : SolanaM UInt64 := do
-  let d ← checkedSub64 acc mark
-  let earned ← mulDiv64 amount d scale
-  checkedAdd64 rewards earned
+/-- The settled rewards of the position whose record is at `p` when `acc` has risen from its mark:
+`rewards + ⌊amount * (acc - mark) / S⌋`, the difference taken in whole units and fraction. -/
+@[noinline] def settle (p : Ptr) (accF accW : UInt64) : SolanaM UInt64 := do
+  let amount ← loadU64 p pAmount
+  let markF ← loadU64 p pMark
+  let markW ← loadU64 p pMarkW
+  let rewards ← loadU64 p pRewards
+  let d ← checkedSub64 accW markW
+  let d' ← checkedSub64 d (if accF >= markF then 0 else 1)
+  let whole ← checkedMul64 amount d'
+  let frac ← mulDiv64 amount (if accF >= markF then accF - markF else accScale - (markF - accF)) accScale
+  checkedAdd64 rewards (← checkedAdd64 whole frac)
 
 /-! ## Instructions -/
 
@@ -258,6 +282,7 @@ next time. -/
   SolanaM.require ((← AccountView.readDataU64 farm 0) == 0) Err.accountAlreadyInitialized
   requireSigner funder
   checkTokenAccount funderTok
+  requireKey funder (funderTok.dataPtr + 32) E.notOwner
   -- only this program may ever sign for the authority: it did not sign the transaction, and the signed
   -- transfer of nothing below succeeds only if the seeds derive it
   SolanaM.require (!(← AccountView.isSigner auth)) E.authSigned
@@ -274,7 +299,6 @@ next time. -/
   SolanaM.require (now <= start && start < endSlot) E.badSchedule
   let budget ← checkedMul64 rate (endSlot - start)
   SolanaM.require (budget != 0) E.badSchedule
-  let scale := 0xFFFFFFFFFFFFFFFF / budget
   let d := farm.dataPtr
   storeU64 d 0 farmMagic
   storeU64 d fBump bump.toUInt64
@@ -283,27 +307,34 @@ next time. -/
   storeU64 d fRate rate
   storeU64 d fStart start
   storeU64 d fEnd endSlot
-  storeU64 d fScale scale
+  storeU64 d fSpare 0
   storeU64 d fLast start
   storeU64 d fAcc 0
-  storeU64 d fCarry 0
+  storeU64 d fAccW 0
   storeU64 d fTotal 0
   storeU64 d fPaid 0
   tokenTransferChecked tokProg funderTok rewardMint rewardVault funder budget dec
   tokenTransferCheckedSigned tokProg rewardVault rewardMint funderTok auth 0 dec tagAuth farm.keyPtr bump
 
-/-- The position's amount, mark and rewards for a Stake: a new position (magic 0) must sign and starts from
-nothing; an existing one must be this farm's and the user's. -/
-@[noinline] def stakePos (pos farm user : AccountView) (progId : Ptr) : SolanaM (UInt64 × UInt64 × UInt64) := do
+/-- The position of a Stake: a new one (magic 0) must sign; an existing one must be this farm's and the user's.
+Answers 1 for a new one, 0 otherwise. -/
+@[noinline] def stakePos (pos farm user : AccountView) (progId : Ptr) : SolanaM UInt64 := do
   checkPosAccount pos progId
   if (← AccountView.readDataU64 pos 0) == 0 then
     requireSigner pos
     requireSigner user
-    return (0, 0, 0)
+    return 1
   else
     checkPos pos farm user progId
-    return (← AccountView.readDataU64 pos pAmount, ← AccountView.readDataU64 pos pMark,
-      ← AccountView.readDataU64 pos pRewards)
+    return 0
+
+/-- The amount of the position at `p` before a Stake: nothing if it is new. -/
+@[inline] def priorAmount (isNew : UInt64) (p : Ptr) : SolanaM UInt64 :=
+  if isNew != 0 then pure 0 else loadU64 p pAmount
+
+/-- Its settled rewards: nothing if it is new. -/
+@[inline] def priorRewards (isNew : UInt64) (p : Ptr) (accF accW : UInt64) : SolanaM UInt64 :=
+  if isNew != 0 then pure 0 else settle p accF accW
 
 @[noinline] def stake (farm pos user userTok vault mint tokProg : AccountView) (progId : Ptr) (amount : UInt64) :
     SolanaM Unit := do
@@ -311,31 +342,28 @@ nothing; an existing one must be this farm's and the user's. -/
   let d := farm.dataPtr
   requireKey vault (d + fStakeVault) E.wrongVault
   checkTokenAccount userTok
+  requireKey user (userTok.dataPtr + 32) E.notOwner
   checkToken tokProg mint
-  let (a, mark, rewards) ← stakePos pos farm user progId
-  let rate ← loadU64 d fRate
-  let endSlot ← loadU64 d fEnd
-  let scale ← loadU64 d fScale
-  let last ← loadU64 d fLast
-  let acc ← loadU64 d fAcc
-  let carry ← loadU64 d fCarry
+  let isNew ← stakePos pos farm user progId
   let total ← loadU64 d fTotal
   let dec ← AccountView.readDataU8 mint 44
   let now ← clockSlot
-  let (last', acc', carry') ← accrue rate endSlot scale last acc carry total now
-  let rewards' ← settle a mark rewards acc' scale
+  let (last', accF', accW') ← accrue d now
+  let a ← priorAmount isNew pos.dataPtr
+  let rewards' ← priorRewards isNew pos.dataPtr accF' accW'
   let a' ← checkedAdd64 a amount
   let total' ← checkedAdd64 total amount
   storeU64 d fLast last'
-  storeU64 d fAcc acc'
-  storeU64 d fCarry carry'
+  storeU64 d fAcc accF'
+  storeU64 d fAccW accW'
   storeU64 d fTotal total'
   let p := pos.dataPtr
   storeU64 p 0 posMagic
   copyKey (p + pFarm) farm.keyPtr
   copyKey (p + pOwner) user.keyPtr
   storeU64 p pAmount a'
-  storeU64 p pMark acc'
+  storeU64 p pMark accF'
+  storeU64 p pMarkW accW'
   storeU64 p pRewards rewards'
   tokenTransferChecked tokProg userTok mint vault user amount dec
 
@@ -348,28 +376,19 @@ nothing; an existing one must be this farm's and the user's. -/
   checkToken tokProg mint
   checkPos pos farm user progId
   let p := pos.dataPtr
-  let a ← loadU64 p pAmount
-  let mark ← loadU64 p pMark
-  let rewards ← loadU64 p pRewards
   let bump ← loadU8 d fBump
-  let rate ← loadU64 d fRate
-  let endSlot ← loadU64 d fEnd
-  let scale ← loadU64 d fScale
-  let last ← loadU64 d fLast
-  let acc ← loadU64 d fAcc
-  let carry ← loadU64 d fCarry
-  let total ← loadU64 d fTotal
   let paid ← loadU64 d fPaid
   let dec ← AccountView.readDataU8 mint 44
   let now ← clockSlot
-  let (last', acc', carry') ← accrue rate endSlot scale last acc carry total now
-  let due ← settle a mark rewards acc' scale
+  let (last', accF', accW') ← accrue d now
+  let due ← settle p accF' accW'
   let paid' ← checkedAdd64 paid due
   storeU64 d fLast last'
-  storeU64 d fAcc acc'
-  storeU64 d fCarry carry'
+  storeU64 d fAcc accF'
+  storeU64 d fAccW accW'
   storeU64 d fPaid paid'
-  storeU64 p pMark acc'
+  storeU64 p pMark accF'
+  storeU64 p pMarkW accW'
   storeU64 p pRewards 0
   tokenTransferCheckedSigned tokProg vault mint userTok auth due dec tagAuth farm.keyPtr bump
 

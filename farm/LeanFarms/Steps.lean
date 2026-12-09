@@ -40,7 +40,7 @@ theorem inv_exit {pid : Key} {sg : Key → Prop} {c c' : Chain} {f p u t v A : K
     · rw [e]; exact farmAcc_iff h.farm'
     · exact T.farmAcc k e
   have lf' : (c' f).len = 152 := h.farm'.2.1.trans hF.2.1
-  have lp' : (c' p).len = 96 := h.pos'.2.1.trans hP.2.1
+  have lp' : (c' p).len = 104 := h.pos'.2.1.trans hP.2.1
   -- the farm's fields
   have eBump : (c' f).u8 8 = (c f).u8 8 := h.farm'.f8 lf' 8
   have eSv : (c' f).key 16 = (c f).key 16 := h.farm'.fkey lf' 16
@@ -48,18 +48,18 @@ theorem inv_exit {pid : Key} {sg : Key → Prop} {c c' : Chain} {f p u t v A : K
   have eRate : aRate (c' f) = aRate (c f) := by unfold aRate; rw [h.farm'.f64 lf' 80]
   have eStart : aStart (c' f) = aStart (c f) := by unfold aStart; rw [h.farm'.f64 lf' 88]
   have eEnd : aEnd (c' f) = aEnd (c f) := by unfold aEnd; rw [h.farm'.f64 lf' 96]
-  have eScale : aScale (c' f) = aScale (c f) := by unfold aScale; rw [h.farm'.f64 lf' 104]
+  have eScale : aScale (c' f) = aScale (c f) := rfl
   have eLast : aLast (c' f) = aLast (c f) := by unfold aLast; rw [h.farm'.f64 lf' 112]
-  have eAcc : aAcc (c' f) = aAcc (c f) := by unfold aAcc; rw [h.farm'.f64 lf' 120]
-  have eCarry : aCarry (c' f) = aCarry (c f) := by unfold aCarry; rw [h.farm'.f64 lf' 128]
+  have eAcc : aAcc (c' f) = aAcc (c f) := by unfold aAcc accN; rw [h.farm'.f64 lf' 120, h.farm'.f64 lf' 128]
+  have eCarry : aCarry (c' f) = aCarry (c f) := rfl
   have ePaid : aPaid (c' f) = aPaid (c f) := by unfold aPaid; rw [h.farm'.f64 lf' 144]
   have eTot : aTotal (c' f) = aTotal (c f) - qAmt (c p) := h.total'
   have hle : qAmt (c p) ≤ aTotal (c f) := h.le
   have eFund : aFunded (c' f) = aFunded (c f) := by unfold aFunded; rw [eRate, eEnd, eStart]
   -- the position's fields
   have pFarm : (c' p).key 8 = (c p).key 8 := h.pos'.fkey lp' 8
-  have pMark : qMark (c' p) = qMark (c p) := by unfold qMark; rw [h.pos'.f64 lp' 80]
-  have pRew : qRew (c' p) = qRew (c p) := by unfold qRew; rw [h.pos'.f64 lp' 88]
+  have pMark : qMark (c' p) = qMark (c p) := by unfold qMark markN; rw [h.pos'.f64 lp' 80, h.pos'.f64 lp' 88]
+  have pRew : qRew (c' p) = qRew (c p) := by unfold qRew; rw [h.pos'.f64 lp' 96]
   have pAmt : qAmt (c' p) = 0 := by unfold qAmt; rw [h.amount']; rfl
   have hpf : (c' p).key 8 = f := pFarm.trans h.posFarm
   have posAcc : ∀ k, PosAcc pid (c' k) ↔ PosAcc pid (c k) := fun k => by
@@ -183,7 +183,7 @@ theorem inv_claim {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
     · rw [e]; exact farmAcc_iff h.farm'
     · exact T.farmAcc k e
   have lf' : (c' f).len = 152 := h.farm'.2.1.trans hF.2.1
-  have lp' : (c' p).len = 96 := h.pos'.2.1.trans hP.2.1
+  have lp' : (c' p).len = 104 := h.pos'.2.1.trans hP.2.1
   -- the farm's fields
   have eBump : (c' f).u8 8 = (c f).u8 8 := h.farm'.f8 lf' 8
   have eSv : (c' f).key 16 = (c f).key 16 := h.farm'.fkey lf' 16
@@ -191,7 +191,7 @@ theorem inv_claim {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
   have eRate : aRate (c' f) = aRate (c f) := by unfold aRate; rw [h.farm'.f64 lf' 80]
   have eStart : aStart (c' f) = aStart (c f) := by unfold aStart; rw [h.farm'.f64 lf' 88]
   have eEnd : aEnd (c' f) = aEnd (c f) := by unfold aEnd; rw [h.farm'.f64 lf' 96]
-  have eScale : aScale (c' f) = aScale (c f) := by unfold aScale; rw [h.farm'.f64 lf' 104]
+  have eScale : aScale (c' f) = aScale (c f) := rfl
   have eTot : aTotal (c' f) = aTotal (c f) := by unfold aTotal; rw [h.farm'.f64 lf' 136]
   have eLast : aLast (c' f) = (sched (c f) slot).1 := h.last'
   have eAcc : aAcc (c' f) = (sched (c f) slot).2.1 := h.acc'
@@ -370,7 +370,7 @@ theorem inv_stake {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
   have eRate : aRate (c' f) = aRate (c f) := by unfold aRate; rw [h.farm'.f64 lf' 80]
   have eStart : aStart (c' f) = aStart (c f) := by unfold aStart; rw [h.farm'.f64 lf' 88]
   have eEnd : aEnd (c' f) = aEnd (c f) := by unfold aEnd; rw [h.farm'.f64 lf' 96]
-  have eScale : aScale (c' f) = aScale (c f) := by unfold aScale; rw [h.farm'.f64 lf' 104]
+  have eScale : aScale (c' f) = aScale (c f) := rfl
   have ePaid : aPaid (c' f) = aPaid (c f) := by unfold aPaid; rw [h.farm'.f64 lf' 144]
   have eTot : aTotal (c' f) = aTotal (c f) + amt := h.total'
   have eLast : aLast (c' f) = (sched (c f) slot).1 := h.last'
@@ -566,7 +566,7 @@ theorem touch_open {pid : Key} {c c' : Chain} {f t v A : Key} {amt : Nat} (hf : 
   have st := mv.src
   have sv := mv.dst
   have nf : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 152 → ¬ FarmAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
-  have np : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 96 → ¬ PosAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
+  have np : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 104 → ¬ PosAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
   have nfT : ∀ {a : Account}, 165 ≤ a.len → ¬ FarmAcc pid a := fun h1 h => by
     rw [h.2.1] at h1; exact absurd h1 (by decide)
   have npT : ∀ {a : Account}, 165 ≤ a.len → ¬ PosAcc pid a := fun h1 h => by
@@ -666,8 +666,9 @@ theorem inv_open {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain} 
         obtain ⟨hq, hk⟩ := hps q (List.mem_cons_self ..)
         obtain ⟨hq', e, -, -⟩ := posC q hq
         exact absurd (hi.posFarm q hq') (by rw [← e, hk]; exact notF)
-    have z120 : aAcc (c' f) = 0 := by unfold aAcc; rw [h.zero'.1]; rfl
-    have z128 : aCarry (c' f) = 0 := by unfold aCarry; rw [h.zero'.2.1]; rfl
+    have z120 : aAcc (c' f) = 0 := by
+      unfold aAcc accN; rw [h.zero'.1, h.zero'.2.1]; show 0 * accS + 0 = 0; rw [Nat.zero_mul]
+    have z128 : aCarry (c' f) = 0 := rfl
     have z136 : aTotal (c' f) = 0 := by unfold aTotal; rw [h.zero'.2.2.1]; rfl
     have z144 : aPaid (c' f) = 0 := by unfold aPaid; rw [h.zero'.2.2.2]; rfl
     have eLast : aLast (c' f) = aStart (c' f) := by unfold aLast aStart; rw [h.last']
@@ -677,9 +678,7 @@ theorem inv_open {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain} 
       ?_, by rw [eLast]; exact Nat.le_refl _, by rw [eLast]; exact Nat.le_of_lt h.schedule.2,
       fun ps hn hps => ?_, fun ps hn hps => ?_,
       by rw [h.farm'.2.2]; exact T.allowed v rvHeld (h.mintOk (le72 hv165)), Or.inl z136⟩
-    · show 0 < ((c' f).u64 104).toNat
-      rw [h.scale']
-      exact Nat.div_pos (by omega) fund.1
+    · exact accS_pos
     · rw [noPos ps hps]; exact Nat.zero_le _
     · rw [noPos ps hps, z144, z128]
       show 0 + _ ≤ _

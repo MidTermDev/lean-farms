@@ -53,15 +53,17 @@ theorem sum_filter_add {α : Type} (P : α → Bool) (g : α → Nat) : ∀ ps :
 def aRate (a : Account) : Nat := (a.u64 80).toNat
 def aStart (a : Account) : Nat := (a.u64 88).toNat
 def aEnd (a : Account) : Nat := (a.u64 96).toNat
-def aScale (a : Account) : Nat := (a.u64 104).toNat
+/-- The accumulator's scale: the same for every farm. -/
+def aScale (_ : Account) : Nat := accS
 def aLast (a : Account) : Nat := (a.u64 112).toNat
-def aAcc (a : Account) : Nat := (a.u64 120).toNat
-def aCarry (a : Account) : Nat := (a.u64 128).toNat
+def aAcc (a : Account) : Nat := accN a
+/-- The program keeps no carry. -/
+def aCarry (_ : Account) : Nat := 0
 def aTotal (a : Account) : Nat := (a.u64 136).toNat
 def aPaid (a : Account) : Nat := (a.u64 144).toNat
 def qAmt (a : Account) : Nat := (a.u64 72).toNat
-def qMark (a : Account) : Nat := (a.u64 80).toNat
-def qRew (a : Account) : Nat := (a.u64 88).toNat
+def qMark (a : Account) : Nat := markN a
+def qRew (a : Account) : Nat := (a.u64 96).toNat
 
 /-- The budget: `rate * (end - start)`. -/
 def aFunded (a : Account) : Nat := aRate a * (aEnd a - aStart a)
@@ -163,7 +165,7 @@ end
 def FarmAcc (pid : Key) (a : Account) : Prop := a.owner = pid ∧ a.len = 152 ∧ a.u64 0 = farmMagic
 
 /-- A position account: the program's, 96 bytes, tagged. `IsPosRec pid c p` is `PosAcc pid (c p)`. -/
-def PosAcc (pid : Key) (a : Account) : Prop := a.owner = pid ∧ a.len = 96 ∧ a.u64 0 = posMagic
+def PosAcc (pid : Key) (a : Account) : Prop := a.owner = pid ∧ a.len = 104 ∧ a.u64 0 = posMagic
 
 theorem farmAcc_iff {pid : Key} {a b : Account} {rs : List (Nat × Nat)} (h : SameExcept a b rs)
     (hr : ∀ r ∈ rs, (0 : UInt64).toNat + 8 ≤ r.1 ∨ r.1 + r.2 ≤ (0 : UInt64).toNat := by decide) :
@@ -198,10 +200,10 @@ theorem farmEq_of_same {a b : Account} (h : a.Same b) (hl : a.len = 152) : FarmE
   · unfold aRate; rw [h'.f64 hl 80]
   · unfold aStart; rw [h'.f64 hl 88]
   · unfold aEnd; rw [h'.f64 hl 96]
-  · unfold aScale; rw [h'.f64 hl 104]
+  · rfl
   · unfold aLast; rw [h'.f64 hl 112]
-  · unfold aAcc; rw [h'.f64 hl 120]
-  · unfold aCarry; rw [h'.f64 hl 128]
+  · unfold aAcc accN; rw [h'.f64 hl 120, h'.f64 hl 128]
+  · rfl
   · unfold aTotal; rw [h'.f64 hl 136]
   · unfold aPaid; rw [h'.f64 hl 144]
 
@@ -216,12 +218,12 @@ structure PosEq (a b : Account) : Prop where
   mark : qMark a = qMark b
   rew : qRew a = qRew b
 
-theorem posEq_of_same {a b : Account} (h : a.Same b) (hl : a.len = 96) : PosEq a b := by
+theorem posEq_of_same {a b : Account} (h : a.Same b) (hl : a.len = 104) : PosEq a b := by
   have h' := SameExcept.of_same h []
   refine ⟨h'.fkey hl 8, h'.fkey hl 40, ?_, ?_, ?_⟩
   · unfold qAmt; rw [h'.f64 hl 72]
-  · unfold qMark; rw [h'.f64 hl 80]
-  · unfold qRew; rw [h'.f64 hl 88]
+  · unfold qMark markN; rw [h'.f64 hl 80, h'.f64 hl 88]
+  · unfold qRew; rw [h'.f64 hl 96]
 
 theorem PosEq.tri {a b : Account} (h : PosEq a b) : tri a = tri b := by
   unfold LeanFarms.tri; rw [h.amt, h.mark, h.rew]
@@ -420,13 +422,13 @@ structure Touch (pid : Key) (c c' : Chain) (f p t v : Key) : Prop where
 
 theorem touch_of {pid : Key} {c c' : Chain} {f p t v A : Key} {amt : Nat} {rsF : List (Nat × Nat)}
     (hf : (c f).len = 152) (hf' : SameExcept (c' f) (c f) rsF)
-    (hp : (c p).len = 96) (hp' : (c' p).len = 96) (ht : 165 ≤ (c t).len) (hv : 165 ≤ (c v).len)
+    (hp : (c p).len = 104) (hp' : (c' p).len = 104) (ht : 165 ≤ (c t).len) (hv : 165 ≤ (c v).len)
     (mv : TokMove c c' t v A amt ∨ TokMove c c' v t A amt)
     (rest : ∀ k, k ≠ f → k ≠ p → k ≠ t → k ≠ v → (c' k).Same (c k)) : Touch pid c c' f p t v := by
   have st : SameExcept (c' t) (c t) [(64, 8)] := mv.elim (fun m => m.src) (fun m => m.dst)
   have sv : SameExcept (c' v) (c v) [(64, 8)] := mv.elim (fun m => m.dst) (fun m => m.src)
   have nf : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 152 → ¬ FarmAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
-  have np : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 96 → ¬ PosAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
+  have np : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 104 → ¬ PosAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
   have nfT : ∀ {a : Account}, 165 ≤ a.len → ¬ FarmAcc pid a := fun h1 h => by
     rw [h.2.1] at h1; exact absurd h1 (by decide)
   have npT : ∀ {a : Account}, 165 ≤ a.len → ¬ PosAcc pid a := fun h1 h => by
