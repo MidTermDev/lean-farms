@@ -79,6 +79,7 @@ const go = async (tab, hash) => { await tab.goto(`${SITE}/${hash}`); await tab.w
 const text = (tab, sel = "main, body") => tab.evaluate((s) => (document.querySelector("#view-farm:not([hidden]), #view-program:not([hidden]), #view-dir:not([hidden])") || document.querySelector(s)).innerText, sel);
 const shot = async (tab, name) => { await tab.evaluate(() => document.fonts.ready); await tab.waitForTimeout(300); await tab.screenshot({ path: path.join(out, `${name}.png`), fullPage: true }); };
 const fact = (tab, label) => tab.evaluate((l) => { for (const d of document.querySelectorAll("#farm .facts > div")) if (d.firstElementChild?.textContent.trim() === l) return d.lastElementChild.textContent.trim(); return null; }, label);
+const slotIn = (s) => (s == null ? null : Number(String(s).replace(/,/g, "").match(/slot (\d+)/)?.[1] ?? NaN));
 const numOf = (s) => (s == null ? null : Number(String(s).replace(/,/g, "").match(/[\d.]+/)?.[0] ?? NaN));
 const waitFact = async (tab, label, ok, seconds = 90) => { for (let i = 0; i < seconds; i++) { const v = await fact(tab, label); if (v != null && ok(v)) return v; await sleep(1000); } return fact(tab, label); };
 const toastDone = async (tab, label, seconds = 100) => { await tab.waitForFunction((l) => [...document.querySelectorAll("#toasts .toast b")].some((b) => b.textContent.includes(`${l}: done`) || b.textContent.includes("didn't go through")), label, { timeout: seconds * 1000 }); return tab.evaluate((l) => [...document.querySelectorAll("#toasts .toast")].filter((t) => t.querySelector("b").textContent.includes("didn't go through")).map((t) => t.innerText).join(" | "), label); };
@@ -113,7 +114,7 @@ try {
   await tab.click(`#farm a[href="#farm/${DEMO}"]`);
   await tab.waitForSelector("#fStake", { timeout: 40000 });
   const farmAcc = F.decodeFarm((await conn.getAccountInfo(new PublicKey(DEMO))).data);
-  check("farm page: rate, start and end slots, budget and total staked as the chain has them", numOf(await fact(tab, "Starts at slot")) === Number(farmAcc.start) && numOf(await fact(tab, "Ends at slot")) === Number(farmAcc.end)
+  check("farm page: rate, start and end slots, budget and total staked as the chain has them", slotIn(await fact(tab, "Starts")) === Number(farmAcc.start) && slotIn(await fact(tab, "Ends")) === Number(farmAcc.end)
     && numOf(await fact(tab, "Budget (deposited when it opened)")) === Number(F.budget(farmAcc)) / 1e6 && numOf(await fact(tab, "Rate")) === Number(farmAcc.rate) / 1e6, `${await fact(tab, "Rate")} | ${await fact(tab, "Budget (deposited when it opened)")}`);
   const pageText = await text(tab);
   check("farm page: states that Exit forfeits unclaimed rewards, no partial withdrawal, rewards with nobody staked stay for ever, the budget cannot be taken back, rent is not returned, the clock is the slot",
@@ -169,11 +170,11 @@ try {
   // ---- open a second farm: the test stake token as stake and as reward ----
   await go(tab, "#farm/open");
   await tab.waitForSelector("#oGo");
-  await tab.fill("#oRate", "0.001"); await tab.fill("#oStart", "200"); await tab.fill("#oLen", "2000");
+  await tab.fill("#oTotal", "2"); await tab.fill("#oSd", "0"); await tab.fill("#oSh", "0"); await tab.fill("#oSm", "2"); await tab.fill("#oLd", "0"); await tab.fill("#oLh", "0"); await tab.fill("#oLm", "15");
   await tab.waitForFunction(() => /Budget to deposit now/.test(document.getElementById("oSum")?.innerText || ""), null, { timeout: 30000 });
   const openText = await text(tab);
-  check("open a farm: the form reads both mints (no freeze authority; a mint authority is named), shows the budget (2), and says the budget is deposited up front and can never be withdrawn by anyone, including the opener",
-    /No freeze authority/.test(openText) && /Mint authority/.test(openText) && /Budget to deposit now\s*2 /.test(openText.replace(/\n/g, " ")) && /can never be withdrawn by anyone, including you/.test(openText) && /Nothing can be changed afterwards/.test(openText));
+  check("open a farm: the form reads both mints (no freeze authority; a mint authority is named), shows the budget (the total, rounded down to a whole amount per slot), and says the budget is deposited up front and can never be withdrawn by anyone, including the opener",
+    /No freeze authority/.test(openText) && /Mint authority/.test(openText) && /Budget to deposit now\s*(2|1\.99\d*) /.test(openText.replace(/\n/g, " ")) && /can never be withdrawn by anyone, including you/.test(openText) && /Nothing can be changed afterwards/.test(openText));
   await shot(tab, "open-1440");
   await tab.click("#oGo");
   await tab.waitForFunction(() => document.getElementById("oMsg").textContent.length > 0, null, { timeout: 60000 }).catch(() => {});
@@ -186,8 +187,8 @@ try {
   const mine = (await tab.evaluate(() => location.hash)).slice(6);
   await tab.waitForSelector("#fStake", { timeout: 40000 }).catch(() => {});
   const acc2 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mine) ? await conn.getAccountInfo(new PublicKey(mine)) : null, farm2 = acc2 && F.decodeFarm(acc2.data);
-  check(`open a farm: a second farm ${mine} is open on the program, funded with its budget (2 tokens moved into its reward vault), and the page shows it`, !bad && !!farm2 && acc2.owner.toBase58() === PROGRAM && F.budget(farm2) === 2_000_000n
-    && (await tokenBal(STAKE)) === 998_000_000n && numOf(await fact(tab, "Budget (deposited when it opened)")) === 2 && F.decodeTokenAccount((await conn.getAccountInfo(new PublicKey(farm2.rewardVault))).data).amount === 2_000_000n, bad);
+  check(`open a farm: a second farm ${mine} is open on the program, funded with its budget (just under 2 tokens moved into its reward vault), and the page shows it`, !bad && !!farm2 && acc2.owner.toBase58() === PROGRAM && F.budget(farm2) <= 2_000_000n && F.budget(farm2) > 1_990_000n && F.budget(farm2) === farm2.rate * (farm2.end - farm2.start)
+    && (await tokenBal(STAKE)) === 1_000_000_000n - F.budget(farm2) && Math.abs(numOf(await fact(tab, "Budget (deposited when it opened)")) * 1e6 - Number(F.budget(farm2))) < 1 && F.decodeTokenAccount((await conn.getAccountInfo(new PublicKey(farm2.rewardVault))).data).amount === F.budget(farm2), bad);
   await go(tab, "#farm");
   await tab.waitForSelector(`#farm a[href="#farm/${DEMO}"]`, { timeout: 30000 });
   let listed = false; for (let i = 0; i < 12 && !listed; i++) { listed = (await tab.locator(`#farm a[href="#farm/${mine}"]`).count()) === 1; if (!listed) { await sleep(5000); await tab.reload(); await tab.waitForSelector(`#farm a[href="#farm/${DEMO}"]`, { timeout: 30000 }); } }

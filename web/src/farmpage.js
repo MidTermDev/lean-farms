@@ -100,7 +100,7 @@ export function farmPage(x) {
       return `<tr><td><a href="#farm/${esc(e.address)}"><code>${short(e.address)}</code></a>${e.address === list.demo ? ' <span class="chip">demo</span>' : ""}</td>
         <td>${esc(tokenName(e.sv?.mint))}${sm?.freezeAuthority ? ' <small class="bad">freeze authority</small>' : ""}</td><td>${esc(tokenName(e.rv?.mint))}${rm?.freezeAuthority ? ' <small class="bad">freeze authority</small>' : ""}</td>
         <td class="hide-s num">${rm?.decimals != null ? fmt(e.f.rate, rm.decimals) : esc(String(e.f.rate))} a slot</td><td class="num">${sm?.decimals != null ? fmt(e.f.total, sm.decimals, 2) : esc(String(e.f.total))}</td>
-        <td><span class="${st === "running" ? "good" : "note"}">${st}</span><br><small class="note hide-s">ends at slot ${num(e.f.end)}</small></td></tr>`;
+        <td><span class="${st === "running" ? "good" : "note"}">${st}</span><br><small class="note hide-s">ends ${when(e.f.end)}</small></td></tr>`;
     };
     $("farm").innerHTML = `${head("Farms on the reference program", "#", "The directory")}
       <div class="bgrid"><div style="display:grid;gap:18px;min-width:0">
@@ -110,7 +110,7 @@ export function farmPage(x) {
           <p class="note">Every account of the program that is a farm, read from the chain. Anyone can open one: a listing here says nothing about a farm's tokens. <a href="#p/${esc(prog())}/devnet">What is proven about the program</a>.</p></div>
         <div class="card panel"><h3><span class="tag">before using it</span>What the program does and does not do</h3>${KNOW}</div></div>
         <div class="side"><div class="card panel"><h3><span class="tag">permissionless</span>Open a farm</h3>
-          <p class="note">Any two SPL Token mints, a rate per slot, a start and an end. The whole reward budget is deposited when the farm opens and can never be withdrawn by anyone.</p>
+          <p class="note">Any two SPL Token mints, a total of rewards, a start and a length in days, hours and minutes. The whole reward budget is deposited when the farm opens and can never be withdrawn by anyone.</p>
           <a class="go" style="display:grid;place-items:center;text-decoration:none" href="#farm/open">Open a farm</a></div></div></div>`;
   }
 
@@ -173,8 +173,8 @@ export function farmPage(x) {
         <div class="card panel"><h3><span class="tag">read from the chain</span>The farm's terms</h3>
           <div class="facts">${mintFact(sm, "Stake token")}${mintFact(rm, "Reward token")}
             <div><span>Rate</span><b class="num">${fmt(f.rate, rd)} a slot <small class="note">(about ${fmt(perDay, rd, 2)} a day at the recent pace)</small></b></div>
-            <div><span>Starts at slot</span><b class="num">${num(f.start)} <small class="note">${when(f.start)}</small></b></div>
-            <div><span>Ends at slot</span><b class="num">${num(f.end)} <small class="note">${when(f.end)}</small></b></div>
+            <div><span>Starts</span><b class="num">${when(f.start)} <small class="note">slot ${num(f.start)}</small></b></div>
+            <div><span>Ends</span><b class="num">${when(f.end)} <small class="note">slot ${num(f.end)}</small></b></div>
             <div><span>Slot now</span><b class="num" id="fSlot">${s == null ? "–" : num(s)}</b></div>
             <div><span>Budget (deposited when it opened)</span><b class="num">${fmt(budget, rd)}</b></div>
             <div><span>Released by the schedule so far</span><b class="num" id="fReleased">${fmt(released, rd, 2)}</b></div>
@@ -253,6 +253,12 @@ export function farmPage(x) {
   // ------------------------------------------------------------------ open a farm
 
   const open = { stake: null, reward: null, mine: null };
+  /** Three boxes for a length of time: days, hours, minutes. */
+  const dhm = (id, d, h, m) => `<div class="dhm">${[["d", "days", d], ["h", "hours", h], ["m", "minutes", m]].map(([k, name, v]) =>
+    `<label><input id="${id}${k}" inputmode="numeric" value="${v}" autocomplete="off" aria-label="${name}"><span>${name}</span></label>`).join("")}</div>`;
+  /** The seconds three such boxes say, or null when one is not a whole number. */
+  const secondsOf = (id) => { let t = 0; for (const [k, w] of [["d", 86400], ["h", 3600], ["m", 60]]) { const v = $(id + k).value.trim(); if (!/^\d{0,5}$/.test(v)) return null; t += Number(v || 0) * w; } return t; };
+  const slotsIn = (seconds) => BigInt(Math.round(seconds / clock.pace));
   function renderOpen() {
     if (!prog()) { $("farm").innerHTML = noProgram(); return; }
     const d = C().farm || {};
@@ -261,24 +267,24 @@ export function farmPage(x) {
         <h3><span class="tag">permissionless</span>A farm for any two SPL Token mints</h3>
         <div class="field"><label for="oStake">Stake token (an SPL Token mint's address)</label><input id="oStake" spellcheck="false" autocomplete="off" value="${esc(d.stake_mint || "")}"></div><div id="oStakeMsg"></div>
         <div class="field"><label for="oReward">Reward token (an SPL Token mint's address; may be the same mint)</label><input id="oReward" spellcheck="false" autocomplete="off" value="${esc(d.stake_mint || "")}"></div><div id="oRewardMsg"></div>
-        <div class="field"><label for="oRate">Rate: reward tokens per slot</label><input id="oRate" inputmode="decimal" placeholder="0.01" autocomplete="off"></div>
-        <div class="field"><label for="oStart">Starts this many slots from now (it must not be in the past when the transaction lands)</label><input id="oStart" inputmode="numeric" value="300" autocomplete="off"></div>
-        <div class="field"><label for="oLen">Runs for this many slots</label><input id="oLen" inputmode="numeric" value="20000" autocomplete="off"></div>
+        <div class="field"><label for="oTotal">Total rewards to hand out over the whole farm</label><input id="oTotal" inputmode="decimal" placeholder="1000" autocomplete="off"></div>
+        <div class="field"><label for="oSd">Starts in (at least one minute from now)</label>${dhm("oS", 0, 0, 5)}</div>
+        <div class="field"><label for="oLd">Runs for</label>${dhm("oL", 7, 0, 0)}</div>
         <div id="oSum"></div>
         <label class="check"><input type="checkbox" id="oOk"> <span>I understand that the whole budget is deposited now and can never be withdrawn by anyone, including me, and that nothing about the farm can be changed afterwards.</span></label>
         <button class="go" id="oGo" type="button">Open the farm</button><div id="oMsg"></div>
       </div>
       <div class="card panel"><h3><span class="tag">read this first</span>What opening a farm does</h3>
         <ul class="know">
-          <li><b>The budget is deposited up front</b>: rate × slots of the reward token moves from your wallet into the farm's reward vault in the same transaction. It can never be withdrawn by anyone, including you.</li>
+          <li><b>The budget is deposited up front</b>: the total rewards (rounded down to a whole amount per slot) moves from your wallet into the farm's reward vault in the same transaction. It can never be withdrawn by anyone, including you.</li>
           <li><b>Nothing can be changed afterwards.</b> There is no owner, no pause, no fee, and no way to end a farm early or extend it.</li>
           <li><b>Rewards released while nobody is staked stay in the vault for ever.</b> If nobody stakes, the whole budget stays there.</li>
           <li><b>This transaction creates three accounts</b> (the farm and its two vault token accounts, about 0.006 SOL of rent in all). The rent is not returned: the program has no instruction to close them.</li>
           <li><b>The vaults belong to an address only the program can sign for</b>, derived from the farm's address. The form creates them empty, with no delegate and no close authority, as the program requires.</li>
           <li><b>Check the mints.</b> A freeze authority can freeze a vault, and stakers could then not exit; a mint authority can make more of a token. The form reads both and tells you. Token-2022 mints are refused by the program.</li>
-          <li><b>The clock is the slot.</b> Start and end are slot numbers; times are estimates.</li>
+          <li><b>The clock is the slot.</b> The program counts slots, not seconds. The form turns your days, hours and minutes into slots at the network's recent pace, so the real start and end can drift from the times shown if the pace changes.</li>
         </ul>${WORDING}</div></div>`;
-    const inputs = ["oStake", "oReward", "oRate", "oStart", "oLen"];
+    const inputs = ["oStake", "oReward", "oTotal", "oSd", "oSh", "oSm", "oLd", "oLh", "oLm"];
     for (const i of inputs) $(i).oninput = () => { clearTimeout(open.t); open.t = setTimeout(checkOpen, 350); };
     $("oGo").onclick = (e) => runButton(e.target, sendOpen);
     checkOpen();
@@ -287,33 +293,41 @@ export function farmPage(x) {
     : `<div class="msg ${m.freezeAuthority ? "bad" : m.mintAuthority ? "warn" : "ok"}">${m.decimals} decimals. ${m.freezeAuthority ? `<b>Freeze authority ${esc(short(m.freezeAuthority))}</b>: it can freeze the farm's vault at any time, and stakers could then not exit. ` : "No freeze authority. "}${m.mintAuthority ? `Mint authority ${esc(short(m.mintAuthority))}: it can make more of this token.` : "No mint authority: the supply is fixed."}</div>`;
   async function checkOpen() {
     if (!$("oStake")) return null;
+    // Only the newest check writes to the page: an older one, slower to hear from the chain, would put back what it read before.
+    const seq = (open.seq = (open.seq || 0) + 1), put = (id) => (seq === open.seq && $(id)) || {};
     const sk = $("oStake").value.trim(), rk = $("oReward").value.trim();
     const got = async (k) => (M.isKey(k) ? mintOf(k, (await accounts([k]))[0]) : null);
-    try { [open.stake, open.reward] = await Promise.all([got(sk), got(rk)]); await readClock(); } catch (e) { $("oSum").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; return null; }
-    $("oStakeMsg").innerHTML = sk ? (open.stake ? mintLine(open.stake) : `<div class="msg bad">Not an address.</div>`) : "";
-    $("oRewardMsg").innerHTML = rk ? (open.reward ? mintLine(open.reward) : `<div class="msg bad">Not an address.</div>`) : "";
+    try { [open.stake, open.reward] = await Promise.all([got(sk), got(rk)]); await readClock(); } catch (e) { put("oSum").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; return null; }
+    put("oStakeMsg").innerHTML = sk ? (open.stake ? mintLine(open.stake) : `<div class="msg bad">Not an address.</div>`) : "";
+    put("oRewardMsg").innerHTML = rk ? (open.reward ? mintLine(open.reward) : `<div class="msg bad">Not an address.</div>`) : "";
     const rm = open.reward, okMints = open.stake?.program === "spl" && rm?.program === "spl";
-    const rate = okMints ? parse($("oRate").value, rm.decimals) : null, from = /^\d{1,9}$/.test($("oStart").value.trim()) ? BigInt($("oStart").value.trim()) : null, len = /^\d{1,12}$/.test($("oLen").value.trim()) ? BigInt($("oLen").value.trim()) : null;
+    const total = okMints ? parse($("oTotal").value, rm.decimals) : null, fromS = secondsOf("oS"), lenS = secondsOf("oL");
+    const from = fromS == null ? null : slotsIn(fromS), len = lenS == null ? null : slotsIn(lenS), rate = total != null && len != null && len > 0n ? total / len : null;
     let plan = null, why = "";
     if (!okMints) why = "";
-    else if (rate == null || rate <= 0n) why = `Enter a rate (at most ${rm.decimals} decimals, more than 0).`;
-    else if (from == null || len == null || len <= 0n) why = "Enter the start and the length in slots (whole numbers; the length more than 0).";
-    else if (rate * len > F.U64_MAX) why = "The budget (rate × slots) does not fit in 64 bits: lower the rate or the length.";
+    else if (total == null || total <= 0n) why = `Enter the total rewards (at most ${rm.decimals} decimals, more than 0).`;
+    else if (from == null || len == null) why = "Enter the start and the length as whole days, hours and minutes.";
+    else if (fromS < 60) why = "The start must be at least one minute from now, so that it is not in the past when the transaction lands.";
+    else if (len <= 0n) why = "The farm must run for at least a minute.";
+    else if (rate <= 0n) why = `The total is too small for this length: it comes to less than the smallest unit of the token per slot (${num(len)} slots). Raise the total or shorten the farm.`;
+    else if (rate * len > F.U64_MAX) why = "The budget does not fit in 64 bits: lower the total.";
     else {
       const budget = rate * len, w = me();
       let have = null;
       if (w) { const [a] = await accounts([F.ata(w, rm.address)]); have = a && a.owner === M.TOKEN ? F.decodeTokenAccount(a.data).amount : 0n; }
       plan = { rate, from, len, budget, have };
       const start = slotNow() + from, scale = F.scaleOf(budget);
-      $("oSum").innerHTML = `<div class="facts"><div><span>Budget to deposit now</span><b class="num">${fmt(budget, rm.decimals)} ${esc(tokenName(rm.address))}</b></div>
+      put("oSum").innerHTML = `<div class="facts"><div><span>Budget to deposit now</span><b class="num">${fmt(budget, rm.decimals)} ${esc(tokenName(rm.address))}</b></div>
         ${have != null ? `<div><span>In your wallet</span><b class="num ${have < budget ? "bad" : ""}">${fmt(have, rm.decimals)}</b></div>` : ""}
-        <div><span>Starts near slot</span><b class="num">${num(start)} <small class="note">${when(start)}</small></b></div>
-        <div><span>Ends near slot</span><b class="num">${num(start + len)} <small class="note">${when(start + len)}</small></b></div>
+        <div><span>Rate</span><b class="num">${fmt(rate, rm.decimals)} a slot <small class="note">(${num(len)} slots at ${clock.pace.toFixed(2)} s a slot)</small></b></div>
+        <div><span>Starts</span><b class="num">${when(start)} <small class="note">slot ${num(start)}</small></b></div>
+        <div><span>Ends</span><b class="num">${when(start + len)} <small class="note">slot ${num(start + len)}</small></b></div>
         <div><span>Precision (scale)</span><b class="num">${num(scale)}</b></div></div>
+        ${budget < total ? `<p class="note">The budget is a little under your total because the program pays a whole number of the token's smallest units per slot.</p>` : ""}
         <p class="note">The scale is ⌊(2^64 − 1) / budget⌋: rewards are handed out in steps of (total staked ÷ scale) units, and what a step cannot hand out is carried to the next.</p>
         ${have != null && have < budget ? `<div class="msg bad">This wallet does not hold the budget.</div>` : ""}`;
     }
-    if (!plan) $("oSum").innerHTML = why ? `<div class="msg">${esc(why)}</div>` : "";
+    if (!plan) put("oSum").innerHTML = why ? `<div class="msg">${esc(why)}</div>` : "";
     return plan;
   }
   async function sendOpen() {

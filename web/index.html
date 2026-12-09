@@ -262,6 +262,10 @@
   .drop:hover, .drop.over { border-color: var(--accent); color: var(--ink); }
   .drop b { color: var(--accent); font-weight: 600; }
   .field { display: grid; gap: 6px; }
+  .dhm { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .dhm label { display: grid; gap: 4px; min-width: 0; }
+  .dhm input { width: 100%; }
+  .dhm span { font-size: 12px; color: var(--ink-3); }
   .field label { font-size: 13px; color: var(--ink-3); font-weight: 500; }
   ol.steps { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; counter-reset: s; }
   ol.steps li { counter-increment: s; display: flex; gap: 10px; align-items: baseline; color: var(--ink-3); font-size: 14px; }
