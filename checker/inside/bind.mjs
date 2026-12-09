@@ -35,7 +35,7 @@ const SPECIAL = ['Nat', 'Nat.zero', 'Nat.succ', 'Nat.add', 'Nat.sub', 'Nat.mul',
   'Decidable', 'Decidable.isTrue', 'Decidable.isFalse', 'Decidable.decide', 'True', 'False', 'And', 'Or', 'Not', 'Iff', 'PUnit', 'Unit', 'Prod', 'Sigma', 'Subtype',
   'Lean.reduceBool', 'Lean.reduceNat', 'Lean.ofReduceBool', 'Lean.ofReduceNat', 'Lean.trustCompiler', 'sorryAx', 'lcProof', 'lcUnreachable', 'lcErased', 'lcAny'];
 const NATIVE = ['Lean.reduceBool', 'Lean.reduceNat'];
-export const LIMITS = { bytes: 256 << 20, line: 4 << 20, names: 4e6, levels: 2e6, exprs: 24e6, decls: 2e6, digits: 100000, render: 48 << 10, renderDepth: 160, adapterDecls: 2000 };
+export const LIMITS = { bytes: 256 << 20, line: 4 << 20, names: 2e6, levels: 1e6, exprs: 24e6, decls: 2e6, digits: 100000, render: 48 << 10, renderDepth: 160, adapterDecls: 2000 };
 
 class Refuse extends Error {}
 const refuse = (m) => { throw new Refuse(m); };
@@ -80,6 +80,9 @@ export async function read(path, { norm = null, maxBytes = LIMITS.bytes, maxLine
   const exprs = new Store(['kind', 'a', 'b', 'c', 'loose']); const lits = new Map();
   const decls = new Map(), order = [], used = new Uint8Array(1 << 16); let usedArr = used;
   const use = (n) => { if (n >= usedArr.length) { const b = new Uint8Array(Math.max(usedArr.length * 2, n + 1)); b.set(usedArr); usedArr = b; } usedArr[n] = 1; };
+  // a name and a level are written once (the exporter keeps a table of them; nanoda's reader refuses a second
+  // record of the same name, Lean's takes it: here it is refused, so that the two are never asked)
+  const once = new Set(), first = (h, what) => { const k = key(h); if (once.has(k)) refuse(`${what}: written twice`); once.add(k); return h; };
   const nh = createHash('sha256'); const out = []; let outLen = 0;
   const emit = (s) => { nh.update(s); nh.update('\n'); if (norm !== null) { out.push(s, '\n'); outLen += s.length + 1; if (outLen > 1 << 20) flush(); } };
   const flush = () => { if (out.length) { writeSync(norm, out.join('')); out.length = 0; outLen = 0; } };
@@ -125,13 +128,13 @@ export async function read(path, { norm = null, maxBytes = LIMITS.bytes, maxLine
       if ('str' in o) {
         const d = o.str;
         if (!keysAre(d, ['pre', 'str']) || !wellFormed(d.str) || d.str.length > 4096) refuse('name: {pre, str}');
-        nm(d.pre, 'name'); names.push(sha(TAG.str, names.hash(d.pre), Buffer.from(d.str, 'utf8')), d.pre); nameText.push(d.str);
+        nm(d.pre, 'name'); names.push(first(sha(TAG.str, names.hash(d.pre), Buffer.from(d.str, 'utf8')), 'a name'), d.pre); nameText.push(d.str);
         return emit(`{"in":${o.in},"str":{"pre":${d.pre},"str":${JSON.stringify(d.str)}}}`);
       }
       if ('num' in o) {
         const d = o.num;
         if (!keysAre(d, ['i', 'pre']) || !isIdx(d.i)) refuse('name: {pre, i}');
-        nm(d.pre, 'name'); names.push(sha(TAG.num, names.hash(d.pre), String(d.i)), d.pre); nameText.push(d.i);
+        nm(d.pre, 'name'); names.push(first(sha(TAG.num, names.hash(d.pre), String(d.i)), 'a name'), d.pre); nameText.push(d.i);
         return emit(`{"in":${o.in},"num":{"i":${d.i},"pre":${d.pre}}}`);
       }
       refuse('name: str or num');
@@ -139,14 +142,14 @@ export async function read(path, { norm = null, maxBytes = LIMITS.bytes, maxLine
     if (ks.length === 2 && 'il' in o) {
       if (o.il !== levels.n) refuse(`level index ${o.il}: expected ${levels.n}`);
       if (levels.n >= LIMITS.levels) refuse('too many levels');
-      if ('succ' in o) { lv(o.succ, 'succ'); levels.push(sha(TAG.succ, levels.hash(o.succ))); return emit(`{"il":${o.il},"succ":${o.succ}}`); }
+      if ('succ' in o) { lv(o.succ, 'succ'); levels.push(first(sha(TAG.succ, levels.hash(o.succ)), 'a level')); return emit(`{"il":${o.il},"succ":${o.succ}}`); }
       for (const k of ['max', 'imax']) if (k in o) {
         const a = o[k];
         if (!Array.isArray(a) || a.length !== 2) refuse(`${k}: two levels`);
-        lv(a[0], k); lv(a[1], k); levels.push(sha(TAG[k], levels.hash(a[0]), levels.hash(a[1])));
+        lv(a[0], k); lv(a[1], k); levels.push(first(sha(TAG[k], levels.hash(a[0]), levels.hash(a[1])), 'a level'));
         return emit(`{"il":${o.il},"${k}":[${a[0]},${a[1]}]}`);
       }
-      if ('param' in o) { realName(o.param, 'param'); levels.push(sha(TAG.param, names.hash(o.param))); return emit(`{"il":${o.il},"param":${o.param}}`); }
+      if ('param' in o) { realName(o.param, 'param'); levels.push(first(sha(TAG.param, names.hash(o.param)), 'a level')); return emit(`{"il":${o.il},"param":${o.param}}`); }
       refuse('level: succ, max, imax or param');
     }
     if (ks.length === 2 && 'ie' in o) {

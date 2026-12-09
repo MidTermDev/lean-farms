@@ -137,6 +137,15 @@ await crafted('a declaration left out (a core type)', /not declared in the expor
 await crafted('a declaration given twice', /declared twice: Demo\.adapter/, (E) => { const d = E.decl('def', 'Demo.adapter'); E.add({ def: { ...d } }); });
 await crafted('a constructor declared again as a definition', /declared twice: Nat\.zero/, (E) => { E.add({ def: { all: [E.idx('Nat.zero')], hints: 'abbrev', levelParams: [], name: E.idx('Nat.zero'), safety: 'safe', type: anyProp(E), value: anyProp(E) } }); });
 
+{
+  // a file that is consistent in itself, so that a kernel alone accepts it: the slot's own name, declared by the
+  // stranger as `True`, and a trivial proof. (Made from the Shadow case: its namespace `Fake` is taken away, so
+  // that `Fake.DemoSem.S1` is `DemoSem.S1`.) Only the comparison with the trusted table stops it.
+  const shadow = gunzipSync(readFileSync(fixture('case-Shadow')));
+  const t = edit((E) => { const real = E.lines.find((o) => o.str?.str === 'DemoSem' && o.str.pre === 0), fake = E.lines.find((o) => o.str?.str === 'Fake' && o.str.pre === 0), ds = E.lines.find((o) => o.str?.str === 'DemoSem' && o.str.pre === fake.in);
+    E.lines.find((o) => o.str?.str === 'S1' && o.str.pre === ds.in).str.pre = real.in; }, shadow);
+  await refused('the slot\'s name declared by the stranger as True, with a trivial proof (a file a kernel alone accepts)', file(t), /DemoSem\.S1 is not the pinned environment's declaration/);
+}
 // inductive blocks whose lists name something outside the block (a replay builds the kernel's declaration from them)
 await crafted('an inductive type that lists a pinned type as a member of its block', /an inductive block that is not self-contained: DemoSem\.Adapter/, (E) => { E.block('DemoSem.Adapter').types[0].all.push(E.idx('Nat')); });
 await crafted('an inductive type whose constructor list names a record that is not its constructor (the theorem)', /an inductive block that is not self-contained/, (E) => { E.block('DemoSem.Adapter').types[0].ctors.push(E.idx('Solution.target')); });
@@ -192,6 +201,8 @@ await crafted('an unknown record', /unknown record/, text + '{"instance":{"name"
 await crafted('an mdata record', /expression: unknown kind \(mdata\)/, edit((E) => { E.expr({ mdata: { data: {}, expr: 0 } }); }));
 await crafted('a record with a key too many', /name: \{pre, str\}/, edit((E) => { const o = E.lines.find((x) => x.in === 1); o.str.extra = 1; }));
 await crafted('a record with a key missing', /thm: \{all, levelParams, name, type, value\}/, edit((E) => { delete thm(E).all; }));
+await crafted('a name written twice (Lean\'s reader takes it, nanoda\'s does not)', /a name: written twice/, edit((E) => { const o = E.lines.find((x) => x.in === 3); E.raw.push(JSON.stringify({ in: E.lines.filter((x) => 'in' in x).length + 1, ...(o.str ? { str: o.str } : { num: o.num }) })); }));
+await crafted('a universe level written twice', /a level: written twice/, edit((E) => { E.raw.push(JSON.stringify({ il: E.lines.filter((x) => 'il' in x).length + 1, succ: 0 })); }));
 await crafted('an index as a string', /name index 1: expected 1|name index/, text.replace('{"in":1,', '{"in":"1",'));
 await crafted('an index left out (not dense)', /expression index \d+: expected \d+/, edit((E) => { const i = E.lines.findIndex((o) => o.ie === 7); E.lines.splice(i, 1); }));
 await crafted('a record that names a later one', /no such expression/, edit((E) => { const o = E.lines.find((x) => x.app); o.app.arg = 99999999; }));

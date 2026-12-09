@@ -977,7 +977,9 @@ file is read as a stream, never whole, and never with `eval` or an importer:
    among them: the exporter leaves it out), extra or missing keys, non-integer or negative indices, strings that
    are not well-formed Unicode, bytes that are not UTF-8, a last line that does not end: refused.
 3. Indices are dense and in order (names from 1, levels from 1, expressions from 0), so a record can only name
-   records before it, and no table can be forged by skipping or repeating an index.
+   records before it, and no table can be forged by skipping or repeating an index. A name and a universe level
+   are written once (as the exporter does): nanoda's reader stops on a second record of the same name, Lean's
+   takes it, and neither is asked.
 4. A name is declared at most once in the file (constructors and recursors included).
 5. Every name mentioned as a constant, as a projection's structure or as a member of an inductive block is declared
    in the file. An export that leaves a declaration out is refused here, not by a kernel's error.
@@ -1175,7 +1177,9 @@ the checker, its key, the backend or Docker.
   it is used as shipped.
 * *The readers agree.* The binding program and the two kernels each parse the normal form. The format is small
   and the normal form has one spelling, but that the three read every record alike is tested (the farm's seven
-  exports, the fixtures), not proven.
+  exports, the fixtures), not proven. One difference was found and closed (a repeated name record, rule 3). An
+  *expression* written twice is not refused here (the exporter's own notion of "the same expression" is not
+  reproduced); if a kernel's reader minds, that kernel refuses and so does the verdict.
 * *Trailing zeros.* The build's table is kept by the code's digest with trailing zeros trimmed, as the directory
   compares builds. Two deployments that differ only in zeros after the file share a table; the generator reads
   the file's own section table, so they decode alike unless a section lies in those zeros.
@@ -1188,19 +1192,20 @@ the checker, its key, the backend or Docker.
   exercised on the farm's seven real exports under the test flag (each binds to its slot, one adapter hash, both
   kernels accept: `node checker/test/data.mjs --farm DIR`).
 
-**Tests.** `node checker/test/bind.mjs` (no Docker, no Lean; 98 cases): the honest export and three honest
+**Tests.** `node checker/test/bind.mjs` (no Docker, no Lean; 101 cases): the honest export and three honest
 variants bind; every attack below is refused for the reason expected. From Lean builds (`test/fixtures/src`):
 `sorry`; the statement as an axiom; `native_decide`; a slot of the same last names in another namespace; a
 one-component name that reads like the slot's; the slot inside a larger statement; `ofBuild` of the prover's own
 program; a function of the prover's own in `ofBuild`'s place; a source statement; an adapter reading an `opaque`
-constant or a `partial` function; a universe-polymorphic theorem. By editing records: the slot, `ofBuild`, the
+constant or a `partial` function; a universe-polymorphic theorem. By editing records: the slot's name declared by the stranger as `True` with a trivial proof (a file that **both
+kernels accept** when run on it directly: only rule 8 stops it); the slot, `ofBuild`, the
 build, `Nat.add`, an inductive type, a recursor redefined under their names; `propext` with another type; a new
 axiom; the theorem as an axiom, a definition, an opaque constant; a declaration left out; a declaration given
 twice; inductive blocks whose lists reach outside the block; unsafe and partial declarations; a quotient of the stranger's; a specially treated name; `Bounty.Target`
 opaque or universe-polymorphic; the slot applied to one or three arguments or with a universe level; a loose bound
 variable; and malformed files: empty, not JSON, a last line that does not end, no meta line, another format or
 toolchain, unknown and `mdata` records, extra and missing keys, string, negative, fractional, forward and skipped
-indices, oversized numbers and numerals, a lone surrogate, invalid UTF-8, a line nested 10,000 deep, an over-long
+indices, a name or a level written twice, oversized numbers and numerals, a lone surrogate, invalid UTF-8, a line nested 10,000 deep, an over-long
 line, an over-size file, a gzip bomb, a truncated gzip; and two files spelled unlike the exporter (a repeated key;
 `1.0`, `0e0`, spaces, an escaped letter), which must give the exporter's own normal form.
 `node checker/test/data.mjs` (Docker): the standard's table made in the sandbox is the pinned one; preflights and
