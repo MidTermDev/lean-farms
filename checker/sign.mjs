@@ -10,6 +10,12 @@
 //   node sign.mjs kernels XS.ndjson SOLUTION.ndjson       → S3 only: leanchecker, nanoda, Compare (and con-ron)
 //   node sign.mjs verify SIGNED.json                      → checks a signed record or receipt
 //   node sign.mjs serve                                   → the loop over /internal/jobs?role=sign (§5.4)
+//   node sign.mjs preflight-data DESCRIPTOR.json          → signed preflight record of a standard-slot statement (§3.12)
+//
+// The data-only path (§3.12, data.mjs): a statement that is a descriptor (a standard's slot of a program's code on
+// chain) has no package, and a submission to its bounty is an export file, not sources. Nothing of either is built:
+// the allow-list does not apply to them. A job is on this path only if the descriptor it carries hashes to the
+// statement hash (for a check: the one on chain).
 //
 // Settings (environment): LPM_KEY (checker keypair file), LPM_CLUSTER (devnet), LPM_RPC, LPM_MARKET, LPM_CONFIG
 // (official config), LPM_REVEAL (R, seconds; 600), LPM_ENV (lean-4.36.0-kit-0.2.0), LPM_STATE (state dir: X_S cache,
@@ -18,13 +24,14 @@
 // allow-list file, or "open"; common.mjs). Under an allow-list a statement is built only if a listed wallet signed
 // its upload (the job's statement_auth), and a submission is checked only if a listed wallet signed its Submit; a
 // lapsed record (nothing built) is signed for anyone.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, appendFileSync, mkdtempSync, rmSync, copyFileSync, chmodSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, appendFileSync, mkdtempSync, rmSync, copyFileSync, chmodSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import * as C from './common.mjs';
 import * as Std from './standards.mjs';
-import { chainMatch as chainMatchOf } from '../server/programdata.mjs';
+import * as Data from './data.mjs';
+import { chainMatch as chainMatchOf, readProgram, digest } from '../server/programdata.mjs';
 
 const E = process.env;
 const cfg = {
@@ -208,6 +215,47 @@ function standardOf(files, out, xs, pinsBuild) {
   return { named: true };
 }
 
+// ---- preflight of a standard-slot statement (§3.12): no package, nothing of the sponsor's is built ----
+// The program's code is read from the chain here (or, in tests, from the fixture's `programs`); the statement names
+// it by hash, so a preflight is of the code on chain now. What is elaborated is the decoding OUR generator writes
+// from those bytes (data.mjs builtTable), in the sandbox, once per code.
+async function codeOnChain(program, url) {
+  if (E.LPM_CHAIN_FIXTURE) { const b = JSON.parse(readFileSync(E.LPM_CHAIN_FIXTURE, 'utf8')).programs?.[program]; return b ? Buffer.from(b, 'base64') : null; }
+  if (!url) C.fail('no RPC for the program\'s cluster');
+  return (await readProgram((m, p) => C.rpc(url, m, p), program, { keep: true, commitment: 'finalized' })).bytes ?? null;
+}
+export async function preflightData(desc) {
+  const started = now(), flags = [];
+  const base = { v: 1, kind: 'preflight', cluster: cfg.cluster, statement_hash: '', env_hash: envHash, build_hash: '', program: '', x_s_sha256: '',
+    kernel_print: '', flags, sanity: { satisfiable: false, discriminates: false }, tools: {}, chain_match: 'none', result: 'refused', reason: '' };
+  const done = (o) => {
+    const r = { ...base, ...o, started, finished: now(), checker_commit: commit(), prev: prevHash() };
+    return publish(Object.fromEntries((r.standard ? C.PREFLIGHT_KEYS_STD : C.PREFLIGHT_KEYS).map((k) => [k, r[k]]))).signed;
+  };
+  let d;
+  try { d = Data.descriptor(desc); } catch (e) { C.fail(`not a standard statement: ${e.message}`); } // (nothing to sign: it has no hash)
+  Object.assign(base, { statement_hash: Data.descriptorHash(d), build_hash: d.code_sha256, program: d.program });
+  let std;
+  try { std = Data.standard(d.standard); } catch (e) { return done({ reason: e.message }); }
+  if (d.env !== cfg.env) return done({ reason: `env ${d.env} is not ${cfg.env}` });
+  if (!std.data?.trusted || d.trusted !== std.data.trusted) return done({ reason: `trusted table ${d.trusted} is not the one pinned for ${d.standard}` });
+  if (!std.slots[d.slot]) return done({ reason: `${d.slot} is not a slot of ${d.standard}` });
+  const url = d.cluster === cfg.cluster ? cfg.rpc : d.cluster === cfg.otherCluster ? cfg.otherRpc : null;
+  if (!url && !E.LPM_CHAIN_FIXTURE) return done({ reason: `cluster ${d.cluster} is not read here` });
+  let code;
+  try { code = await codeOnChain(d.program, url); } catch (e) { C.fail(`chain: ${e.message}`); } // an infrastructure fault: no record, the job is tried again
+  if (!code) return done({ reason: 'no program with code at that address' });
+  const dg = digest(code);
+  if (dg.sha256 !== d.code_sha256 || dg.length !== d.code_length) return done({ chain_match: 'differs', flags: ['CHAIN_DIFFERS'], reason: `the code on chain (${dg.length} bytes, sha256 ${dg.sha256}) is not the code the statement names` });
+  base.chain_match = 'match';
+  try { const s = C.sbpfScan(code); if (s.version !== 3) flags.push(`NOT_SBPF_V3:${s.version}`); if (s.unmodelled.length) flags.push(`UNMODELLED_SYSCALL:${s.unmodelled.join(',')}`); } catch { flags.push('BAD_ELF'); }
+  if (d.adapter === 'any') flags.push('ANY_ADAPTER');
+  let built;
+  try { built = Data.builtTable(d.standard, code); } catch (e) { base.tools.decode = 'failed'; return done({ reason: e.message.slice(0, 400) }); }
+  base.tools.decode = 'ok';
+  return done({ result: 'ok', x_s_sha256: built.sha256, kernel_print: Data.statementText(std, d), standard: d.standard, slot: d.slot, level: 'bytecode', adapter: d.adapter });
+}
+
 // ---- the check (§3.5 S1-S5) ----
 export async function check(job, dir, { award = true } = {}) {
   const started = now();
@@ -246,6 +294,20 @@ export async function check(job, dir, { award = true } = {}) {
     rc.receipt.archive_sha256 !== rec.archive_sha256) return done('error', 'upload receipt missing or invalid');
   if (rc.receipt.uploaded > ch.submit.blockTime + cfg.R) return done('lapsed', 'uploaded after R');
   if (C.commitment(job.bounty, ch.submit.payee, rec.archive_sha256) !== ch.submit.commitment) return done('rejected', 'archive does not match the commitment');
+  // the data-only path: the bounty's statement (on chain) is the hash of the descriptor the job carries
+  if (job.descriptor) {
+    let d = null; try { d = Data.descriptor(job.descriptor); } catch {}
+    if (!d || Data.descriptorHash(d) !== b.statement_hash) return done('error', 'the descriptor is not the bounty\'s statement');
+    return checkData(d, f('archive.tar.gz'), rec, done);
+  }
+  // a source submission: before the archive's rules give a verdict, the statement must be known here as a package
+  // (its export kept from the preflight, or the package itself, by its hash): a job that carries neither the
+  // descriptor nor the package of the bounty's statement is a fault of whoever handed it out, not a rejection
+  const xsKept = existsSync(join(cfg.state, 'xs', `${b.statement_hash}.ndjson`));
+  if (!xsKept) {
+    let h = null; try { h = has('package.tar.gz') ? C.manifestHash(C.packageFiles(readFileSync(f('package.tar.gz')))) : null; } catch {}
+    if (h !== b.statement_hash) return done('error', 'the job carries neither the package nor the descriptor of the bounty\'s statement');
+  }
   try { C.archiveFiles(arc); } catch (e) { return done('rejected', `archive: ${e.message}`); }
   // the allow-list: from here on the statement and the submission are built or their exports run through the
   // kernels, so both must come from listed wallets. Not a verdict: nothing is signed, the job waits.
@@ -275,6 +337,50 @@ export async function check(job, dir, { award = true } = {}) {
   if (k.result !== 'accept') return done('rejected', k.reason);
   return done('accepted', '');
 }
+// A submission to a standard-slot bounty (§3.12): the upload is an export, read as data. Bound by inside/bind.mjs,
+// checked by both kernels (data.mjs checkExport); accepted when it proves the bounty's slot, of the decoding of
+// the code the statement names, with the adapter the statement fixes (or any). No allow-list: nothing is built.
+async function checkData(d, upload, rec, done) {
+  // the record's five more keys, in their place (CHECK_KEYS_STD)
+  const finish = (result, reason, bound = null, textSha = '') => {
+    const extra = { standard: d.standard, slot: bound?.slot ?? '', level: bound?.level ?? '', adapter: bound?.adapter ?? '', adapter_text_sha256: textSha };
+    const r = Object.fromEntries(C.CHECK_KEYS_STD.map((k) => [k, k in extra ? extra[k] : rec[k]]));
+    for (const k of Object.keys(rec)) delete rec[k];
+    Object.assign(rec, r);
+    return done(result, reason);
+  };
+  rec.build_hash = d.code_sha256;
+  if (statSync(upload).size > Data.LIMITS().exportGz) return finish('rejected', `the upload is over ${Data.LIMITS().exportGz} bytes`);
+  let built;
+  try {
+    const std = Data.standard(d.standard);
+    if (!std.data?.trusted || std.data.trusted !== d.trusted) return finish('error', 'the statement\'s trusted table is not this checker\'s');
+    built = Data.builtTableOf(d.standard, d.code_sha256);
+    if (!built) {
+      // the decoding is kept from the preflight; if it is gone, it is made again from the chain while the code is still there
+      const url = d.cluster === cfg.cluster ? cfg.rpc : d.cluster === cfg.otherCluster ? cfg.otherRpc : null;
+      const code = await codeOnChain(d.program, url);
+      if (!code || digest(code).sha256 !== d.code_sha256) return finish('error', 'the decoding of the statement\'s code is not kept here, and the chain has other code now');
+      built = Data.builtTable(d.standard, code);
+    }
+  } catch (e) { return finish('error', `decoding: ${e.message}`); }
+  const k = Data.checkExport(d.standard, upload, { built });
+  rec.tools = k.tools; rec.export_sha256 = k.norm_sha256;
+  const bound = k.bound?.ok ? k.bound : null;
+  rec.log_sha256 = C.hex(C.sha256(Buffer.from(k.log)));
+  writeFileSync(join(cfg.state, `${rec.log_sha256}.data.log`), k.log);
+  if (k.result === 'error') return finish('error', k.reason, bound);
+  if (k.result !== 'accept') return finish('rejected', k.reason, bound);
+  if (bound.slot !== d.slot) return finish('rejected', `the export proves slot ${bound.slot}; the bounty asks for ${d.slot}`, bound);
+  if (bound.level !== 'bytecode') return finish('rejected', 'not a statement about the bytes on chain', bound);
+  if (d.adapter !== 'any' && bound.adapter !== d.adapter) return finish('rejected', `the export's adapter is ${bound.adapter}; the bounty fixes ${d.adapter}`, bound);
+  // the adapter as the page shows it: a rendering of the kernel term by the binding program, kept by its hash
+  const text = Buffer.from(`${bound.adapter_term}\n\n${bound.adapter_text}${bound.adapter_cut ? '\n\n… (cut: the hash covers all of it)' : ''}\n`);
+  const textSha = C.hex(C.sha256(text));
+  writeFileSync(join(cfg.state, `${textSha}.adapter.txt`), text);
+  return finish('accepted', '', bound, textSha);
+}
+
 // S5: Award the lowest accepted index of a bounty once every lower index is resolved (rejected or lapsed by this
 // signer). Awards that landed are logged in state/awards.jsonl; this runs only for a bounty the check just read
 // OPEN, so an index awarded before was vetoed: it is never awarded again, and counts as resolved.
@@ -329,7 +435,8 @@ async function serve() {
       try {
         head = (await A.last()) ?? ZERO;
         let out;
-        if (job.type === 'preflight') {
+        if (job.type === 'preflight' && job.descriptor) await post(await preflightData(job.descriptor));
+        else if (job.type === 'preflight') {
           writeFileSync(join(dir, 'package.tar.gz'), await A.file(job.statement_file));
           await post(await preflight(join(dir, 'package.tar.gz'), job));
         } else {
@@ -347,6 +454,9 @@ async function serve() {
           }
           if (!out.signed) console.log(`job ${job.id}: ${out.waiting ? '' : 'error, not published: '}${out.record.reason}`);
           if (out.signed) {
+            // what a data-only record names by hash goes first: the kernels' log, the adapter's rendering
+            if (out.record.standard) for (const [h, kind, ext] of [[out.record.log_sha256, 'log', 'data.log'], [out.record.adapter_text_sha256, 'adapter', 'adapter.txt']])
+              if (h && existsSync(join(cfg.state, `${h}.${ext}`))) await A.putFile(kind, readFileSync(join(cfg.state, `${h}.${ext}`)));
             await post(out.signed);
             const a = await awardIfDue(out.record.bounty);
             if (a) console.log(`award ${out.record.bounty}: ${a.status}${a.index != null ? ` index ${a.index}` : ''}${a.reason ? ` (${a.reason})` : ''}${a.signature && a.status === 'sent' ? ` ${a.signature}` : ''}`);
@@ -364,6 +474,7 @@ async function serve() {
 const [cmd, a, b] = process.argv.slice(2);
 try {
   if (cmd === 'preflight') console.log(JSON.stringify(await preflight(a, b ? JSON.parse(readFileSync(b, 'utf8')) : {}), null, 1));
+  else if (cmd === 'preflight-data') console.log(JSON.stringify(await preflightData(JSON.parse(readFileSync(a, 'utf8'))), null, 1));
   else if (cmd === 'check') { const r = await check(JSON.parse(readFileSync(a, 'utf8')), b); console.log(JSON.stringify({ record: r.record, signed: r.signed, award: r.award }, null, 1)); process.exit(r.record.result === 'accepted' ? 0 : 1); }
   else if (cmd === 'kernels') { const k = kernels(a, b); console.log(k.log); console.log(JSON.stringify({ result: k.result, reason: k.reason, tools: k.tools })); process.exit(k.result === 'accept' ? 0 : 1); }
   else if (cmd === 'verify') {
@@ -371,5 +482,5 @@ try {
     const ok = s.receipt ? C.verifyReceipt(s, s.signer) : C.verifySigned(s);
     console.log(ok ? 'valid' : 'INVALID'); process.exit(ok ? 0 : 1);
   } else if (cmd === 'serve') await serve();
-  else { console.error('usage: node sign.mjs preflight PACKAGE [JOB.json] | check JOB.json DIR | kernels XS SOLUTION | verify SIGNED.json | serve'); process.exit(2); }
+  else { console.error('usage: node sign.mjs preflight PACKAGE [JOB.json] | preflight-data DESCRIPTOR.json | check JOB.json DIR | kernels XS SOLUTION | verify SIGNED.json | serve'); process.exit(2); }
 } catch (e) { console.error(`error: ${e.message}`); process.exit(1); }

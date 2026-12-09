@@ -194,6 +194,8 @@ export function createDirectory(ctx) {
   const textOf = (r) => { if (!parsed.has(r)) { let j = null; try { j = JSON.parse(r.text); } catch {} parsed.set(r, j || {}); } return parsed.get(r); };
   const builds = new Map(); // sha256 of a program.so → its digest (trailing zeros trimmed)
   function buildOf(st) {
+    // a standard-slot statement (§3.12) names the code by its digest: there is no file
+    if (st?.data) return { sha256: st.data.code_sha256, length: st.data.code_length, size: st.data.code_length };
     const f = st?.files?.find((x) => x.path === "program.so");
     if (!f) return null;
     if (!builds.has(f.sha256)) { const b = ctx.fileBytes(f.sha256); if (!b) return null; if (builds.size > 5000) builds.clear(); builds.set(f.sha256, digest(b)); }
@@ -218,6 +220,11 @@ export function createDirectory(ctx) {
       if (b.statement_hash !== r.statement_hash) continue;
       const st = ctx.statements.get(r.statement_hash), pfr = st?.preflight ? ctx.recordBy.get(st.preflight) : null, pf = pfr ? textOf(pfr) : null;
       if (!st || !pf || pf.result !== "ok" || pf.statement_hash !== r.statement_hash) continue; // proven, of a statement with no ok preflight: not shown as a property
+      // a standard-slot statement (§3.12): the statement itself names the program and its cluster, and the check
+      // record carries what the binding program bound the export to. Anything that does not agree is not a property.
+      const rc = st.data ? textOf(r) : null;
+      if (st.data && !(st.data.program === p.address && st.data.cluster === p.cluster && rc.standard === pf.standard && rc.slot === pf.slot && rc.level === "bytecode" && pf.level === "bytecode"
+        && /^[0-9a-f]{64}$/.test(rc.adapter || "") && (st.data.adapter === "any" || st.data.adapter === rc.adapter))) continue;
       seen.add(r.statement_hash);
       const flags = Array.isArray(pf.flags) ? pf.flags : [], build = buildOf(st);
       // a slot is the checker's tag, with the level it signed: what the slot is applied to (§9.4). "bytecode": the
@@ -237,7 +244,9 @@ export function createDirectory(ctx) {
         build_hash: subject === "bytecode" || (subject === "source" && build) ? st.buildHash : null,
         build: subject === "bytecode" || (subject === "source" && build) ? buildVerdict(f?.code, build) ?? "stale" : null, proven_at: r.at ?? null,
         // the instantiation: its hash as the checker signed it (standard statements), and the files the sponsor wrote
-        adapter: slot && typeof pf.adapter === "string" && /^[0-9a-f]{64}$/.test(pf.adapter) ? pf.adapter : null, files: statementFiles(st) };
+        // (data-only: the adapter is the one the accepted export was bound to, with its rendering's hash)
+        adapter: slot && rc ? rc.adapter : slot && typeof pf.adapter === "string" && /^[0-9a-f]{64}$/.test(pf.adapter) ? pf.adapter : null, files: statementFiles(st),
+        ...(rc && { data: true, adapter_text: /^[0-9a-f]{64}$/.test(rc.adapter_text_sha256 || "") ? rc.adapter_text_sha256 : null, adapter_fixed: st.data.adapter !== "any" }) };
       // a statement of a superseded standard stays in the record log and on the page, folded; it is no evidence
       // for the row (it counts for nothing: the standard in force replaced what it says)
       properties.push({ ...prop, counts: !old && propertyCounts(prop) });

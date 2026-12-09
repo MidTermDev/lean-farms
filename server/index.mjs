@@ -7,12 +7,19 @@
 //           POST /api/submissions/:bounty/:index/archive (a .tar.gz)          GET /api/verdicts?bounty=&after=
 //           GET  /api/verdicts/:hash  /api/logs/:hash  /api/archives/:sha256  /api/treasury   POST /api/rpc
 //           GET  /api/allowed?wallet=
+//           POST /api/standard-statements (JSON: a standard-slot statement, §3.12)   GET /api/adapters/:sha256
 //           GET  /api/programs  /api/programs/:address?cluster=   POST /api/programs (JSON: a listing)   (§9)
 //           POST /api/programs/:address/mints (JSON: { cluster, mint })
 //           GET  /api/farms   /api/farms/positions?owner=   /api/faucet?wallet=   POST /api/faucet (JSON: { wallet })                 (§9.10)
 // Internal (Authorization: Bearer CHECKER_TOKEN): GET /internal/jobs?role=build|sign&limit=  GET /internal/files/:sha256
 //           POST /internal/jobs/:id/export   POST /internal/jobs/:id/result   PUT /internal/allow   PUT /internal/programs
 //           GET /internal/faucet   POST /internal/faucet
+//
+// The data-only path (DESIGN.md §3.12): a standard-slot statement is a descriptor (web/src/standard.js), not a
+// package, and a submission to its bounty is an export file (gzip, EXPORT_MAX_GZ), not sources. Nothing of either is
+// built, so the allow-list does not apply to them; what bounds them is counted: descriptors per address and
+// waiting preflights (DATA_PREFLIGHTS_MAX), exports waiting per wallet (2) and in all (DATA_QUEUE_MAX), and a
+// wallet whose export was refused waits before its next one is taken (ten minutes, doubling, a day at most).
 //
 // The allow-list (DESIGN.md §3.11): every upload is stored, but a job for the checker is made, and handed out, only
 // when the wallets behind it are on the list: a statement package's by a signature over its statement hash (headers
@@ -41,6 +48,7 @@ import { gunzipSync } from "node:zlib";
 import { rpcClient, eventsOf, signer, checkRecord, signedBytes, sha256, verify58 } from "./chain.mjs";
 import * as M from "../web/src/market.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "../web/src/pkg.js";
+import { descriptor as descriptorOf, descriptorHash } from "../web/src/standard.js";
 import { startCranks } from "./crank.mjs";
 import { createDirectory, CLUSTERS } from "./programs.mjs";
 import { createFarms, farmTransaction } from "./farms.mjs";
@@ -72,6 +80,8 @@ const receiptKey = env.RECEIPT_KEY ? signer(/^[0-9a-f]{64}$/i.test(env.RECEIPT_K
   return signer(Buffer.from(readFileSync(f, "utf8").trim(), "hex"));
 })();
 const WAITING = "waiting for the checker (devnet beta: checking is by invitation)";
+// the data-only path's bounds (§3.12): what is left to abuse is the checker's time and this volume's space
+const DLIM = { exportGz: Number(env.EXPORT_MAX_GZ || 48 << 20), perWallet: 2, queue: Number(env.DATA_QUEUE_MAX || 32), preflights: Number(env.DATA_PREFLIGHTS_MAX || 16), backoff: Number(env.DATA_BACKOFF || 600) };
 const ALLOW_FIXED = env.ALLOW_LIST != null && env.ALLOW_LIST !== "";
 const ENVS = (() => {
   for (const f of [env.ENVS_FILE, new URL("../checker/envs.json", import.meta.url).pathname]) if (f && existsSync(f)) try { return JSON.parse(readFileSync(f, "utf8")); } catch {}
@@ -89,7 +99,7 @@ const S = {
   bounties: new Map(), // address → { address, post, account, lamports, vaultAmount, events: [], closed, topups: [] }
   subs: new Map(), // "bounty:index" → { bounty, index, prover, payee, commitment, sig, slot, time, upload, award }
   statements: new Map(), // statement_hash → { files, meta, buildHash, packageSha256, title, uploaded, preflight }
-  jobs: new Map(), records: [], recordBy: new Map(), logs: new Set(), seen: new Set(), cursors: {}, treasuryEvents: [],
+  jobs: new Map(), records: [], recordBy: new Map(), logs: new Set(), adapters: new Set(), seen: new Set(), cursors: {}, treasuryEvents: [],
   // the allow-list: null means no restriction; a Set, only its wallets (empty until the checker tells, or ALLOW_LIST)
   allow: env.ALLOW_LIST === "open" ? null : new Set(ALLOW_FIXED ? env.ALLOW_LIST.split(",").map((a) => a.trim()).filter(M.isKey) : []),
 };
@@ -119,6 +129,7 @@ function apply(x) {
       return;
     }
     case "log": S.logs.add(x.hash); return;
+    case "adapter": S.adapters.add(x.hash); return;
     case "allow": if (!ALLOW_FIXED) S.allow = new Set(x.wallets); return;
     default: if (!FARMS.apply(x)) DIR.apply(x);
   }
@@ -294,6 +305,7 @@ function subStatus(s, b) {
     const j = S.jobs.get(s.upload.job);
     if (v?.result === "error") return "retrying";
     if (!j) return "waiting"; // stored, no job: a wallet behind it is not on the allow-list (WAITING)
+    if (j.descriptor) return j.state === "queued" ? "revealed" : "checking"; // an export: nothing is built
     return j.state === "queued" ? (j.role === "sign" ? "built" : "revealed") : j.role === "build" ? "building" : "checking";
   }
   return s.time != null && now() >= s.time + R ? "lapsed" : "committed";
@@ -303,8 +315,8 @@ function subView(s, b) {
   const status = subStatus(s, b);
   return { index: s.index, prover: s.prover, payee: s.payee, commitment: s.commitment, sig: s.sig, slot: s.slot, time: s.time,
     reveal_by: s.time != null ? s.time + R : null, status, waiting: status === "waiting" ? WAITING : null,
-    archive_sha256: s.upload?.archive_sha256 ?? null, uploaded: s.upload?.uploaded ?? null, files: s.upload?.files ?? null,
-    verdict: v ? { hash: v.hash, result: v.result, reason: v.reason, log_sha256: v.log_sha256 } : null };
+    archive_sha256: s.upload?.archive_sha256 ?? null, uploaded: s.upload?.uploaded ?? null, files: s.upload?.files ?? null, export: s.upload?.export ?? null,
+    verdict: v ? { hash: v.hash, result: v.result, reason: v.reason, log_sha256: v.log_sha256, slot: v.slot ?? null, adapter: v.adapter ?? null, adapter_text_sha256: v.adapter_text_sha256 ?? null } : null };
 }
 /** What a statement is about (§6.7): the pinned build ("bytecode"), a program's Lean source ("source": a standard
  * statement the checker tagged so, §9.4) or a Lean model ("model"). The preflight's MODEL_LEVEL flag decides when
@@ -316,7 +328,7 @@ function statementView(hash) {
   const pf = st.preflight ? S.recordBy.get(st.preflight) : null;
   return { title: st.title, campaign: st.meta?.campaign ?? null, env: st.meta?.env ?? null, cluster: st.meta?.cluster ?? null, verify: st.meta?.verify ?? null,
     subject: subjectOf(st, pf), flags: pf?.flags ?? null, preflight: pf ? pf.hash : null, preflight_result: pf?.result ?? null,
-    waiting: !pf && !st.job ? WAITING : null };
+    data: st.data ?? null, waiting: !pf && !st.job && !st.data ? WAITING : null };
 }
 function bountyView(b, full = false) {
   const a = b.account || {}, p = b.post || {};
@@ -350,6 +362,8 @@ function configView() {
     admin: c?.admin ?? null, checker: c ? M.checkerAt(c, now()) : null, next_checker: c?.nextChecker ?? null, next_from: c?.nextFrom || null, fee_vault: c?.feeVault ?? null, lean_mint: c?.leanMint ?? null, lean_decimals: c?.leanDecimals ?? 6,
     delay: c?.delay ?? null, grace: c?.grace ?? null, reveal_window: R, environments: ENVS, listing_min: { sol: LISTING.sol.toString(), lean: LISTING.lean.toString() },
     checking: S.allow === null ? "open" : "allow-list", waiting_note: S.allow === null ? null : WAITING,
+    // the data-only path is open to anyone whatever the list says: an export is checked as data, nothing is built
+    data_checking: STANDARD && Object.keys(STANDARD.data).length ? "open" : "none", data_limits: { export_gz: DLIM.exportGz, waiting_per_wallet: DLIM.perWallet, waiting: DLIM.queue, backoff: DLIM.backoff },
     farm: FARMS.config(), receipt_key: receiptKey.publicKey, checker_commit: S.records.at(-1)?.checker_commit ?? null, indexed_through: S.indexedAt, records: S.records.length };
 }
 
@@ -371,6 +385,8 @@ const STANDARD = (() => {
     // checker: their statements are shown under their name, and fill no slot)
     const all = Object.entries(JSON.parse(readFileSync(f, "utf8"))), [id, s] = all[0], slotsOf = (x) => Object.fromEntries(Object.entries(x.slots).map(([k, v]) => [k, { title: v.title, text: v.text }]));
     return { id, title: s.title, pinned: Object.keys(s.files || {}).length > 0, paths: [...new Set(all.flatMap(([, x]) => Object.keys(x.files || {})))], slots: slotsOf(s),
+      // the data-only path (§3.12): the hash of each standard's trusted table, for those that have one pinned
+      trusted: s.data?.trusted ?? null, data: Object.fromEntries(all.filter(([, x]) => x.data?.trusted).map(([i, x]) => [i, { trusted: x.data.trusted, title: x.title, slots: slotsOf(x) }])),
       superseded: Object.fromEntries(all.slice(1).map(([i, x]) => [i, { title: x.title, slots: slotsOf(x) }])) };
   } catch {}
   return null;
@@ -415,8 +431,10 @@ const allowed = (wallet) => S.allow === null || (!!wallet && S.allow.has(wallet)
 const uploadMessage = (statementHash) => M.uploadMessage(CLUSTER, statementHash);
 /** The listed wallets that signed a statement's upload, with their signatures (all its signers when open). */
 const vouchers = (st) => Object.entries(st?.auth || {}).filter(([w]) => allowed(w)).map(([wallet, signature]) => ({ wallet, signature }));
-const statementAllowed = (st) => !!st && (S.allow === null || vouchers(st).length > 0);
-const submissionAllowed = (s) => allowed(s.prover) && statementAllowed(S.statements.get(statementOf(s.bounty)));
+// (a standard-slot statement is a descriptor: nothing of it is built, and nothing of an export submitted to its
+// bounty, so neither waits for the list)
+const statementAllowed = (st) => !!st && (!!st.data || S.allow === null || vouchers(st).length > 0);
+const submissionAllowed = (s) => { const st = S.statements.get(statementOf(s.bounty)); return st?.data ? !!s.upload?.export : allowed(s.prover) && statementAllowed(st); };
 function statementOf(addr) { const b = S.bounties.get(addr); return b?.account?.statementHash ?? b?.post?.statementHash ?? null; }
 /** May this job be handed to the checker now? (The list can shrink after a job was made.) A lapse job builds nothing. */
 function jobAllowed(j) {
@@ -430,14 +448,16 @@ function jobAllowed(j) {
 function queueAllowed() {
   for (const [hash, st] of S.statements) {
     if (st.job || !statementAllowed(st)) continue;
-    const job = newJob({ type: "preflight", role: "sign", statement_hash: hash, env: st.meta.env, env_hash: envHashOf(st.meta.env), package_sha256: st.packageSha256 });
+    const job = newJob({ type: "preflight", role: "sign", statement_hash: hash, env: st.meta.env, env_hash: envHashOf(st.meta.env), package_sha256: st.packageSha256, ...(st.data && { descriptor: st.data }) });
     record({ t: "stmt", s: { statementHash: hash, job: job.id } });
   }
   for (const [key, s] of S.subs) {
     if (!s.upload || s.upload.job || !submissionAllowed(s)) continue;
     const b = S.bounties.get(s.bounty), a = b?.account || {}, p = b?.post || {};
-    const job = newJob({ type: "check", role: "build", bounty: s.bounty, index: s.index, statement_hash: a.statementHash ?? p.statementHash, env_hash: a.envHash ?? p.envHash,
-      archive_sha256: s.upload.archive_sha256, upload_receipt: s.upload.receipt });
+    // an export goes to the signer as it is (no build host: nothing is built); sources go to the build host
+    const data = S.statements.get(a.statementHash ?? p.statementHash)?.data;
+    const job = newJob({ type: "check", role: data ? "sign" : "build", bounty: s.bounty, index: s.index, statement_hash: a.statementHash ?? p.statementHash, env_hash: a.envHash ?? p.envHash,
+      archive_sha256: s.upload.archive_sha256, upload_receipt: s.upload.receipt, ...(data && { descriptor: data, prover: s.prover }) });
     record({ t: "up", key, sub: s, job: job.id });
   }
 }
@@ -480,6 +500,51 @@ async function postStatement(bytes, wallet = null, signature = null) {
   return { statement_hash: pkg.statementHash, job: st.job, build_hash: st.buildHash, meta: st.meta, waiting: !st.job && !st.preflight ? WAITING : null };
 }
 
+/** A standard-slot statement (§3.12): a descriptor, no package. Taken from anyone: nothing of it is built. It must
+ * name a standard whose trusted table is pinned (and that table), one of its slots, a known environment, and a
+ * program listed in the directory on that cluster (listing reads the chain and has limits of its own). The
+ * checker's preflight reads the program's code itself. At most DATA_PREFLIGHTS_MAX such preflights wait at once. */
+function postStandardStatement(body) {
+  let d; try { d = descriptorOf(body); } catch (e) { throw refuse(400, e.message); }
+  const std = STANDARD?.data?.[d.standard];
+  if (!std) throw refuse(400, `no standard "${d.standard}" takes statements without a package here`);
+  if (d.trusted !== std.trusted) throw refuse(400, `trusted: the table pinned for ${d.standard} is ${std.trusted}`);
+  if (!std.slots[d.slot]) throw refuse(400, `slot: ${d.standard} has ${Object.keys(std.slots).join(", ")}`);
+  if (!ENVS.some((e) => e.name === d.env)) throw refuse(400, `env: unknown environment "${d.env}" (known: ${ENVS.map((e) => e.name).join(", ")})`);
+  if (!DIR.get(d.program, d.cluster)) throw refuse(400, `program: ${d.program} is not listed on ${d.cluster} (list it first: POST /api/programs)`);
+  const hash = descriptorHash(d);
+  if (!S.statements.has(hash)) {
+    const waiting = [...S.jobs.values()].filter((j) => j.type === "preflight" && j.descriptor && j.state !== "done").length;
+    if (waiting >= DLIM.preflights) throw refuse(503, "many statements are waiting for the checker: try again in a few minutes");
+    record({ t: "stmt", s: { statementHash: hash, data: d, files: [], meta: { version: 1, env: d.env, cluster: d.cluster, program: d.program, verify: null, campaign: std.title },
+      buildHash: d.code_sha256, packageSha256: null, title: `${d.slot} ${std.slots[d.slot].title}`, uploaded: now(), job: null, preflight: null, auth: {} } });
+  }
+  queueAllowed();
+  const st = S.statements.get(hash);
+  return { statement_hash: hash, job: st.job, build_hash: st.buildHash, descriptor: st.data, post: { statement_hash: hash, env_hash: envHashOf(d.env), build_hash: d.code_sha256, program_id: d.program } };
+}
+
+/** Exports waiting to be checked (stored, no final record yet): by this wallet, and in all. */
+function exportsWaiting(prover) {
+  let mine = 0, all = 0;
+  for (const s of S.subs.values()) {
+    if (!s.upload?.export) continue;
+    const v = verdictsOf(s.bounty, s.index).at(-1);
+    if (v && v.result !== "error") continue;
+    all++; if (s.prover === prover) mine++;
+  }
+  return { mine, all };
+}
+/** When a wallet may upload its next export: after a refused one it waits DATA_BACKOFF seconds, twice as long
+ * after each further refusal within a day (a day at most). 0: now. */
+function exportNotBefore(prover) {
+  const t = now(), mine = new Set([...S.subs.values()].filter((s) => s.prover === prover && s.upload?.export).map((s) => `${s.bounty}:${s.index}`));
+  const refused = S.records.filter((r) => r.kind === "check" && r.standard && r.result === "rejected" && r.at > t - 86400 && mine.has(`${r.bounty}:${r.index}`));
+  if (!refused.length) return 0;
+  const until = refused.at(-1).at + Math.min(86400, DLIM.backoff * 2 ** (refused.length - 1));
+  return until > t ? until : 0;
+}
+
 function getStatement(hash) {
   const st = S.statements.get(hash);
   if (!st) return null;
@@ -489,7 +554,7 @@ function getStatement(hash) {
     return { ...f, text: textual && hasFile(f.sha256) ? readFileSync(fileOf(f.sha256), "utf8") : null };
   });
   return { statement_hash: hash, files, meta: st.meta, build_hash: st.buildHash, title: st.title, uploaded: st.uploaded, job: st.job,
-    job_state: st.job ? S.jobs.get(st.job)?.state ?? null : pf ? null : "waiting", waiting: !pf && !st.job ? WAITING : null, signed_by: Object.keys(st.auth || {}),
+    job_state: st.job ? S.jobs.get(st.job)?.state ?? null : pf ? null : "waiting", waiting: !pf && !st.job ? WAITING : null, signed_by: Object.keys(st.auth || {}), data: st.data ?? null,
     preflight: pf ? recordView(pf) : null, kernel_print: pf?.kernel_print ?? null, subject: subjectOf(st, pf), flags: pf?.flags ?? null };
 }
 
@@ -507,14 +572,24 @@ async function postArchive(addr, index, bytes) {
   if (M.hex(M.commitment(addr, s.payee, sha)) !== s.commitment) throw refuse(400, "the archive does not match the commitment (a different file, or a different payee)");
   const t = now();
   if (s.time == null || t > s.time + R) throw refuse(410, "the reveal window of this submission has closed");
-  let files;
-  try { files = checkArchive(tarOf(bytes, LIMITS.archive)); } catch (e) { throw e.visitor ? e : refuse(400, e.message); }
+  let files = null;
+  const data = !!S.statements.get(statementOf(addr))?.data;
+  if (data) {
+    // a standard-slot bounty takes an export (§3.12), read here no further than its first two bytes: the checker
+    // reads it as data, in a sandbox. Bounds: two waiting per wallet, DATA_QUEUE_MAX in all, and the wait after a refusal.
+    if (!isGzip(bytes)) throw refuse(400, "this bounty takes an export file, gzip-compressed (scripts/lf-prove.mjs export)");
+    const wait = exportNotBefore(s.prover), q = exportsWaiting(s.prover);
+    if (wait) throw refuse(429, `an export of this wallet was refused: its next one is taken after ${new Date(wait * 1000).toISOString()} (check it first: scripts/lf-prove.mjs verify)`);
+    if (q.mine >= DLIM.perWallet) throw refuse(429, `${DLIM.perWallet} exports of this wallet are waiting to be checked`);
+    if (q.all >= DLIM.queue) throw refuse(503, "the checker's queue is full: try again in a few minutes, within the reveal window");
+  } else if (bytes.length > LIMITS.archive.gz) throw refuse(413, "an archive is at most 10 MB");
+  else try { files = checkArchive(tarOf(bytes, LIMITS.archive)); } catch (e) { throw e.visitor ? e : refuse(400, e.message); }
   putFile(bytes);
   // the receipt the signer checks the upload time by (§3.5 S1): its bytes are exactly this JSON, in this order
   const r = { v: 1, kind: "receipt", bounty: addr, index, archive_sha256: sha, uploaded: t };
   const receipt = { receipt: r, signature: M.b58encode(receiptKey.sign(signedBytes(sha256(Buffer.from(JSON.stringify(r))), "receipt"))), signer: receiptKey.publicKey };
   // stored; its job is made by queueAllowed, now or when the wallets behind it are on the allow-list
-  record({ t: "up", key: `${addr}:${index}`, sub: s, upload: { archive_sha256: sha, uploaded: t, files, receipt, job: null } });
+  record({ t: "up", key: `${addr}:${index}`, sub: s, upload: { archive_sha256: sha, uploaded: t, files, receipt, job: null, ...(data && { export: { size: bytes.length } }) } });
   queueAllowed();
   return S.subs.get(`${addr}:${index}`).upload.job ? receipt : { ...receipt, waiting: WAITING };
 }
@@ -547,6 +622,8 @@ function takeJobs(role, limit) {
   return out.map((j) => ({ id: j.id, type: j.type, bounty: j.bounty, index: j.index, statement_hash: j.statement_hash, env_hash: j.env_hash, env: j.env ?? null,
     archive_sha256: j.archive_sha256, upload_receipt: j.upload_receipt, statement_file: j.package_sha256 ?? S.statements.get(j.statement_hash)?.packageSha256 ?? null,
     export_sha256: j.export_sha256 ?? null, log_sha256: j.log_sha256 ?? null, exit_code: j.exit_code ?? null, lapsed: !!j.lapsed,
+    // a standard-slot statement travels whole (the checker hashes it itself); a lapse of such a bounty carries it too
+    ...(S.statements.get(j.statement_hash)?.data && { descriptor: S.statements.get(j.statement_hash).data }),
     statement_auth: vouchers(S.statements.get(j.statement_hash)) }));
 }
 
@@ -605,7 +682,11 @@ function postResult(job, body) {
   if (r.kind === "preflight" && r.statement_hash !== job.statement_hash) throw refuse(400, "the record is about another statement");
   record({ t: "rec", r: { hash, text, signature: body.signature, signed: true, kind: r.kind, result: r.result ?? null, reason: r.reason ?? null,
     bounty: r.bounty ?? null, index: r.index ?? null, statement_hash: r.statement_hash ?? null, log_sha256: r.log_sha256 ?? null, kernel_print: r.kernel_print ?? null,
-    subject: r.subject ?? null, flags: r.flags ?? null, build_hash: r.build_hash ?? null, standard: r.standard ?? null, slot: r.slot ?? null, level: r.level ?? null, checker_commit: r.checker_commit ?? null, at: now() } });
+    subject: r.subject ?? null, flags: r.flags ?? null, build_hash: r.build_hash ?? null, standard: r.standard ?? null, slot: r.slot ?? null, level: r.level ?? null,
+    adapter: r.adapter ?? null, adapter_text_sha256: r.adapter_text_sha256 ?? null, checker_commit: r.checker_commit ?? null, at: now() } });
+  // a refused export is not kept (up to 48 MB each): the record names it by hash, and its prover has the file
+  if (r.kind === "check" && r.result === "rejected" && job.descriptor && job.archive_sha256 && ![...S.subs.values()].some((x) => x.upload?.archive_sha256 === job.archive_sha256 && !(x.bounty === job.bounty && x.index === job.index)))
+    try { unlinkSync(fileOf(job.archive_sha256)); } catch {}
   if (r.result === "error" && job.attempts < 5) updateJob(job, { state: "queued", attempts: job.attempts + 1, not_before: now() + 300 });
   else updateJob(job, { state: "done", finished: now() });
   return { ok: true, hash };
@@ -832,9 +913,25 @@ async function route(req, res, url, ip) {
     if (!isGzipType(req)) return send(res, 415, { error: "Content-Type: application/gzip" });
     if (!attempt(ip, 30)) return send(res, 429, { error: "too many uploads from here: wait a few minutes" });
     if (!slot(uploads, ip, res, 4, 1)) return send(res, 503, { error: "busy: try again in a moment" });
-    const body = await readBody(req, LIMITS.archive.gz, 120000);
-    if (body == null) return send(res, 413, { error: "an archive is at most 10 MB" });
+    // a standard-slot bounty takes an export (up to EXPORT_MAX_GZ, five minutes to arrive); any other, an archive
+    const data = !!S.statements.get(statementOf(m[1]))?.data;
+    const body = await readBody(req, data ? DLIM.exportGz : LIMITS.archive.gz, data ? 300000 : 120000);
+    if (body == null) return send(res, 413, { error: data ? `an export is at most ${DLIM.exportGz >> 20} MB compressed` : "an archive is at most 10 MB" });
     return send(res, 200, await postArchive(m[1], Number(m[2]), body));
+  }
+  if (p === "/api/standard-statements" && req.method === "POST") {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "Content-Type: application/json" });
+    const raw = await readBody(req, 2048, 10000);
+    if (raw == null) return send(res, 413, { error: "too large" });
+    let body; try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
+    // each new statement is a preflight on the checker (a chain read; a decoding, once per program's code)
+    if (!attempt(`std|${ip}`, 12)) return send(res, 429, { error: "too many statements from here: wait a few minutes" });
+    return send(res, 200, postStandardStatement(body));
+  }
+  if ((m = /^\/api\/adapters\/([0-9a-f]{64})$/.exec(p)) && get) {
+    // an adapter as the binding program rendered it from the kernel term (text; the record names it by this hash)
+    if (!S.adapters.has(m[1]) || !hasFile(m[1])) return send(res, 404, { error: "no such adapter text" });
+    return send(res, 200, readFileSync(fileOf(m[1])), "text/plain; charset=utf-8", "public, max-age=31536000, immutable");
   }
   if (p === "/api/verdicts" && get) {
     // after=<hash>: the records after that one, oldest first (after=000…0: from the first), a page at a time;
@@ -959,6 +1056,16 @@ async function route(req, res, url, ip) {
       let body; try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
       dirCache.at = 0;
       return send(res, 200, DIR.set(body));
+    }
+    if (p === "/internal/files" && req.method === "POST") {
+      // a small file a data-only record names by hash: the kernels' log of a check, or an adapter's rendering
+      const kind = q.get("kind");
+      if (kind !== "log" && kind !== "adapter") return send(res, 400, { error: "kind=log|adapter" });
+      const raw = await readBody(req, 1 << 20, 60000);
+      if (raw == null) return send(res, 413, { error: "too large" });
+      const h = putFile(raw);
+      record({ t: kind, hash: h });
+      return send(res, 200, { ok: true, sha256: h });
     }
     if ((m = /^\/internal\/files\/([0-9a-f]{64})$/.exec(p)) && get) {
       if (!hasFile(m[1])) return send(res, 404, { error: "no such file" });

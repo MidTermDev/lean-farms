@@ -191,8 +191,11 @@ export const PREFLIGHT_KEYS = ['v', 'kind', 'cluster', 'statement_hash', 'env_ha
 // slot, the level (what the slot is applied to: "bytecode", the pinned build; "source", a Lean source; "model")
 // and the hash of the instantiation (the adapter); every other record is as before
 export const PREFLIGHT_KEYS_STD = PREFLIGHT_KEYS.flatMap((k) => (k === 'chain_match' ? [k, 'standard', 'slot', 'level', 'adapter'] : [k]));
+// a check record of the data-only path (§3.12) carries five more keys, after tools: what the binding program bound the
+// export to (the standard, the slot, the level, the adapter's hash) and the hash of the adapter's rendering
+export const CHECK_KEYS_STD = CHECK_KEYS.flatMap((k) => (k === 'tools' ? [k, 'standard', 'slot', 'level', 'adapter', 'adapter_text_sha256'] : [k]));
 export function recordBytes(rec) {
-  const keys = rec.kind === 'check' ? CHECK_KEYS : rec.kind === 'preflight' ? ('standard' in rec ? PREFLIGHT_KEYS_STD : PREFLIGHT_KEYS) : fail('record kind');
+  const keys = rec.kind === 'check' ? ('standard' in rec ? CHECK_KEYS_STD : CHECK_KEYS) : rec.kind === 'preflight' ? ('standard' in rec ? PREFLIGHT_KEYS_STD : PREFLIGHT_KEYS) : fail('record kind');
   if (Object.keys(rec).join() !== keys.join()) fail(`record keys must be, in order: ${keys.join(',')}`);
   return Buffer.from(JSON.stringify(rec), 'utf8');
 }
@@ -374,6 +377,7 @@ export async function submitOnChain({ rpc: url, market, fixture }, bounty, index
 //        checker} → {ok, hash}
 //   GET  /api/verdicts?limit=1                   → {last}: the hash the next record must chain onto
 //   PUT  /internal/allow             JSON {wallets: [base58]}: the allow-list as this checker reads it (LPM_ALLOW)
+//   POST /internal/files?kind=log|adapter   application/octet-stream (≤ 1 MiB) → {sha256}: a file a record names by hash
 // A request that fails in transport (a dropped keep-alive connection) is tried again, three times at most.
 /** The bearer token: LPM_TOKEN, or the contents of the file LPM_TOKEN_FILE (so that it sits in no unit file). */
 export const apiToken = () => process.env.LPM_TOKEN || (process.env.LPM_TOKEN_FILE ? readFileSync(process.env.LPM_TOKEN_FILE, 'utf8').trim() : '') || fail('LPM_TOKEN (or LPM_TOKEN_FILE) is not set');
@@ -399,6 +403,8 @@ export function api(base, token) {
     postResult: async (id, signed) => (await call('POST', `/internal/jobs/${id}/result`, JSON.stringify(signed), { 'content-type': 'application/json' })).json(),
     last: async () => (await (await call('GET', '/api/verdicts?limit=1')).json()).last,
     allow: async (wallets) => (await call('PUT', '/internal/allow', JSON.stringify({ wallets }), { 'content-type': 'application/json' })).json(),
+    // a small file the records name by hash (a check's log, an adapter's rendering): kind is "log" or "adapter"
+    putFile: async (kind, bytes) => { const r = await (await call('POST', `/internal/files?kind=${kind}`, bytes, { 'content-type': 'application/octet-stream' })).json(); if (r.sha256 !== hex(sha256(bytes))) fail('the backend stored other bytes'); return r.sha256; },
   };
 }
 

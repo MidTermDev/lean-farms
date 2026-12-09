@@ -20,6 +20,7 @@ import * as C from './common.mjs';
 import * as Std from './standards.mjs';
 import { VERSION as BIND_VERSION } from './inside/bind.mjs';
 import { digest } from '../server/programdata.mjs';
+import * as S from '../web/src/standard.js';
 
 const E = process.env;
 const num = (v, d) => (Number(v) > 0 ? Number(v) : d);
@@ -36,29 +37,9 @@ const sh256 = (b) => C.hex(C.sha256(b));
 
 // ------------------------------------------------------------------ the statement: a descriptor, not a package
 
-export const DESCRIPTOR_KEYS = ['v', 'kind', 'standard', 'trusted', 'slot', 'cluster', 'program', 'code_sha256', 'code_length', 'adapter', 'env'];
-const HEX = /^[0-9a-f]{64}$/;
 /** A standard-slot statement (the whole of it): which standard and slot, of which program's code, with which
- * adapter ("any": the prover's). Returns the canonical object, or throws. `trusted` is the hash of the standard's
- * trusted table, so the statement hash fixes every definition the slot is made of; `code_sha256` and `code_length`
- * are of the program's code on chain with trailing zeros trimmed (the directory's digest). */
-export function descriptor(d) {
-  if (!d || typeof d !== 'object' || Object.keys(d).some((k) => !DESCRIPTOR_KEYS.includes(k))) C.fail(`a standard statement's fields are ${DESCRIPTOR_KEYS.join(', ')}`);
-  const out = { v: 1, kind: 'standard-slot', standard: String(d.standard), trusted: String(d.trusted), slot: String(d.slot), cluster: String(d.cluster), program: String(d.program),
-    code_sha256: String(d.code_sha256), code_length: d.code_length, adapter: String(d.adapter), env: String(d.env) };
-  if ((d.v ?? 1) !== 1 || (d.kind ?? 'standard-slot') !== 'standard-slot') C.fail('v 1, kind standard-slot');
-  if (!ID.test(out.standard) || !/^[A-Za-z0-9_]{1,16}$/.test(out.slot) || !ID.test(out.env)) C.fail('standard, slot, env: names');
-  if (!['mainnet-beta', 'devnet'].includes(out.cluster)) C.fail('cluster: mainnet-beta or devnet');
-  C.b58dec(out.program);
-  if (!HEX.test(out.trusted) || !HEX.test(out.code_sha256)) C.fail('trusted, code_sha256: 64 hex digits');
-  if (!Number.isSafeInteger(out.code_length) || out.code_length <= 0) C.fail('code_length: a positive integer');
-  if (out.adapter !== 'any' && !HEX.test(out.adapter)) C.fail('adapter: 64 hex digits, or "any"');
-  return out;
-}
-export const descriptorBytes = (d) => Buffer.from(JSON.stringify(descriptor(d)));
-/** statement_hash of a standard-slot statement: sha256 over a domain line and the descriptor's canonical JSON (a
- * package's statement hash is over lines "<sha256>  <path>", which this can never be). */
-export const descriptorHash = (d) => sh256(Buffer.concat([Buffer.from('lean-farms standard statement v1\n'), descriptorBytes(d)]));
+ * adapter. The one format is web/src/standard.js (the app, the backend and the prover's tool use the same). */
+export const descriptor = S.descriptor, descriptorHash = S.descriptorHash;
 /** The statement in words, for a record's `kernel_print`: fixed text from the standard's own names. */
 export function statementText(std, d) {
   const prog = std.build.of ? `(${std.build.of} ${std.build.const})` : std.build.const;
@@ -138,6 +119,12 @@ export function builtTable(id, code) {
     copyFileSync(b.file('out/built.table'), f + '.part'); renameSync(f + '.part', f);
     return { path: f, sha256: tableHash(f), code: dg };
   } finally { b.done(); rmSync(src, { recursive: true, force: true }); rmSync(tb, { recursive: true, force: true }); }
+}
+
+/** The kept table of the decoding of the code with that hash (trailing zeros trimmed), or null. */
+export function builtTableOf(id, codeSha256) {
+  const t = trustedTable(id), f = join(state(), 'built', `${t.sha256.slice(0, 16)}-${codeSha256}.table`);
+  return /^[0-9a-f]{64}$/.test(codeSha256) && existsSync(f) ? { path: f, sha256: tableHash(f) } : null;
 }
 
 // ------------------------------------------------------------------ the check of an export
