@@ -1,10 +1,14 @@
 /-
 What `Bounty.Target` is an application of (DESIGN.md §9.4), for the recognition of standard statements. Trusted
 checker code, run inside the sandbox only; it prints one line of JSON:
-  {"head": NAME, "head_module": NAME|null, "args": [{"const": NAME|null, "module": NAME|null}, ...]}
+  {"head": NAME, "head_module": NAME|null, "args": [ARG, ...]}
+  ARG = {"const": NAME|null, "module": NAME|null}                      a constant applied to nothing, or neither
+      | {"const": null, "module": null, "app": {"head": NAME, "head_module": NAME|null, "args": [{"const", "module"}, ...]}}
 where a NAME is the list of a name's components (strings, or numbers), so that no escaping can make two names look
 alike; "head" is the constant at the head of the definition's value (null: the value is not an application of a
-constant), and each argument is named when it is a constant applied to nothing.
+constant), and each argument is named when it is a constant applied to nothing. An argument that is itself a
+constant applied to arguments is reported one level deep ("app"): a standard may take its program as
+`ofBuild Spec.Built.prog` or `ofSource entrypoint`, and which of the two it is decides the property's level.
 
   lean --run Standard.lean env             the built `Bounty` library (run under `lake env`): with the module that
                                            declares each constant
@@ -23,11 +27,17 @@ def nameJson (n : Name) : Json :=
 def report (value : Expr) (moduleOf : Name → Option Name) : Json :=
   let v := value.consumeMData
   let modJson (n : Name) : Json := match moduleOf n with | some m => nameJson m | none => Json.null
+  let leaf (a : Expr) : Json := match a.consumeMData with
+    | .const c _ => Json.mkObj [("const", nameJson c), ("module", modJson c)]
+    | _ => Json.mkObj [("const", Json.null), ("module", Json.null)]
   match v.getAppFn.consumeMData with
   | .const h _ =>
-    let args := v.getAppArgs.map fun a => match a.consumeMData with
-      | .const c _ => Json.mkObj [("const", nameJson c), ("module", modJson c)]
-      | _ => Json.mkObj [("const", Json.null), ("module", Json.null)]
+    let args := v.getAppArgs.map fun a =>
+      let a := a.consumeMData
+      match a, a.getAppFn.consumeMData with
+      | .app .., .const f _ => Json.mkObj [("const", Json.null), ("module", Json.null),
+          ("app", Json.mkObj [("head", nameJson f), ("head_module", modJson f), ("args", Json.arr (a.getAppArgs.map leaf))])]
+      | _, _ => leaf a
     Json.mkObj [("head", nameJson h), ("head_module", modJson h), ("args", Json.arr args)]
   | _ => Json.mkObj [("head", Json.null), ("head_module", Json.null), ("args", Json.arr #[])]
 

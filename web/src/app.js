@@ -8,6 +8,7 @@ import { Connection, Keypair, PublicKey, SystemProgram, Transaction, Transaction
 import { getWallets } from "@wallet-standard/app";
 import * as M from "./market.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "./pkg.js";
+import { farmPage } from "./farmpage.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
 const cfg = window.LPM || {};
@@ -74,7 +75,8 @@ const explorer = (kind, id) => `https://solscan.io/${kind}/${id}${C.cluster === 
 const acctLink = (a) => (a ? `<a href="${explorer("account", a)}" target="_blank" rel="noopener"><code>${short(a)}</code></a>` : "–");
 const txLink = (s, text = "tx") => (s ? `<a href="${explorer("tx", s)}" target="_blank" rel="noopener">${text}</a>` : "");
 const pill = (s) => `<span class="pill ${esc(s)}">${esc(s)}</span>`;
-const kindChip = (subject) => (subject === "bytecode" ? `<span class="chip bytecode" title="About the deployed build">bytecode</span>` : `<span class="chip model" title="About a Lean model of the program">model-level</span>`);
+const kindChip = (subject) => (subject === "bytecode" ? `<span class="chip bytecode" title="About the deployed build">bytecode</span>`
+  : subject === "source" ? `<span class="chip source" title="About the program's Lean source, not the deployed build">source level</span>` : `<span class="chip model" title="About a Lean model of the program">model-level</span>`);
 const envName = (h) => C.environments?.find((e) => e.env_hash === h)?.name || (h ? shortHash(h) : "–");
 
 const FLAGS = {
@@ -170,6 +172,10 @@ function explain(e) {
   const m = String(e?.message || e);
   if (/reject|denied|cancel/i.test(m)) return "You cancelled it in your wallet.";
   const c = /custom program error: 0x([0-9a-f]+)/i.exec(m);
+  if (c && viewOf()[0] === "farm") {
+    const n = parseInt(c[1], 16), why = FARM.explainError(n);
+    return n === 1 ? "Refused with code 1: the token program found too few tokens in the account, or (the farm program's code 1) that vault is not this farm's." : why ? `The farm program refused it: ${why}.` : `Refused with code ${n} (the token program's, or a runtime check of the farm program).`;
+  }
   if (c && M.MARKET_ERRORS[parseInt(c[1], 16)]) return `The market refused it: ${M.MARKET_ERRORS[parseInt(c[1], 16)]}.`;
   if (/insufficient (funds|lamports)/i.test(m)) return "Not enough SOL in the wallet.";
   return m.slice(0, 300);
@@ -304,6 +310,8 @@ function renderBounty() {
   const band = subject === "bytecode"
     ? `<div class="kindband"><span class="chip bytecode">bytecode</span><div><b>A statement about the deployed build.</b><p>It speaks of the exact <code>program.so</code> whose sha256 is pinned in the bounty (<code>${shortHash(b.build_hash)}</code>), under the kit's sBPF v3 model.
        ${chainMatch === "match" ? "At preflight the program on chain was this build, followed by zeros." : chainMatch === "differs" ? '<span class="bad">At preflight the program on chain was not this build.</span>' : "The program on chain was not compared at preflight."} An upgrade later does not change what the statement is about.</p></div></div>`
+    : subject === "source" ? `<div class="kindband model"><span class="chip source">source level</span><div><b>A statement about the program's Lean source, not the deployed bytes.</b><p>A slot of the standard applied to a Lean source (<code>ofSource</code>). A proof shows the source has the property; it does not show that a compiled program does what the source says, and it never counts towards the top tier.
+       ${b.build_hash ? `The package pins build <code>${shortHash(b.build_hash)}</code> beside it, so that the directory can say whether the program on chain is that build${chainMatch === "match" ? " (at preflight it was)" : chainMatch === "differs" ? ' (<span class="bad">at preflight it was not</span>)' : ""}.` : ""}</p></div></div>`
     : `<div class="kindband model"><span class="chip model">model-level</span><div><b>A statement about a Lean model, not the deployed bytes.</b><p>A proof shows the model has the property. Whether the model matches the program on chain is the sponsor's argument (see the README${st?.meta?.verify ? " and the verified build it links" : ""}); the checker does not check it.</p></div></div>`;
   const aw = b.award_time ? b.award_time + (b.delay || 0) : null;
   const clocks = b.state === "closed" ? `<div class="clock"><span>Closed</span><b>${date(b.closed?.time)} ${txLink(b.closed?.sig)}</b></div>` : [
@@ -675,7 +683,9 @@ function buildFact(p) {
   if (p.build_match === "differs") return ["bad", "Differs", "Statements pin a build for this program, and the code on chain is not it."];
   return ["none", "No build pinned", "No statement pins a build for this program yet."];
 }
-const slotStrip = (p) => `<span class="slots">${Object.entries(p.slots || {}).map(([n, v]) => `<span class="slot ${v ? esc(v.level) : ""}" title="${esc(n)}: ${esc(dir.standard?.slots?.[n]?.title || "")}${v ? ` · proven (${v.level === "bytecode" ? "bytecode" : "model-level"})` : " · not proven"}">${esc(n)}</span>`).join("")}</span>`;
+const slotStrip = (p) => `<span class="slots">${Object.entries(p.slots || {}).map(([n, v]) => `<span class="slot ${v ? esc(v.level) : ""}" title="${esc(n)}: ${esc(dir.standard?.slots?.[n]?.title || "")}${v ? ` · proven (${v.level === "bytecode" ? "of the bytecode" : v.level === "source" ? "of the Lean source, not of the deployed bytes" : "model-level"})` : " · not proven"}">${esc(n)}</span>`).join("")}</span>`;
+/** Is this row the reference farm's program (the one whose app is a page of this site)? A label, not evidence. */
+const isRefFarm = (p) => !!C.farm?.program && p.address === C.farm.program && p.cluster === C.cluster;
 const escrowText = (p) => [BigInt(p.escrow?.sol || 0) ? `${fmt(p.escrow.sol, "sol", 2)} SOL` : "", BigInt(p.escrow?.lean || 0) ? `${fmt(p.escrow.lean, "lean", 0)} $LEAN` : ""].filter(Boolean).join(" · ");
 
 async function loadDir(force = false) {
@@ -685,9 +695,9 @@ async function loadDir(force = false) {
   return dir;
 }
 function dirRow(p) {
-  const [fc, fw] = frozenFact(p.facts), [bc, bw] = buildFact(p), n = p.counts?.slots ?? 0, custom = (p.counts?.bytecode ?? 0) + (p.counts?.model ?? 0) - n;
+  const [fc, fw] = frozenFact(p.facts), [bc, bw] = buildFact(p), n = p.counts?.slots ?? 0, custom = (p.counts?.bytecode ?? 0) + (p.counts?.source ?? 0) + (p.counts?.model ?? 0) - n;
   return `<a class="drow" href="${progHref(p)}">
-    <div class="title"><b class="mono">${mid(p.address)}</b><div class="meta">${selfName(p)}${clusterChips(p.cluster)}</div></div>
+    <div class="title"><b class="mono">${mid(p.address)}</b><div class="meta">${selfName(p)}${clusterChips(p.cluster)}${isRefFarm(p) ? '<span class="chip" title="The Lean Farms reference farm: devnet beta, test tokens only; under review">reference farm · under review</span>' : ""}</div></div>
     <div><span class="k">tier</span><span class="tier ${esc(p.tier)}">${TIER[p.tier] || esc(p.tier)}</span></div>
     <div><span class="k">code</span><span class="fact ${fc}">${fw}</span>${(p.warnings || []).map((w) => `<small class="bad">${esc(WARN[w] || w)}</small>`).join("")}</div>
     <div><span class="k">build</span><span class="fact ${bc}">${bw}</span></div>
@@ -762,12 +772,13 @@ function renderProgram() {
   const propRow = (x) => {
     const st = dir.standard?.slots?.[x.slot];
     const bad = x.flags.filter((fl) => /^(TRIVIAL|REFUTED)/.test(fl));
-    return `<div class="prop"><span class="slot ${x.counts ? (x.subject === "bytecode" ? "bytecode" : "model") : ""}">${x.slot ? esc(x.slot) : "+"}</span>
+    return `<div class="prop"><span class="slot ${x.counts ? esc(x.subject) : ""}">${x.slot ? esc(x.slot) : "+"}</span>
       <div><b>${esc(x.title)}</b>${x.slot ? `<p>${esc(st?.text || "")}</p>` : `<p>A custom property, in its sponsor's words. Read the statement for what it says.</p>`}
         ${(x.files || []).some((fl) => fl.path === "Bounty.lean") ? `<details class="file"><summary>The statement as written (<code>Bounty.lean</code>)${x.slot ? "" : ` and ${Math.max(0, x.files.length - 1)} more file${x.files.length === 2 ? "" : "s"}`}</summary>${(x.slot ? x.files.filter((fl) => fl.path === "Bounty.lean") : x.files).map((fl) => `<p class="note"><code>${esc(fl.path)}</code></p>${fl.text != null ? `<pre class="src">${esc(fl.text)}</pre>` : ""}`).join("")}</details>` : ""}
         <div class="links"><a href="#b/${esc(x.bounty)}">The statement and its bounty</a><button class="linkbtn" data-record="${esc(x.record)}">Signed record of the check</button><button class="linkbtn" data-record="${esc(x.preflight)}">Signed preflight</button>
           ${x.flags.map((fl) => `<span class="flag ${/^(TRIVIAL|REFUTED|CHAIN_DIFFERS)/.test(fl) ? "bad" : ""}" title="${esc((FLAGS[fl.split(":")[0]] || ["", ""])[1])}">${esc(fl.split(":")[0])}</span>`).join("")}</div>
-        ${x.build === "stale" ? `<p class="bad">Stale: this was proven of build <code>${shortHash(x.build_hash)}</code>, and the code on chain is not that build. It does not count.</p>` : ""}
+        ${x.subject === "source" ? `<p><b>Source level.</b> This is proven of the program's Lean source, not of the deployed bytes: it does not count towards the top tier. ${x.build_hash ? `Its package pins build <code>${shortHash(x.build_hash)}</code>, which ${x.build === "match" ? "is the code on chain" : "is not the code on chain (so it does not count)"}; that this build does what the source says is not part of the proof.` : "Its package pins no build."}</p>` : ""}
+        ${x.build === "stale" && x.subject !== "source" ? `<p class="bad">Stale: this was proven of build <code>${shortHash(x.build_hash)}</code>, and the code on chain is not that build. It does not count.</p>` : ""}
         ${bad.length ? `<p class="bad">The preflight flagged this statement (${esc(bad.join(", "))}). It does not count.</p>` : ""}</div>
       <div class="side2">${kindChip(x.subject)}${x.build === "stale" ? '<span class="stale">stale</span>' : x.counts ? '<span class="pill accepted">proven</span>' : '<span class="pill">not counted</span>'}<small class="note">${x.proven_at ? date(x.proven_at) : ""}</small></div></div>`;
   };
@@ -808,7 +819,8 @@ function renderProgram() {
       <div class="topup"><input id="mintAddr" placeholder="A token mint's address" spellcheck="false" autocomplete="off"><button id="mintGo" type="button">Read this mint</button></div><div id="mintMsg"></div>
     </div></div>`;
   const tierLine = { pure: "Frozen, the code on chain is the build that was checked, and the standard's five statements are proven of that bytecode for the adapter shown below. That is all it says.",
-    frozen_partly: "Frozen, with some properties proven. The ones proven are listed below; nothing is known here about the rest.", proven_upgradeable: "Something is proven of the code on chain now, and an authority can replace that code at any time.",
+    frozen_partly: p.counts.slots_source && !p.counts.slots_bytecode ? "Frozen, with properties proven of the program's Lean source. Nothing here is proven of the deployed bytes yet, so this is not the top tier."
+      : "Frozen, with some properties proven. The ones proven are listed below; nothing is known here about the rest.", proven_upgradeable: "Something is proven of the code on chain now, and an authority can replace that code at any time.",
     listed: "Nothing proven through the checker applies to the code on chain." }[p.tier];
   const missing = slotsOpen.map((n) => `<div class="prop"><span class="slot">${esc(n)}</span><div><b>${esc(standard.slots[n].title)}</b><p>${esc(standard.slots[n].text)}</p></div><div class="side2"><span class="pill">not proven</span></div></div>`).join("");
   const open = p.bounties.filter((b) => b.state === "open");
@@ -818,7 +830,8 @@ function renderProgram() {
       <div class="row"><span class="tier ${esc(p.tier)}">${TIER[p.tier] || esc(p.tier)}</span>${clusterChips(c)}${acctOn(c, p.address, "explorer")}${(p.warnings || []).map((w) => `<span class="stale">${esc(WARN[w] || w)}</span>`).join("")}${also?.length ? also.map((o) => `<a class="chip" style="text-decoration:none" href="#p/${esc(p.address)}/${esc(o)}">also on ${esc(clusterName(o))} →</a>`).join("") : ""}</div>
       <div class="kindband" style="border-left-color:var(--accent)"><div><b>${TIER[p.tier] || esc(p.tier)}</b><p>${esc(tierLine || "")} Names, descriptions and titles are not evidence and move nothing here.</p></div></div>
       ${p.description || p.url ? `<div class="kindband" style="border-left-color:var(--paper-3)"><div><b>From whoever listed it (self-described, not checked; the address above is the program's identity)</b><p>${esc(p.description || "")}${p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener nofollow ugc">${esc(p.url)}</a>` : ""}</p></div></div>` : ""}
-      ${c === "devnet" ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>Devnet beta</b><p>This program is on devnet: test tokens only.</p></div></div>` : ""}</div>
+      ${c === "devnet" ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>Devnet beta</b><p>This program is on devnet: test tokens only.</p></div></div>` : ""}
+      ${isRefFarm(p) ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>The Lean Farms reference farm: under review</b><p>Devnet beta, test tokens only. Its five standard properties are proven of its Lean source so far; the proof that the deployed bytes do what the source says is in progress. The tier above is computed like every other row's. <a href="#farm">Farms on this program →</a></p></div></div>` : ""}</div>
     <div class="fgrid">
       <div class="card fcard"><span class="tag">1 · can the code change?</span><div class="verdict ${fc}">${fw}</div><p>${esc(ft)}</p>
         <div class="facts">${f?.authority ? `<div><span>Upgrade authority</span><b>${acctOn(c, f.authority)}</b></div>` : f?.frozen === "frozen" && f.loader === "upgradeable" ? `<div><span>Upgrade authority</span><b>none</b></div>` : ""}
@@ -832,7 +845,7 @@ function renderProgram() {
           ${f?.code_changed_at ? `<div><span>Code last seen to change</span><b>${date(f.code_changed_at)}</b></div>` : ""}</div>
         <div class="readat">${readAt(f)}</div></div>
       <div class="card fcard"><span class="tag">3 · what is proven?</span><div class="verdict ${counted ? "good" : "none"}">${counted} propert${counted === 1 ? "y" : "ies"}</div>
-        <p>${counted ? `Proven in Lean and accepted by the checker${p.counts.slots ? `; ${p.counts.slots_bytecode} of ${slotNames.length} slots of the standard at bytecode level` : ""}.` : p.records_here ? "No accepted proof applies to the code on chain." : `Proofs are checked on ${esc(clusterName(C.cluster))} for now; none can be recorded for a ${esc(clusterName(c))} program yet.`} Each proof holds under <a href="#assumptions">these assumptions</a>.</p>
+        <p>${counted ? `Proven in Lean and accepted by the checker${p.counts.slots ? `; ${p.counts.slots_bytecode} of ${slotNames.length} slots of the standard at bytecode level${p.counts.slots_source ? `, ${p.counts.slots_source} at source level (of the Lean source, not of the deployed bytes)` : ""}` : ""}.` : p.records_here ? "No accepted proof applies to the code on chain." : `Proofs are checked on ${esc(clusterName(C.cluster))} for now; none can be recorded for a ${esc(clusterName(c))} program yet.`} Each proof holds under <a href="#assumptions">these assumptions</a>.</p>
         <div>${slotStrip(p)}</div>
         <div class="readat">From the checker's signed record log${p.counts.stale ? ` · ${p.counts.stale} stale` : ""}</div></div>
     </div>
@@ -861,14 +874,8 @@ async function nameMint(p) {
   curProg = { key: curProg.key, data: j }; renderProgram();
 }
 
-/** The reference farm's own app (stake, claim, unstake, exit, open a farm) is a page of this site; it arrives with
- * the farm program. Until then the route says so. */
-function renderFarm(address) {
-  $("farm").innerHTML = `<a class="back" href="#">← The directory</a>
-    <div class="placeholder"><span class="tag">not built yet</span><b>The reference farm's app</b>
-      <span>Staking, claiming and exiting for the reference farm will be on this page once the farm program is deployed.</span>
-      ${M.isKey(address) ? `<a href="#p/${esc(address)}">What is proven about <code>${short(address)}</code></a>` : ""}</div>`;
-}
+/** The reference farm's own app (farmpage.js): the farms on the reference program, one farm, opening a farm. */
+const FARM = farmPage({ $, esc, getJson, rawRpc, send, toast, askWallet, runButton, short, date, span, sleep, api: API, config: () => C, user: () => user });
 
 // ------------------------------------------------------------------ records
 
@@ -902,7 +909,7 @@ async function refreshView(force = false) {
   try {
     if (v === "dir") { await loadDir(force); renderDir(); }
     if (v === "program") { if (!curProg || curProg.key !== arg || force) await loadProgram(arg); renderProgram(); }
-    if (v === "farm") renderFarm(arg);
+    if (v === "farm") await FARM.show(arg, force);
     if (v === "browse") { await loadBounties(force); renderBrowse(); }
     if (v === "bounty") { if (!cur || cur.b.address !== arg || force) await loadBounty(arg); renderBounty(); }
     if (v === "mine") await renderMine();
@@ -912,18 +919,19 @@ async function refreshView(force = false) {
   } catch (e) {
     if (v === "bounty") $("bounty").innerHTML = `<a class="back" href="#bounties">← All bounties</a><div class="empty-state">${esc(e.message)}</div>`;
     else if (v === "program") $("program").innerHTML = `<a class="back" href="#">← The directory</a><div class="empty-state">${esc(e.message)}</div>`;
+    else if (v === "farm") { if (!force) $("farm").innerHTML = `<a class="back" href="#">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; }
     else toast("The backend did not answer", e.message, "bad");
   }
 }
 function route() {
   const [v, arg] = viewOf();
   for (const s of document.querySelectorAll(".view")) s.hidden = s.id !== `view-${v}`;
-  const tab = { bounty: "browse", program: "dir", farm: "dir" }[v] || v;
+  const tab = { bounty: "browse", program: "dir" }[v] || v;
   for (const a of document.querySelectorAll(".tabs a")) { if (a.dataset.view === tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
   if (v === "bounty" && cur?.b.address !== arg) { cur = null; renderBounty(); }
   if (v === "program" && curProg?.key !== arg) { curProg = null; renderProgram(); }
   if (v === "dir") renderDir();
-  const done = refreshView();
+  const done = v === "farm" ? FARM.show(arg, "nav").catch((e) => { $("farm").innerHTML = `<a class="back" href="#">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; }) : refreshView();
   if (v === "dir" && arg) { const go = () => $(arg)?.scrollIntoView({ block: "start" }); go(); done.then(go); }
 }
 addEventListener("hashchange", () => { if (viewOf()[0] !== "dir" || !viewOf()[1]) scrollTo(0, 0); route(); });

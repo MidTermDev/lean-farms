@@ -67,15 +67,16 @@ const needed = new Set();
 for (const g of ['honest', 'malicious', 'signer']) for (const n of readdirSync(join(corpus, g)).sort()) if (!only || only.includes(n)) needed.add(parseCase(join(corpus, g, n)).statement);
 for (const [name, expResult, ...expAll] of expects) {
   // "standard=ID:SLOT" (or "standard=none") is the record's standard tag; the other words are flags
-  const expFlags = expAll.filter((f) => !f.startsWith('standard=')), expStd = expAll.find((f) => f.startsWith('standard='))?.slice(9);
+  // "level=bytecode|source|model" is the tagged record's level
+  const expFlags = expAll.filter((f) => !/^(standard|level)=/.test(f)), expStd = expAll.find((f) => f.startsWith('standard='))?.slice(9), expLevel = expAll.find((f) => f.startsWith('level='))?.slice(6);
   if (only && !only.includes(name) && !needed.has(name)) continue;
   const t = Date.now(), r = run('node', [join(root, 'sign.mjs'), 'preflight', pkgs[name]]);
   let s; try { s = JSON.parse(r.out); } catch { report(`statement/${name}`, expResult, 'crash', r.err.trim().split('\n').pop(), t); continue; }
   stmt[name] = s.record;
   const gotStd = s.record.standard ? `${s.record.standard}:${s.record.slot}` : 'none';
-  const flagsOk = expFlags.every((f) => s.record.flags.some((x) => x === f || x.startsWith(f + ':'))) && (expStd == null ? gotStd === 'none' : gotStd === expStd);
+  const flagsOk = expFlags.every((f) => s.record.flags.some((x) => x === f || x.startsWith(f + ':'))) && (expStd == null ? gotStd === 'none' : gotStd === expStd) && (expLevel == null ? true : s.record.level === expLevel) && (gotStd === 'none') === !('level' in s.record);
   const verified = run('node', [join(root, 'sign.mjs'), 'verify', write(join(scratch, 'pf', `${name}.json`), JSON.stringify(s))]).rc === 0;
-  report(`statement/${name}`, expResult + (expFlags.length ? '' : ''), flagsOk && verified ? s.record.result : `${s.record.result}?`, s.record.reason || `flags ${s.record.flags.join(' ')}${gotStd === 'none' ? '' : ` standard ${gotStd}`}`, t,
+  report(`statement/${name}`, expResult + (expFlags.length ? '' : ''), flagsOk && verified ? s.record.result : `${s.record.result}?`, s.record.reason || `flags ${s.record.flags.join(' ')}${gotStd === 'none' ? '' : ` standard ${gotStd} level ${s.record.level}`}`, t,
     expAll.length ? ` (want ${expAll.join(' ')})` : '');
   if (name === 'helpers') sampleOut['preflight-ok.json'] = s;
   if (name === 'lint') sampleOut['preflight-refused.json'] = s;

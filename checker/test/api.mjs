@@ -157,16 +157,18 @@ expect('allow-list: and checked: an accepted record', results[j1.id]?.record?.re
   expect('standard: one changed file in the standard\'s folder: named, not carried', (() => { const c = Std.candidates(pkgOf('std-forged-files'), cfgStd); return c.named.join() === 'demo-std-v0' && c.carried.length === 0; })());
   expect('standard: an extra file in the standard\'s folder, or a missing one: not carried', Std.candidates([...pkgOf('std-model'), { path: 'Bounty/DemoStd/Extra.lean', data: Buffer.from('') }], cfgStd).carried.length === 0 &&
     Std.candidates(pkgOf('std-model').filter((f) => f.path !== 'Bounty/DemoStd/Defs.lean'), cfgStd).carried.length === 0);
-  expect('standard: a standard with no pinned file is carried by nothing (farm-safety-v1 until its files are pinned)', (() => {
+  expect('standard: a standard with no pinned file is carried by nothing; a package with one file of farm-safety-v1\'s folder does not carry it', (() => {
     const real = JSON.parse(readFileSync(join(root, 'standards.json'), 'utf8')), s = real['farm-safety-v1'];
     const c = Std.candidates([{ path: 'Bounty/FarmSafety/Spec.lean', data: Buffer.from('def FarmSafety.P1 : Prop := True\n') }], real);
-    return Object.keys(s.files).length > 0 || (c.named.join() === 'farm-safety-v1' && c.carried.length === 0);
+    return c.named.join() === 'farm-safety-v1' && c.carried.length === 0 && Std.candidates([{ path: 'Bounty/X.lean', data: Buffer.from('') }], { e: { dir: 'Bounty/E', files: {} } }).named.length === 0
+      && Std.candidates([{ path: 'Bounty/FarmSafety.lean', data: Buffer.from('-- other\n') }], real).named.join() === 'farm-safety-v1' && Object.keys(s.files).length === 3;
   })());
   // the application rule, on the sandbox's two reports
   const rep = (head, mod, args) => ({ head, head_module: mod, args });
   const prog = { const: ['Spec', 'Built', 'prog'], module: ['Bounty', 'Built'] }, other = { const: null, module: null };
+  const sl = (t) => (t ? `${t.slot}/${t.level}` : null);
   const good = rep(['DemoStd', 'S2'], ['Bounty', 'DemoStd', 'Slots'], [prog, other]), x = (r) => ({ ...r, head_module: null, args: r.args.map((a) => ({ ...a, module: null })) });
-  expect('standard: the slot\'s constant from a pinned module, applied to the generated build: the slot', Std.slotOf(demo, good, x(good), true) === 'S2' && Std.slotOf(demo, rep(['DemoStd', 'S1'], ['Bounty', 'DemoStd', 'Slots'], [other, other]), x(rep(['DemoStd', 'S1'], null, [other, other])), false) === 'S1');
+  expect('standard: the slot\'s constant from a pinned module, applied to the generated build: the slot', sl(Std.slotOf(demo, good, x(good), true)) === 'S2/bytecode' && sl(Std.slotOf(demo, rep(['DemoStd', 'S1'], ['Bounty', 'DemoStd', 'Slots'], [other, other]), x(rep(['DemoStd', 'S1'], null, [other, other])), false)) === 'S1/model');
   expect('standard: the same name declared by another module: no slot', Std.slotOf(demo, { ...good, head_module: ['Bounty', 'Other'] }, x(good), true) === null);
   expect('standard: a name that only prints alike (one component "DemoStd.S2"): no slot', Std.slotOf(demo, { ...good, head: ['DemoStd.S2'] }, x({ ...good, head: ['DemoStd.S2'] }), true) === null);
   expect('standard: a build is pinned and the build argument is another term, or Spec.Built.prog of another module: no slot',
@@ -176,6 +178,43 @@ expect('allow-list: and checked: an accepted record', results[j1.id]?.record?.re
     Std.slotOf(demo, good, x({ ...good, head: ['DemoStd', 'S1'] }), true) === null && Std.slotOf(demo, null, x(good), true) === null && Std.slotOf(demo, good, null, true) === null);
   expect('standard: not an application of a constant, or the wrong number of arguments: no slot',
     Std.slotOf(demo, rep(null, null, []), rep(null, null, []), false) === null && Std.slotOf(demo, rep(good.head, good.head_module, [prog]), x(rep(good.head, null, [prog])), true) === null);
+  // a standard whose slots take a semantics (the Farm Safety Standard's shape; the production file's entry)
+  {
+    const real = JSON.parse(readFileSync(join(root, 'standards.json'), 'utf8')), fs = real['farm-safety-v1'];
+    const SM = ['Bounty', 'FarmSafety', 'Chain'], PM = ['Bounty', 'FarmSafety', 'Standard'], adapter = { const: ['LeanFarms', 'adapter'], module: ['Bounty', 'LeanFarms', 'Adapter'] };
+    const entry = { const: ['LeanFarms', 'entrypoint'], module: ['Bounty', 'LeanFarms', 'Program'] };
+    const app = (head, mod, args) => ({ const: null, module: null, app: { head, head_module: mod, args } });
+    const xa = (a) => (a.app ? app(a.app.head, null, a.app.args.map((y) => ({ ...y, module: null }))) : { ...a, module: null });
+    const st = (prog, pins, o = {}) => { const b = { ...rep(['FarmSafety', 'P3'], PM, [prog, adapter]), ...o }; return sl(Std.slotOf(fs, b, { ...b, head_module: null, args: b.args.map(xa) }, pins)); };
+    const src = app(['FarmSafety', 'ofSource'], SM, [entry]), bld = app(['FarmSafety', 'ofBuild'], SM, [prog]);
+    expect('standard: farm-safety-v1 is pinned: three files, the slots take ofBuild or ofSource, two arguments', Object.keys(fs.files).join() === 'Bounty/FarmSafety.lean,Bounty/FarmSafety/Chain.lean,Bounty/FarmSafety/Standard.lean'
+      && fs.build.of === 'FarmSafety.ofBuild' && fs.build.source === 'FarmSafety.ofSource' && fs.arity === 2
+      && Object.entries(fs.files).every(([p, h]) => C.hex(C.sha256(readFileSync(join(root, 'standards/farm-safety-v1', p)))) === h));
+    expect('level: the slot of ofSource of an entrypoint is source level, with or without a pinned build', st(src, true) === 'P3/source' && st(src, false) === 'P3/source');
+    expect('level: the slot of ofBuild of the generated build, in a package that pins it, is bytecode level', st(bld, true) === 'P3/bytecode');
+    expect('level: ofBuild without a pinned build, of another program, of Spec.Built.prog from another module, or of two arguments: no slot', st(bld, false) === null
+      && st(app(['FarmSafety', 'ofBuild'], SM, [{ const: ['Mine', 'prog'], module: ['Bounty', 'Mine'] }]), true) === null && st(app(['FarmSafety', 'ofBuild'], SM, [{ ...prog, module: ['Bounty', 'Mine'] }]), true) === null
+      && st(app(['FarmSafety', 'ofBuild'], SM, [other]), true) === null && st(app(['FarmSafety', 'ofBuild'], SM, [prog, prog]), true) === null);
+    expect('level: a semantics of the package\'s own (another head, or the standard\'s name declared by another module), the bare build, or a term written in place: no slot',
+      st(app(['Mine', 'ofBuild'], ['Bounty', 'Mine'], [prog]), true) === null && st(app(['FarmSafety', 'ofBuild'], ['Bounty', 'Mine'], [prog]), true) === null
+      && st(app(['FarmSafety', 'ofSource'], ['Bounty', 'Mine'], [entry]), true) === null && st(prog, true) === null && st(other, true) === null && st(other, false) === null);
+    expect('level: the export must show the same application as the built library', (() => {
+      const b = rep(['FarmSafety', 'P3'], PM, [bld, adapter]), e = { ...b, head_module: null, args: [xa(src), xa(adapter)] }, e2 = { ...b, head_module: null, args: [xa(app(['FarmSafety', 'ofBuild'], SM, [entry])), xa(adapter)] };
+      return Std.slotOf(fs, b, e, true) === null && Std.slotOf(fs, b, e2, true) === null && Std.slotOf(fs, b, { ...b, head_module: null, args: [{ const: null, module: null }, xa(adapter)] }, true) === null;
+    })());
+    const files = (bounty) => [{ path: 'Bounty.lean', data: Buffer.from(bounty) }, { path: 'Bounty/LeanFarms/Adapter.lean', data: Buffer.from('a') }, { path: 'Bounty/LeanFarms/Program.lean', data: Buffer.from('p') },
+      ...Object.keys(fs.files).map((p) => ({ path: p, data: readFileSync(join(root, 'standards/farm-safety-v1', p)) }))];
+    const ah = (bounty, prog2, level, extra = []) => Std.adapterHash(fs, [...files(bounty), ...extra], rep(['FarmSafety', 'P3'], PM, [prog2, adapter]), true, level);
+    expect('adapter: five source-level slots over one entrypoint and one adapter file have one hash; another entrypoint, or a changed source file, another',
+      ah('P1', src, 'source') === ah('P5', src, 'source') && ah('P1', src, 'source') !== ah('P1', app(['FarmSafety', 'ofSource'], SM, [{ const: ['Other', 'entrypoint'], module: ['Bounty', 'LeanFarms', 'Program'] }]), 'source')
+      && ah('P1', src, 'source') !== ah('P1', src, 'source', [{ path: 'Bounty/More.lean', data: Buffer.from('x') }]) && ah('P1', bld, 'bytecode') === ah('P2', bld, 'bytecode') && ah('P1', bld, 'bytecode') !== ah('P1', src, 'source')
+      && ah('P1', app(['FarmSafety', 'ofSource'], SM, [other]), 'source') !== ah('P2', app(['FarmSafety', 'ofSource'], SM, [other]), 'source'));
+  }
+  // the statement lint and the word `init` (a constructor's name in the standard; an attribute only inside @[…])
+  expect('lint: `init` as a name passes; as an attribute, and `attribute`, `initialize`, `builtin_initialize` are refused',
+    C.lint('inductive R : Prop\n  | init : R\ntheorem t : R := .init\n').length === 0 && C.lint('@[init] def f : IO Unit := pure ()\n').length > 0 && C.lint('@[builtin_init] def f : IO Unit := pure ()\n').length > 0
+    && C.lint('def f : IO Unit := pure ()\nattribute [init] f\n').length > 0 && C.lint('initialize pure ()\n').length > 0 && C.lint('builtin_initialize pure ()\n').length > 0
+    && C.lintFiles(C.dirFiles(join(root, 'standards/farm-safety-v1'))).length === 0);
   // the adapter's hash
   const AD = (name, args, pins = true) => Std.adapterHash(demo, pkgOf(name), rep(good.head, good.head_module, args), pins);
   const named = { const: ['Bounty', 'Adapter', 'farm'], module: ['Bounty', 'Adapter'] }, withFile = (name, path, text) => [...pkgOf(name), { path, data: Buffer.from(text) }];
@@ -193,8 +232,8 @@ expect('allow-list: and checked: an accepted record', results[j1.id]?.record?.re
   queue.build.length = queue.sign.length = 0; last = null;
   const pf = async (id, name) => { queue.sign.push({ id, type: 'preflight', statement_file: put(tar(pkgOf(name))) }); await run('sign.mjs', 'serve'); return results[id]; };
   const a = await pf('pf-std', 'std-bytecode');
-  expect('standard: an instance is preflighted with standard and slot in its signed record (three keys after chain_match: standard, slot, adapter)',
-    a?.record?.result === 'ok' && a.record.standard === 'demo-std-v0' && a.record.slot === 'S2' && /^[0-9a-f]{64}$/.test(a.record.adapter) && C.verifySigned(a) && Object.keys(a.record).join() === C.PREFLIGHT_KEYS_STD.join());
+  expect('standard: an instance is preflighted with standard and slot in its signed record (four keys after chain_match: standard, slot, level, adapter)',
+    a?.record?.result === 'ok' && a.record.standard === 'demo-std-v0' && a.record.slot === 'S2' && a.record.level === 'bytecode' && /^[0-9a-f]{64}$/.test(a.record.adapter) && C.verifySigned(a) && Object.keys(a.record).join() === C.PREFLIGHT_KEYS_STD.join());
   const b = await pf('pf-forged', 'std-forged-shadow');
   expect('standard: a package that carries the files and takes the slot\'s name in a module of its own gets no slot (flag STANDARD_NOT_RECOGNISED; the record\'s keys as before)',
     b?.record?.result === 'ok' && !('standard' in b.record) && !('slot' in b.record) && b.record.flags.includes('STANDARD_NOT_RECOGNISED') && C.verifySigned(b) && Object.keys(b.record).join() === C.PREFLIGHT_KEYS.join());

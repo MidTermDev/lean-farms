@@ -129,7 +129,7 @@ export function checker(name = "checker") {
     preflight: (f) => signRec({ v: 1, kind: "preflight", cluster: "devnet", statement_hash: f.statementHash, env_hash: f.envHash, build_hash: f.buildHash ?? "", program: f.program ?? "",
       x_s_sha256: sha256(Buffer.from(f.statementHash)).toString("hex"), kernel_print: f.print, flags: f.flags || [], sanity: { satisfiable: !!f.satisfiable, discriminates: false },
       tools: { lint: "accept", build: "ok", leanchecker: "accept", nanoda: "accept", compare: "accept", con_ron: "accepted" }, chain_match: f.chainMatch ?? "none",
-      ...(f.standard && { standard: f.standard, slot: f.slot, adapter: f.adapter ?? FARM_ADAPTER }), result: f.result ?? "ok", reason: f.reason ?? "", started: f.t, finished: f.t + 40, checker_commit: "c0ffee1" }),
+      ...(f.standard && { standard: f.standard, slot: f.slot, ...(f.level !== null && { level: f.level ?? "bytecode" }), adapter: f.adapter ?? FARM_ADAPTER }), result: f.result ?? "ok", reason: f.reason ?? "", started: f.t, finished: f.t + 40, checker_commit: "c0ffee1" }),
     check: (f) => signRec({ v: 1, kind: "check", cluster: "devnet", market: f.market, config: f.config, bounty: f.bounty, index: f.index, commitment: f.commitment,
       payee: f.payee, archive_sha256: f.archive ?? "", statement_hash: f.statementHash, env_hash: f.envHash, build_hash: f.buildHash ?? "", result: f.result, reason: f.reason ?? "",
       tools: f.result === "lapsed" ? {} : { leanchecker: "accept", nanoda: f.result === "accepted" ? "accept" : "refuse", compare: f.result === "accepted" ? "accept" : "reject", con_ron: f.result === "accepted" ? "accepted" : "declined" },
@@ -197,9 +197,10 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000), { farm = fal
     buildHash: pk[name].buildHash, program: pk[name].meta.program, print: prints[name], flags: flags[name], satisfiable: name === "counter" || name.startsWith("farm"), chainMatch: pk[name].buildHash ? "match" : "none",
     // `hostile`: what a project after a top row might get the checker to sign, one at a time: "adapter" (P5 proven
     // with another adapter than P1..P4), "trivial" (P4's statement flagged TRIVIAL), "standard" (P3 tagged with
-    // another standard), "model" (P2 at model level)
+    // another standard), "model" (P2 at model level), "source" (all five slots applied to the program's Lean
+    // source, each package pinning the build that is on chain), "nolevel" (P1's tag carries no level)
     ...(name.startsWith("farm") && { standard: hostile === "standard" && name === "farmP3" ? "farm-safety-v0" : "farm-safety-v1", slot: name.slice(4),
-      ...(hostile === "adapter" && name === "farmP5" && { adapter: "b".repeat(64) }) }),
+      ...(hostile === "adapter" && name === "farmP5" && { adapter: "b".repeat(64) }), ...(hostile === "source" && { level: "source" }), ...(hostile === "nolevel" && name === "farmP1" && { level: null }) }),
     ...(hostile === "trivial" && name === "farmP4" && { flags: ["TRIVIAL"] }), ...(hostile === "model" && name === "farmP2" && { flags: ["MODEL_LEVEL"] }), t: preflightT }) });
 
   const post = (name, { kind = M.SOL, sp = sponsor, time, reward, refundTo, vault, bump = 0, expiry }) => {

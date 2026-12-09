@@ -21,8 +21,9 @@ frozen statement, and awards the first one that passes. The design, as built, is
 | `Market/`, `Treasury/` | the two on-chain programs, written in Lean (`make`, `make test`, `make proofs`) |
 | `checker/` | the build host, the signer, the sandbox, the corpus of honest and malicious submissions |
 | `server/` | the backend: the directory (chain facts, tiers), indexer, public API, uploads, the checker's job queue, the RPC relay |
-| `web/` | the app (static, bundled with esbuild): the directory, program pages, the bounties |
-| `scripts/` | devnet setup, the end-to-end run, the cranks, the watchdog |
+| `web/` | the app (static, bundled with esbuild): the directory, program pages, the reference farm's app, the bounties |
+| `farm/` | the reference farm: a staking program with no owner, written in Lean, the Farm Safety Standard v1 and the proofs that the farm's source meets it ([farm/README.md](farm/README.md)) |
+| `scripts/` | devnet setup, the end-to-end run, the cranks, the watchdog, the farm's devnet demo, its faucet and its statement packages |
 | `deploy/` | the devnet deployment's settings and systemd units |
 
 ## Devnet deployment
@@ -36,6 +37,7 @@ are only read (their accounts, through a public node); nothing here transacts on
 | API | https://lpm-api-production.up.railway.app (`/api/programs`, `/api/config`, `/api/bounties`, `/api/verdicts`, `/health`) |
 | Cluster | Solana devnet; programs, configs, the test $LEAN mint and the pool are in [devnet.json](devnet.json) |
 | Checker key | `EASWoU2JNbjh8PBjzU98WkBfaisLCoiXD6JCxAiykk7w` |
+| Reference farm | program `GYHtKD4fzYYdVFyHjSFApeF9zFa9zuiJsAdHoJNoZXWb` (no upgrade authority), demo farm `5PRrXz2p7bMVjLbmgv82X5uSF921znJrz4FTGmfwgomN`, app at https://farms.leanclient.app/#farm |
 
 Anyone can list a program (the form on the front page, or
 `curl -X POST -H 'Content-Type: application/json' -d '{"address":"…","cluster":"mainnet-beta"}' https://lpm-api-production.up.railway.app/api/programs`),
@@ -47,6 +49,12 @@ asks the wallet to sign a message when you choose the package); a proof is tied 
 transaction. The rule is enforced by the backend's job queue and again by the build host and the signer themselves:
 [DESIGN.md §3.11](DESIGN.md).
 
+**The reference farm is under review: devnet beta, test tokens only.** Its five standard properties (P1 to P5) are
+proven of its Lean source; the proof that the deployed bytes do what the source says is in progress, so its row in
+the directory reads "Frozen, partly proven" with five source-level slots, as the directory computes it for any
+program. A visitor can get test stake tokens (1,000 per wallet per day), stake, claim, claim and exit, exit, and
+open a farm of their own: [DESIGN.md §9.10](DESIGN.md).
+
 What runs where:
 
 * **App**: Vercel project `lean-proof-market`, deployed from `web/` (`vercel deploy --cwd web --prod`); `web/config.js`
@@ -56,8 +64,8 @@ What runs where:
   `checker/envs.json` and `checker/standards.json`). It holds no wallet key: its one secret is the bearer token the checker uses
   (`CHECKER_TOKEN`), and the key that signs upload receipts is made on its volume. It reads devnet's public RPC, and for
   the directory's mainnet rows mainnet's public RPC (account reads only; `MAINNET_RPC_URL` names another node).
-* **Checker, cranks, watchdog**: systemd services on the checker machine, `lpm-buildhost`, `lpm-signer`, `lpm-crank`
-  and `lpm-watch`, in one slice (`lpm.slice`: 24 GB at most, sandbox containers included, low CPU weight, one
+* **Checker, cranks, watchdog, faucet**: systemd services on the checker machine, `lpm-buildhost`, `lpm-signer`,
+  `lpm-crank`, `lpm-watch` and `lpm-faucet` (mints the devnet test stake token; its key stays on that machine), in one slice (`lpm.slice`: 24 GB at most, sandbox containers included, low CPU weight, one
   sandbox at a time, no network inside it). `deploy/install.sh` installs them from a checkout of a commit;
   `deploy/devnet.env` has their settings. The role keys, the bearer token and the allow-list stay in
   `~/.config/lean-proof-market/devnet/` on that machine, outside the repository.
@@ -75,8 +83,9 @@ against a local backend and are counted, not checked).
 ```
 make test                      # the programs in LiteSVM (Rust)
 node tests/market-js.mjs web/src/market-fixtures.json
+node web/test/farm.mjs         # the farm page's arithmetic and instructions against a LiteSVM run of the build (make farm-fixtures)
 node server/test/run.mjs       # the backend on a fixture chain: the allow-list, the directory (facts, tiers, stale proofs)
-node checker/test/api.mjs      # the checker's two processes against a mock backend: the allow-list, standard statements
+node checker/test/api.mjs      # the checker's two processes against a mock backend: the allow-list, standard statements and their level
 checker/test/isolation.sh      # what the sandbox blocks
 node checker/test/corpus.mjs   # every honest and malicious case through the real pipeline
 scripts/e2e.sh local           # everything together on a local validator

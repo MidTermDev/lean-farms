@@ -1,0 +1,26 @@
+[Unit]
+Description=Lean Proof Market (devnet): the test-token faucet of the reference farm (mints one devnet test token; scripts/faucet.mjs)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+Group=ubuntu
+Slice=lpm.slice
+WorkingDirectory=/home/ubuntu/lpm-devnet/checkout
+EnvironmentFile=/home/ubuntu/lpm-devnet/checkout/deploy/devnet.env
+Environment=PATH=/home/ubuntu/.nvm/versions/node/v24.7.0/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/ubuntu/.nvm/versions/node/v24.7.0/bin/node scripts/faucet.mjs
+Restart=on-failure
+RestartSec=15
+Nice=19
+CPUWeight=10
+IOSchedulingClass=idle
+MemoryMax=256M
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

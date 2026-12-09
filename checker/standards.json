@@ -2,36 +2,43 @@
  "farm-safety-v1": {
   "title": "Farm Safety Standard v1",
   "dir": "Bounty/FarmSafety",
-  "files": {},
+  "files": {
+   "Bounty/FarmSafety.lean": "ab12d30ba173ac937c820ffcab76d944c54a1f9b277f4cf5a04627fdcf3afc81",
+   "Bounty/FarmSafety/Chain.lean": "22a4f7d0238ce87dc304a80a8d2eb3c9ca8590ca3ac1f1039f532a0cf0bc8e83",
+   "Bounty/FarmSafety/Standard.lean": "61c3327b9c051a2b7b4d3d0321bec2c94beb952ebc2aaa1513fdb82f29befaaa"
+  },
+  "arity": 2,
   "build": {
    "arg": 0,
-   "const": "Spec.Built.prog"
+   "const": "Spec.Built.prog",
+   "of": "FarmSafety.ofBuild",
+   "source": "FarmSafety.ofSource"
   },
   "slots": {
    "P1": {
     "const": "FarmSafety.P1",
     "title": "No admin path",
-    "text": "No instruction moves user funds or changes parameters by a privileged key."
+    "text": "In every step of the program, whoever signs: a farm keeps its vaults, its funding and its parameters, and a position whose owner did not sign keeps its stake and is owed no less."
    },
    "P2": {
     "const": "FarmSafety.P2",
     "title": "Custody",
-    "text": "Stake leaves the vault only to its depositor, signed by them, and at most their stake."
+    "text": "Tokens leave an account the program holds only against the claim of a position whose owner signed; what the program takes from anyone is credited to a position or funds a farm."
    },
    "P3": {
     "const": "FarmSafety.P3",
     "title": "Solvency",
-    "text": "The vault's balance is at least the total owed, and every instruction keeps it so."
+    "text": "On every chain that can come about, each token account holds at least what positions claim of it: their stakes, and the rewards they are owed."
    },
    "P4": {
     "const": "FarmSafety.P4",
     "title": "Exit",
-    "text": "Withdrawing principal does not depend on the reward arithmetic."
+    "text": "An exit signed by the position's owner succeeds and returns the whole stake, whatever the reward state holds (proven of sources only; assumes a token program that does not refuse a valid transfer)."
    },
    "P5": {
     "const": "FarmSafety.P5",
     "title": "Rewards bounded",
-    "text": "Rewards paid never exceed what was funded."
+    "text": "A farm never pays or owes more than it was funded with; the funding is a real deposit and every payment is counted."
    }
   }
  }

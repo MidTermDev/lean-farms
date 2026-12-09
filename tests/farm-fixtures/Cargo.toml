@@ -1,0 +1,18 @@
+[package]
+name = "lean-farms-fixtures"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Writes web/src/farm-fixtures.json: farm/build/lean_farms.so run in LiteSVM (the instructions sent, the records before and
+# after each one, what each Claim paid), for web/test/farm.mjs to check web/src/farm.js against (`make farm-fixtures`).
+[dependencies]
+litesvm = "0.18.2"
+solana-account = "4"
+solana-address = { version = "~2.7.0", features = ["curve25519"] }
+solana-clock = { version = "~3.2.0" }
+solana-instruction = "3"
+solana-keypair = "3"
+solana-message = "4"
+solana-signer = "3"
+solana-transaction = "4"

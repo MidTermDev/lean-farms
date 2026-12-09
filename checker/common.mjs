@@ -132,9 +132,12 @@ export function bountyJson(files) {
 const REFUSED = new Set(('axiom axioms opaque unsafe partial sorry admit native_decide native ofReduceBool ofReduceNat trustCompiler ' +
   'macro macro_rules syntax notation infix infixl infixr prefix postfix elab elab_rules term_elab command_elab ' +
   'initialize builtin_initialize run_cmd run_elab run_meta run_tac by_elab attribute declare_syntax_cat extern ' +
-  'implemented_by export init addDecl addDeclWithoutChecking skipKernelTC debug unsafeCast implementedBy ' +
+  'implemented_by export addDecl addDeclWithoutChecking skipKernelTC debug unsafeCast implementedBy ' +
   'register_option register_builtin_option register_simp_attr register_label_attr add_decl_doc simproc dsimproc ' +
   'simproc_decl builtin_simproc seal unseal prelude meta module evalExpr').split(' '));
+// (`init` is not among the refused words: it is an attribute, and an attribute can only be given as @[…], where the
+// list below decides, or by the command `attribute`, which is refused; as a word it is also an ordinary name, such
+// as a constructor's.)
 const ATTRS = new Set('simp reducible irreducible semireducible inline noinline specialize ext grind instance local scoped'.split(' '));
 const IMPORTS = /^(Init|Std(\..+)?|Kit(\..+)?|Spec(\..+)?|LeanSVM(\..+)?|Bounty(\..+)?)$/;
 const OPTIONS = new Set(['maxHeartbeats', 'maxRecDepth']);
@@ -184,9 +187,10 @@ export const CHECK_KEYS = ['v', 'kind', 'cluster', 'market', 'config', 'bounty',
   'checker_commit', 'prev'];
 export const PREFLIGHT_KEYS = ['v', 'kind', 'cluster', 'statement_hash', 'env_hash', 'build_hash', 'program', 'x_s_sha256',
   'kernel_print', 'flags', 'sanity', 'tools', 'chain_match', 'result', 'reason', 'started', 'finished', 'checker_commit', 'prev'];
-// a preflight record of a standard statement (§9.4) carries three more keys, after chain_match: the standard, the
-// slot, and the hash of the instantiation (the adapter); every other record is as before
-export const PREFLIGHT_KEYS_STD = PREFLIGHT_KEYS.flatMap((k) => (k === 'chain_match' ? [k, 'standard', 'slot', 'adapter'] : [k]));
+// a preflight record of a standard statement (§9.4) carries four more keys, after chain_match: the standard, the
+// slot, the level (what the slot is applied to: "bytecode", the pinned build; "source", a Lean source; "model")
+// and the hash of the instantiation (the adapter); every other record is as before
+export const PREFLIGHT_KEYS_STD = PREFLIGHT_KEYS.flatMap((k) => (k === 'chain_match' ? [k, 'standard', 'slot', 'level', 'adapter'] : [k]));
 export function recordBytes(rec) {
   const keys = rec.kind === 'check' ? CHECK_KEYS : rec.kind === 'preflight' ? ('standard' in rec ? PREFLIGHT_KEYS_STD : PREFLIGHT_KEYS) : fail('record kind');
   if (Object.keys(rec).join() !== keys.join()) fail(`record keys must be, in order: ${keys.join(',')}`);

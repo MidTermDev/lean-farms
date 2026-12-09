@@ -9,9 +9,16 @@ refuted    ok       REFUTED
 lint       refused
 # standard statements (corpus/standards.json, a stand-in standard): "standard=ID:SLOT" must be the record's tag,
 # "standard=none" means the record must carry no standard and no slot
-std-bytecode       ok   standard=demo-std-v0:S2
-std-model          ok   MODEL_LEVEL standard=demo-std-v0:S1
+std-bytecode       ok   standard=demo-std-v0:S2 level=bytecode
+std-model          ok   MODEL_LEVEL standard=demo-std-v0:S1 level=model
 std-forged-files   ok   STANDARD_NOT_RECOGNISED standard=none
 std-forged-shadow  ok   STANDARD_NOT_RECOGNISED standard=none
 std-forged-wrap    ok   STANDARD_NOT_RECOGNISED standard=none
 std-forged-build   ok   STANDARD_NOT_RECOGNISED standard=none
+# a standard whose slots take a semantics (demo-sem-v0, shaped like the Farm Safety Standard): "level=…" must be
+# the record's level. ofSource is source level even when the package pins a build; only ofBuild of the generated
+# build is bytecode; ofBuild of another program, or a function of the package's own, is no slot
+std-source            ok   standard=demo-sem-v0:S1 level=source
+std-sem-bytecode      ok   standard=demo-sem-v0:S1 level=bytecode
+std-forged-sem-build  ok   STANDARD_NOT_RECOGNISED standard=none
+std-forged-sem-own    ok   STANDARD_NOT_RECOGNISED standard=none

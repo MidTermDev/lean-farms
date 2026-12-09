@@ -460,6 +460,10 @@ try {
     && tier("frozen", [...all5.slice(0, 4), pr("P5", { adapter: other })]).adapters_differ === true && tier("frozen", all5).adapter === "a".repeat(64) && tier("frozen", all5).adapters_differ === false);
   check("hostile: slots whose records carry no adapter hash are not pure; a second set under another adapter does not spoil a complete one", tier("frozen", all5.map((p) => ({ ...p, adapter: null }))).tier === "frozen_partly"
     && tier("frozen", [...all5, pr("P3", { adapter: other })]).tier === "pure" && tier("frozen", [...all5.map((p) => ({ ...p, adapter: other })), ...all5.slice(0, 2)]).adapter === other);
+  check("hostile: all five at source level with the pinned build on chain: never pure, the slots read \"source\"; a source-level property whose pinned build is not on chain does not count", tier("frozen", all5.map((p) => ({ ...p, subject: "source" }))).tier === "frozen_partly"
+    && Object.values(tier("frozen", all5.map((p) => ({ ...p, subject: "source" }))).slots).every((l) => l === "source") && tier("frozen", all5.map((p) => ({ ...p, subject: "source" }))).counts.slots_bytecode === 0
+    && tier("frozen", [...all5.slice(1), pr("P1", { subject: "source" })]).tier === "frozen_partly" && tier("frozen", [pr("P1", { subject: "source", build: "stale" })]).tier === "listed"
+    && tier("frozen", [pr("P1", { subject: "source", build: null })]).tier === "frozen_partly" && tier("frozen", [pr("P1", { subject: "source" }), pr("P1")]).slots.P1 === "bytecode");
   check("hostile: all five at model level, or all five flagged, or all five stale, on a frozen program: never pure", tier("frozen", all5.map((p) => ({ ...p, subject: "model", build: null }))).tier === "frozen_partly"
     && tier("frozen", all5.map((p) => ({ ...p, flags: ["TRIVIAL"] }))).tier === "listed" && tier("frozen", all5.map((p) => ({ ...p, build: "stale" }))).tier === "listed");
   check("hostile: nothing but the frozen fact and the properties is an input of the tier (a name, a description, a claimed tier are not)", PG.tierOf({ frozen: "upgradeable", properties: [], name: "Pure farm", tier: "pure", slots: { P1: "bytecode" }, description: "all five slots proven" }, SL).tier === "listed");
@@ -479,7 +483,7 @@ try {
       && PD.parseMint({ owner: TOKEN, data: un }) === null && PD.parseMint(null) === null;
   })());
   check("tier: slot levels and counts", JSON.stringify(tier("frozen", [pr("P1"), pr("P2", { subject: "model", build: null }), pr("P2", { build: "stale" }), pr(null)]).slots) === '{"P1":"bytecode","P2":"model","P3":null,"P4":null,"P5":null}'
-    && JSON.stringify(tier("frozen", [pr("P1"), pr("P2", { subject: "model", build: null }), pr("P2", { build: "stale" }), pr(null, { flags: ["TRIVIAL"] })]).counts) === '{"slots_bytecode":1,"slots":2,"bytecode":1,"model":1,"flagged":1,"stale":1}');
+    && JSON.stringify(tier("frozen", [pr("P1"), pr("P2", { subject: "model", build: null }), pr("P2", { build: "stale" }), pr(null, { flags: ["TRIVIAL"] })]).counts) === '{"slots_bytecode":1,"slots_source":0,"slots":2,"bytecode":1,"source":0,"model":1,"flagged":1,"stale":1}');
   const row = (address, frozen, props, extra = {}) => { const t = PG.tierOf({ frozen, properties: props }, SL); return { address, tier_rank: t.rank, counts: t.counts, escrow: { sol: "0", lean: "0" }, listed_at: 1, ...extra }; };
   const order = (rows) => rows.slice().sort(PG.compareRows).map((r) => r.address).join();
   check("order: by tier first; a pure program with no bounty is above an upgradeable one with a large escrow", order([row("u", "upgradeable", all5, { escrow: { sol: "900000000000", lean: "0" } }), row("l", "frozen", [], { escrow: { sol: "999999999999999", lean: "0" } }), row("f", "frozen", all5.slice(2)), row("p", "frozen", all5)]) === "p,f,u,l");
@@ -625,7 +629,8 @@ try {
   // ---- a hostile project's records, one at a time: none makes a frozen program pure ----
   let port = 18420;
   for (const [hostile, want, why] of [["adapter", "frozen_partly", "P5 proven with another adapter than P1..P4"], ["trivial", "frozen_partly", "P4's statement flagged TRIVIAL by the preflight"],
-    ["standard", "frozen_partly", "P3's record tagged with another standard"], ["model", "frozen_partly", "P2 proven at model level only"]]) {
+    ["standard", "frozen_partly", "P3's record tagged with another standard"], ["model", "frozen_partly", "P2 proven at model level only"],
+    ["source", "frozen_partly", "all five slots proven of the Lean source, the pinned build on chain"], ["nolevel", "frozen_partly", "P1's tag carries no level"]]) {
     const x = await boot({ port: port++, farm: true, hostile, env: denv });
     try {
       await seed(x);
@@ -635,7 +640,10 @@ try {
         && (hostile !== "adapter" || (p.adapters_differ === true && p.warnings.includes("slots_with_different_adapters") && p.counts.slots_bytecode === 5))
         && (hostile !== "trivial" || (p.slots.P4 === null && p.properties.find((q) => q.slot === "P4").counts === false))
         && (hostile !== "standard" || (p.slots.P3 === null && p.properties.some((q) => q.slot === null && q.sponsor_title === "Reference farm: P3")))
-        && (hostile !== "model" || (p.slots.P2.level === "model" && p.counts.slots_bytecode === 4)), JSON.stringify([p?.tier, p?.slots, p?.warnings]));
+        && (hostile !== "model" || (p.slots.P2.level === "model" && p.counts.slots_bytecode === 4))
+        && (hostile !== "source" || (Object.values(p.slots).every((v) => v.level === "source") && p.counts.slots_bytecode === 0 && p.counts.slots_source === 5 && p.counts.slots === 5 && p.counts.bytecode === 0
+          && p.properties.every((q) => q.subject === "source" && q.build === "match" && q.counts === true)))
+        && (hostile !== "nolevel" || (p.slots.P1 === null && p.counts.slots_bytecode === 4 && p.properties.some((q) => q.slot === null && q.sponsor_title === "Reference farm: P1"))), JSON.stringify([p?.tier, p?.slots, p?.warnings]));
     } finally { x.child.kill(); x.rpc.server.close(); }
   }
 }

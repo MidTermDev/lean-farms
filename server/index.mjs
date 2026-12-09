@@ -9,8 +9,10 @@
 //           GET  /api/allowed?wallet=
 //           GET  /api/programs  /api/programs/:address?cluster=   POST /api/programs (JSON: a listing)   (§9)
 //           POST /api/programs/:address/mints (JSON: { cluster, mint })
+//           GET  /api/farms   /api/farms/positions?owner=   /api/faucet?wallet=   POST /api/faucet (JSON: { wallet })                 (§9.10)
 // Internal (Authorization: Bearer CHECKER_TOKEN): GET /internal/jobs?role=build|sign&limit=  GET /internal/files/:sha256
 //           POST /internal/jobs/:id/export   POST /internal/jobs/:id/result   PUT /internal/allow   PUT /internal/programs
+//           GET /internal/faucet   POST /internal/faucet
 //
 // The allow-list (DESIGN.md §3.11): every upload is stored, but a job for the checker is made, and handed out, only
 // when the wallets behind it are on the list: a statement package's by a signature over its statement hash (headers
@@ -24,7 +26,8 @@
 // LISTING_MIN_LEAN, ENVS_FILE, POLL_MS, CRANK_KEY, BUYBACK_KEY, RELEASE_EVERY, BUYBACK_EVERY (the cranks' periods, s;
 // the cranks can also run apart from the backend: scripts/crank.mjs). The directory (§9): MAINNET_RPC_URL and
 // DEVNET_RPC_URL (the read-only node of the cluster the market is not on; public by default), STANDARDS_FILE,
-// PROGRAMS_REFRESH (s between two readings of a program, 600), PROGRAMS_MAX (2000).
+// PROGRAMS_REFRESH (s between two readings of a program, 600), PROGRAMS_MAX (2000). The reference farm (§9.10):
+// FARM_PROGRAM, FARM_DEMO, FARM_STAKE_MINT, FARM_REWARD_MINT, FAUCET_MINT, FAUCET_AMOUNT, FAUCET_MAX_PER_DAY.
 
 import http from "node:http";
 import { randomBytes, timingSafeEqual, createHash } from "node:crypto";
@@ -36,6 +39,7 @@ import * as M from "../web/src/market.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "../web/src/pkg.js";
 import { startCranks } from "./crank.mjs";
 import { createDirectory, CLUSTERS } from "./programs.mjs";
+import { createFarms, farmTransaction } from "./farms.mjs";
 
 const env = process.env;
 const PORT = Number(env.PORT || 8080);
@@ -106,7 +110,7 @@ function apply(x) {
     }
     case "log": S.logs.add(x.hash); return;
     case "allow": if (!ALLOW_FIXED) S.allow = new Set(x.wallets); return;
-    default: DIR.apply(x);
+    default: if (!FARMS.apply(x)) DIR.apply(x);
   }
 }
 
@@ -292,9 +296,10 @@ function subView(s, b) {
     archive_sha256: s.upload?.archive_sha256 ?? null, uploaded: s.upload?.uploaded ?? null, files: s.upload?.files ?? null,
     verdict: v ? { hash: v.hash, result: v.result, reason: v.reason, log_sha256: v.log_sha256 } : null };
 }
-/** What a statement is about (§6.7): the pinned build ("bytecode") or a Lean model ("model"). The preflight's
- * MODEL_LEVEL flag decides when there is one; else whether the package pins a program.so. */
-const subjectOf = (st, pf) => pf?.subject || (pf?.flags?.includes("MODEL_LEVEL") ? "model" : st.buildHash ? "bytecode" : "model");
+/** What a statement is about (§6.7): the pinned build ("bytecode"), a program's Lean source ("source": a standard
+ * statement the checker tagged so, §9.4) or a Lean model ("model"). The preflight's MODEL_LEVEL flag decides when
+ * there is one; else whether the package pins a program.so. */
+const subjectOf = (st, pf) => pf?.subject || (pf?.standard && pf.level === "source" ? "source" : pf?.flags?.includes("MODEL_LEVEL") ? "model" : st.buildHash ? "bytecode" : "model");
 function statementView(hash) {
   const st = S.statements.get(hash);
   if (!st) return null;
@@ -335,8 +340,15 @@ function configView() {
     admin: c?.admin ?? null, checker: c ? M.checkerAt(c, now()) : null, next_checker: c?.nextChecker ?? null, next_from: c?.nextFrom || null, fee_vault: c?.feeVault ?? null, lean_mint: c?.leanMint ?? null, lean_decimals: c?.leanDecimals ?? 6,
     delay: c?.delay ?? null, grace: c?.grace ?? null, reveal_window: R, environments: ENVS, listing_min: { sol: LISTING.sol.toString(), lean: LISTING.lean.toString() },
     checking: S.allow === null ? "open" : "allow-list", waiting_note: S.allow === null ? null : WAITING,
-    receipt_key: receiptKey.publicKey, checker_commit: S.records.at(-1)?.checker_commit ?? null, indexed_through: S.indexedAt, records: S.records.length };
+    farm: FARMS.config(), receipt_key: receiptKey.publicKey, checker_commit: S.records.at(-1)?.checker_commit ?? null, indexed_through: S.indexedAt, records: S.records.length };
 }
+
+// ------------------------------------------------------------------ the reference farm (§9.10): relay rule, farms, faucet queue
+
+const FARM_PROGRAM = env.FARM_PROGRAM || "";
+const FARMS = createFarms({ program: FARM_PROGRAM, demo: env.FARM_DEMO || "", stakeMint: env.FARM_STAKE_MINT || "", rewardMint: env.FARM_REWARD_MINT || "",
+  faucetMint: env.FAUCET_MINT || "", faucetAmount: String(env.FAUCET_AMOUNT || "1000000000"), maxPerDay: Number(env.FAUCET_MAX_PER_DAY || 300),
+  rpc: RPC, isKey: M.isKey, now, record: (e) => record(e) });
 
 // ------------------------------------------------------------------ the directory of programs (§9)
 
@@ -573,7 +585,7 @@ function postResult(job, body) {
   if (r.kind === "preflight" && r.statement_hash !== job.statement_hash) throw refuse(400, "the record is about another statement");
   record({ t: "rec", r: { hash, text, signature: body.signature, signed: true, kind: r.kind, result: r.result ?? null, reason: r.reason ?? null,
     bounty: r.bounty ?? null, index: r.index ?? null, statement_hash: r.statement_hash ?? null, log_sha256: r.log_sha256 ?? null, kernel_print: r.kernel_print ?? null,
-    subject: r.subject ?? null, flags: r.flags ?? null, build_hash: r.build_hash ?? null, standard: r.standard ?? null, slot: r.slot ?? null, checker_commit: r.checker_commit ?? null, at: now() } });
+    subject: r.subject ?? null, flags: r.flags ?? null, build_hash: r.build_hash ?? null, standard: r.standard ?? null, slot: r.slot ?? null, level: r.level ?? null, checker_commit: r.checker_commit ?? null, at: now() } });
   if (r.result === "error" && job.attempts < 5) updateJob(job, { state: "queued", attempts: job.attempts + 1, not_before: now() + 300 });
   else updateJob(job, { state: "done", finished: now() });
   return { ok: true, hash };
@@ -582,15 +594,21 @@ function postResult(job, body) {
 // ------------------------------------------------------------------ the RPC relay (§5.3)
 
 const ALLOWED = new Set(["getAccountInfo", "getMultipleAccounts", "getBalance", "getLatestBlockhash", "getMinimumBalanceForRentExemption", "getSignatureStatuses",
-  "sendTransaction", "getTokenAccountBalance", "getTokenAccountsByOwner", "getSlot", "getBlockHeight", "getTransaction"]);
+  "sendTransaction", "getTokenAccountBalance", "getTokenAccountsByOwner", "getSlot", "getBlockHeight", "getTransaction", "getRecentPerformanceSamples"]);
 const WALLET_PROGRAMS = ["ComputeBudget111111111111111111111111111111", "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr", "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo", "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"];
 
 /** Is this transaction (base64, legacy or v0) one the page sends? Every top-level instruction is the market's (or the
  * treasury's), a wallet's compute budget, memo or guard, or one of: the System createAccount of a bounty this
  * transaction posts, a System transfer or Token-2022 transferChecked into a bounty it posts or an open bounty (or
- * its vault), an associated token account created alongside a market instruction. */
+ * its vault), an associated token account created alongside a market instruction. Or it is one of the farm page's
+ * (farms.mjs: instructions of the reference farm with the accounts they need made beside them). */
 export function pageTransaction(base64, open) {
   if (typeof base64 !== "string" || base64.length > 1700) return false;
+  const ixs = parseTransaction(base64);
+  return !!ixs && (marketTransaction(ixs, open) || farmTransaction(ixs, { farm: FARM_PROGRAM, system: M.SYSTEM, token: M.TOKEN, ata: M.ATA, walletPrograms: WALLET_PROGRAMS }));
+}
+/** The top-level instructions of a transaction (base64, legacy or v0) as [{ program, keys, data }], or null. */
+function parseTransaction(base64) {
   const b = Buffer.from(base64, "base64");
   let o = 0;
   const len = () => { let n = 0, s = 0, x; do { x = b[o++]; n |= (x & 0x7f) << s; s += 7; } while (x & 0x80 && s < 21); return n; };
@@ -600,18 +618,21 @@ export function pageTransaction(base64, open) {
   o += 3;
   const nk = len(), at = o;
   o += 32 * nk + 32;
-  if (o > b.length) return false;
+  if (o > b.length) return null;
   const key = (j) => (j < nk ? M.b58encode(b.subarray(at + 32 * j, at + 32 * j + 32)) : null);
   const ixs = [];
   for (let i = 0, n = len(); i < n; i++) {
-    if (o >= b.length) return false;
+    if (o >= b.length) return null;
     const p = b[o++], na = len(), accts = [...b.subarray(o, o + na)];
     o += na;
     const size = len(), data = b.subarray(o, o + size);
     o += size;
-    if (p >= nk || o > b.length) return false;
+    if (p >= nk || o > b.length) return null;
     ixs.push({ program: key(p), keys: accts.map(key), data });
   }
+  return ixs;
+}
+function marketTransaction(ixs, open) {
   const posts = ixs.filter((x) => x.program === MARKET && x.data[0] === 2), ours = ixs.some((x) => x.program === MARKET || (TREASURY && x.program === TREASURY));
   const posted = new Set(posts.flatMap((x) => [x.keys[1], x.keys[4]]).filter(Boolean));
   let moves = 0;
@@ -859,6 +880,23 @@ async function route(req, res, url, ip) {
     dirCache.at = 0;
     return send(res, 200, r);
   }
+  if (p === "/api/farms" && get) return send(res, 200, await FARMS.list(), "application/json", "public, max-age=10");
+  if (p === "/api/farms/positions" && get) {
+    if (tooMany(ip, "pos", 60)) return send(res, 429, { error: "too many requests: wait a minute" });
+    return send(res, 200, await FARMS.positions(q.get("owner")), "application/json", "no-store");
+  }
+  if (p === "/api/faucet" && get) {
+    const w = q.get("wallet");
+    if (!FARMS.on || !M.isKey(w)) return send(res, FARMS.on ? 400 : 404, { error: FARMS.on ? "wallet: a base58 address" : "there is no test-token faucet here" });
+    return send(res, 200, FARMS.view(w), "application/json", "no-store");
+  }
+  if (p === "/api/faucet" && req.method === "POST") {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "Content-Type: application/json" });
+    const raw = await readBody(req, 1024, 10000);
+    if (raw == null) return send(res, 413, { error: "too large" });
+    let body; try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
+    return send(res, 200, FARMS.ask(body?.wallet, ip), "application/json", "no-store");
+  }
   if (p === "/api/rpc" && req.method === "POST") {
     if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "Content-Type: application/json" });
     res.setTimeout(20000, () => res.destroy());
@@ -882,6 +920,12 @@ async function route(req, res, url, ip) {
       if (raw == null) return send(res, 413, { error: "too large" });
       let body; try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
       return send(res, 200, setAllow(body?.wallets));
+    }
+    if (p === "/internal/faucet" && get) return send(res, 200, { jobs: FARMS.take() });
+    if (p === "/internal/faucet" && req.method === "POST") {
+      const raw = await readBody(req, 4096, 10000);
+      let body; try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
+      return send(res, 200, FARMS.done(body));
     }
     if (p === "/internal/programs" && req.method === "PUT") {
       // the owner's hand on the directory: { address, cluster, hidden?, name?, url?, description? }

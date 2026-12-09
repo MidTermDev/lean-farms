@@ -1342,10 +1342,12 @@ never reach a node (they are answered from the kept facts; the list is derived a
 A property of a listed program is: a signed `check` record with result `accepted`, of a bounty whose on-chain
 `program_id` is the program, whose statement has a signed preflight with result `ok`. One per statement. Records
 are the market's cluster's: a program listed on the other cluster has none, whatever shares its address. Each
-property carries its statement hash, title, level (bytecode: the statement pins a `program.so`; model-level
-otherwise), the preflight's flags, its build verdict (§9.3) and the hashes of both records, which the page links.
-A property **counts** when its preflight raised neither `TRIVIAL` nor `REFUTED` and, at bytecode level, its build
-is on chain.
+property carries its statement hash, title, level, the preflight's flags, its build verdict (§9.3) and the hashes
+of both records, which the page links. The level is what the statement is about: **bytecode** (the pinned
+`program.so`), **source** (a standard slot applied to a program's Lean source: below) or **model** (anything else
+without a pinned build). A property **counts** when its preflight raised neither `TRIVIAL` nor `REFUTED` and, at
+bytecode level, its build is on chain; a source-level property that pins a build counts only while that build is
+the code on chain.
 
 Binding a property to a program by the bounty's `program_id` alone would let anyone post a statement about some
 other code under a program's address. For a bytecode statement the build match closes that (the proof counts only
@@ -1361,20 +1363,36 @@ badge must mean the standard's statement and not a statement named after it, so 
   in the standard's folder (`checker/standards.json`: package path → sha256; `standards.mjs` `candidates`, on the
   package's bytes, in trusted Node code). The pinned files import only the environment's modules and each other
   (checked when they are pinned), so what they define is fixed by their bytes and the environment.
-* (b) **The application.** `Bounty.Target`'s value, as elaborated, is an application whose head is the slot's
-  constant (`FarmSafety.P3`), that constant is declared by one of the pinned files' modules, and, when the package
-  pins a `program.so`, the standard's build argument is the constant `Spec.Built.prog` of module `Bounty.Built`
-  (the definition the sandbox generates from `program.so`). This is read by checker code inside the sandbox
+* (b) **The application, and its level.** `Bounty.Target`'s value, as elaborated, is an application whose head is
+  the slot's constant (`FarmSafety.P3`), declared by one of the pinned files' modules, to exactly two arguments, a
+  program and an adapter. The standard's slots take the program as a semantics, and there are two ways to give
+  one, both declared by the pinned files: `FarmSafety.ofBuild b` for a build's instruction words and
+  `FarmSafety.ofSource e` for a Lean entrypoint. The record's `level` is decided by which it is:
+  * `FarmSafety.ofBuild Spec.Built.prog`, where `Spec.Built.prog` is the constant of module `Bounty.Built` (the
+    definition the sandbox generates from the package's `program.so`): **`bytecode`**. A package without a
+    `program.so`, `ofBuild` of any other term, or of a `Spec.Built.prog` declared elsewhere: no slot.
+  * `FarmSafety.ofSource e` for one term `e`: **`source`**. The statement is about that Lean source, whatever
+    `program.so` the package carries beside it; nothing in it says the build does what the source says. A
+    source-level slot is recorded and shown as "source level" and never counts towards the top tier (§9.5).
+  * anything else in the program's place (a function of the package's own, the bare build, a term written in
+    place): no slot.
+
+  (`checker/standards.json`: `"build": {"arg": 0, "const": "Spec.Built.prog", "of": "FarmSafety.ofBuild", "source":
+  "FarmSafety.ofSource"}`; a standard without `of` takes the program itself, as the tests' first stand-in does, and
+  its level is `bytecode` when a build is pinned and `model` otherwise.) This is read by checker code inside the sandbox
   (`checker/inside/Standard.lean`), not by searching text: once from the built library, which knows the module
   that declares each constant (written to a file of its own, `standard.json`, not to the build log, where compiler
   messages could imitate a line), and once more by the signer from the export the two kernels accepted (the head
-  and argument names again). Names are compared as lists of components, so `«FarmSafety.P3»` is not
-  `FarmSafety.P3`. Both readings must agree.
+  and argument names again, one application deep). Names are compared as lists of components, so
+  `«FarmSafety.P3»` is not `FarmSafety.P3`. Both readings must agree.
 
 So none of these gets a slot (each is a corpus statement, `checker/corpus/statements/std-forged-*`, and a case of
 `checker/test/api.mjs`): the standard's folder with a changed file; the pinned files carried unchanged and unused
 while another module of the package declares `FarmSafety.P3`; the standard's property inside a larger statement
-(`P3 … ∨ True`); the slot applied to a program that is not the pinned build. A package that has files in the
+(`P3 … ∨ True`); the slot applied to a program that is not the pinned build; under a standard that takes a
+semantics (`std-forged-sem-*`), `ofBuild` of another program and a function of the package's own in `ofBuild`'s
+place, while `std-source` (level `source`, with a build pinned beside it) and `std-sem-bytecode` (level `bytecode`)
+are recognised. A package that has files in the
 standard's folder and earns no slot is flagged `STANDARD_NOT_RECOGNISED`. What the mechanism does not judge is the
 adapter: a protocol that tells the standard the wrong vault has proven the standard's statement about the wrong
 account. The page links every slot to its statement for that reason, and the `TRIVIAL` probe still applies.
@@ -1382,32 +1400,37 @@ account. The page links every slot to its statement for that reason, and the `TR
 **The adapter.** The standard's statements are about whatever the protocol's adapter points them at (which
 account is the vault, how a position is read), and a hostile project will choose a degenerate one. The checker
 cannot judge an adapter, so three things are done. A tagged record carries `adapter`: the sha256 over the slot's
-arguments other than the build (each the name of a constant and the module declaring it) and over the package's Lean
+arguments other than the build (each the name of a constant and the module declaring it; at source level the
+entrypoint's constant is among them) and over the package's Lean
 files that are neither the standard's nor generated (`adapterHash`); `Bounty.lean`, which differs from slot to slot,
 is left out only when every argument is a constant declared in another file, so that five statements over one
 adapter file have one hash, and an adapter written in place has a hash of its own. The top tier requires all five
 slots under one adapter hash (§9.5): custody of one vault and solvency of another is not the standard of anything.
 And the program page shows the adapter's files in full, with the hash, above everything else it derives.
 
-A tagged preflight record has three more keys, `standard`, `slot` and `adapter`, after `chain_match`
-(`PREFLIGHT_KEYS_STD`); every other record is byte for byte as before, and no existing rule changed: the file
-rules, the lint and the allow-list are as in §3.2 and §3.11 (the standard's files are sponsor files like any other,
-under `Bounty/`, and must pass the lint).
+A tagged preflight record has four more keys, `standard`, `slot`, `level` and `adapter`, after `chain_match`
+(`PREFLIGHT_KEYS_STD`); every other record is byte for byte as before. A tagged record without a valid `level`
+fills no slot. The file rules and the allow-list are as in §3.2 and §3.11 (the standard's files are sponsor files
+like any other, under `Bounty/`, and must pass the lint). One word left the lint's refused list when the standard
+was pinned: `init`, which the standard uses as a constructor's name (`Reach.init`). As an attribute it can only be
+written inside `@[…]`, where the lint's list of allowed attributes decides, or after the command `attribute`,
+which stays refused, as do `initialize` and `builtin_initialize` (`checker/test/api.mjs` has the cases).
 
-**Pinning.** Until the standard's files are pinned, `farm-safety-v1` has `"files": {}` and nothing can fill a slot
-(the page says so). When the files exist (in this repository under `standard/FarmSafety/`):
+**Pinning.** A standard with `"files": {}` fills no slot (the page says so). `farm-safety-v1` is pinned since
+2026-12-09 from `farm/standard/` (three files: `Bounty/FarmSafety.lean`, `Bounty/FarmSafety/Chain.lean`,
+`Bounty/FarmSafety/Standard.lean`):
 
 ```
-node checker/standards.mjs pin farm-safety-v1 standard/FarmSafety
+node checker/standards.mjs pin farm-safety-v1 farm/standard/FarmSafety
 ```
 
-This copies the `.lean` files as a package carries them (`Bounty/FarmSafety/…`, their imports of `FarmSafety.…`
+This copies the folder's `.lean` files and the root file beside it (`FarmSafety.lean`) as a package carries them
+(`Bounty/FarmSafety/…`, `Bounty/FarmSafety.lean`, their imports of `FarmSafety.…`
 rewritten to `Bounty.FarmSafety.…`) to `checker/standards/farm-safety-v1/`, refuses them if the statement lint
 would refuse a package carrying them or if they import anything of `Bounty` outside themselves, and writes their
-hashes into `checker/standards.json`. Then: check that the slot constants (`FarmSafety.P1` … `P5`) and the build
-argument (`"build": {"arg": 0, "const": "Spec.Built.prog"}`: the position of the program among the slot's explicit
-and implicit arguments) in `standards.json` are the standard's, and set `"arity"` to the number of arguments if all
-slots take the same; commit `checker/standards.json` and `checker/standards/`; run `node checker/test/corpus.mjs`;
+hashes into `checker/standards.json`. Then: check that the slot constants (`FarmSafety.P1` … `P5`), the build
+argument (`"build"`: the position of the program among the slot's explicit and implicit arguments, and the two
+constants that make a semantics) and `"arity"` in `standards.json` are the standard's; commit `checker/standards.json` and `checker/standards/`; run `node checker/test/corpus.mjs`;
 install the checker at that commit (`deploy/install.sh <commit>`) and redeploy the backend (it reads the titles and
 whether the standard is pinned from the same file). A sponsor then copies `checker/standards/farm-safety-v1/Bounty/`
 into the package unchanged; `node checker/standards.mjs carried PACKAGE` says whether the file rule holds.
@@ -1420,19 +1443,20 @@ no amount.
 
 | Tier | When |
 |---|---|
-| **Pure** | frozen, and each of the five slots has a counting property at bytecode level (so: build match), all five under one adapter hash. A model-level property never fills a slot towards it |
+| **Pure** | frozen, and each of the five slots has a counting property at bytecode level (so: build match), all five under one adapter hash. A source-level or model-level property never fills a slot towards it: only a statement about the exact bytes on chain can |
 | **Frozen, partly proven** | frozen, and at least one property counts |
 | **Proven, upgradeable** | at least one property counts, and the code can still be replaced (or that is not known) |
 | **Listed, unproven** | nothing counts (nothing proven, or only stale or flagged proofs), or the program is closed |
 
 Within a tier (`compareRows`): more slots at bytecode level, more slots at any level, more bytecode properties,
-more model-level ones, fewer flagged statements. Only then, to break ties: the SOL in the program's open bounties,
+more source-level ones, more model-level ones, fewer flagged statements. Only then, to break ties: the SOL in the program's open bounties,
 the $LEAN, the older listing, the address. Mutation-kill scores (the invariant-bounty proposal) will slot in before the tie-breakers.
 
 ### 9.6 API and pages
 
 | Method | Path | What |
 |---|---|---|
+| GET | `/api/farms`, `/api/farms/positions?owner=`, `/api/faucet?wallet=`; POST `/api/faucet` | the reference farm on devnet (§9.10) |
 | GET | `/api/programs` | `{programs, standard, cluster, clusters, read_every}`: the rows in order, each with its texts, `facts` (`frozen`, `authority`, `last_deploy_slot`, `loader`, `programdata`, `code_sha256`, `code_length`, `read_at`, `read_slot`, `note`), `build_match`, `tier`, `slots` (per slot: level and record), `counts`, `open_bounties`, `escrow`, `records_here` |
 | GET | `/api/programs/:address?cluster=` | one row with `properties` (statement, standard, slot, title, level, flags, build verdict, both record hashes, bounty), `builds` and `bounties`; `also`: the other cluster if the address is listed on both; 404 `{listed: false}` |
 | POST | `/api/programs` | §9.1 |
@@ -1445,7 +1469,7 @@ the $LEAN, the older listing, the address. Mutation-kill scores (the invariant-b
   reading, every property with its level, flags, stale mark and links to its statement, its signed check record
   and its signed preflight, the slots not proven, the program's bounties and "Fund a proof". An address that is not
   listed offers to list it.
-* `#farm/<address>` is kept for the reference farm's own app (stake, claim, exit), which comes with the farm.
+* `#farm`, `#farm/<farm>`, `#farm/open`: the reference farm's own app (§9.10).
 * The proof bounties keep their pages (`#bounties`, `#b/<bounty>`, `#post`, `#mine`, `#checker`, `#treasury`); a
   bounty's page links its program's row.
 
@@ -1492,6 +1516,9 @@ statement's title or README, and whatever a package calls itself are never read 
 | a record tagged with another standard, or a slot name outside the list | a custom property, no slot | run.mjs "hostile: P3's record tagged with another standard" |
 | a statement that is trivially true, or refuted | flagged by the preflight; does not count | run.mjs "hostile: P4's statement flagged TRIVIAL" |
 | model-level proofs of all five slots | never Pure | run.mjs "hostile: P2 proven at model level only", "all five at model level" |
+| proofs of the Lean source of all five slots, with the real build pinned beside them and on chain | never Pure: the slots read "source level" | run.mjs "hostile: all five slots proven of the Lean source…", corpus `std-source` |
+| `ofBuild` of another program, or a look-alike of `ofBuild`, to pass a source or model proof for bytecode | no slot | corpus `std-forged-sem-build`, `std-forged-sem-own`; api.mjs "level: …" |
+| a tagged record without a level (an older checker's) | no slot | run.mjs "hostile: P1's tag carries no level" |
 | different adapters for different slots | not Pure; the row says "slots use different adapters" | run.mjs "hostile: P5 proven with another adapter" |
 | a bounty that names someone else's program for its own statement | bytecode: counts only if that program runs the pinned bytes; model-level: labelled, never fills a slot towards Pure | §9.4 |
 | the same address on the other cluster | no records cross clusters | run.mjs "the mainnet program at the devnet AMM's address…" |
@@ -1535,6 +1562,75 @@ this"):
    public record log make that visible; they do not prevent a wrong record from being shown until someone looks.
 6. Be listed under a trusted name before the real project is. The name is self-described; the address is the
    identity; the owner can hide a row.
+
+### 9.10 The reference farm on devnet
+
+**Devnet beta, test tokens only; the farm program is under review.** Its five standard properties are proven of
+its Lean source; the proof that the deployed bytes do what the source says is in progress (`farm/PROVING.md`), so
+the compiled program is tested, not proven. Deployed 2026-12-09.
+
+| | |
+|---|---|
+| Program | `GYHtKD4fzYYdVFyHjSFApeF9zFa9zuiJsAdHoJNoZXWb` (devnet), `farm/build/lean_farms.so`, 16,568 bytes, sha256 `47271d70694f10cd45aadad0b8fdd8e07c9d6c1f57d62c09efd74db59fada996`; deployed with `--final`: no upgrade authority |
+| Demo farm | `5PRrXz2p7bMVjLbmgv82X5uSF921znJrz4FTGmfwgomN`: 0.01 test reward tokens a slot from slot 531,113,261 to 536,153,261 (about two weeks at devnet's pace), a budget of 50,400 |
+| Test stake token | `HBfnwMRaP7WNK1gvRN5uU3rnRP1yk9C6P29Ctk8N4xSp`: SPL Token, 6 decimals, no freeze authority; its mint authority is the faucet's key |
+| Test reward token | `86TtZvUBg18kgP8ik2gwqYDwzED1SZUjHTiiZ7bBpgAX`: SPL Token, 6 decimals, no freeze authority, no mint authority (70,400 minted once) |
+
+The reward token is not the devnet test $LEAN mint: that mint is a Token-2022 mint (as $LEAN is on mainnet), and
+the farm program refuses Token-2022. `devnet.json` has every address; `scripts/farm-devnet.mjs` made the mints and
+the farm.
+
+**The app** (`web/src/farmpage.js`, `web/src/farm.js`). `#farm` lists every farm account of the program (the
+backend's `GET /api/farms`: one `getProgramAccounts`, kept 30 s); `#farm/<farm>` shows a farm's terms read from the
+chain (the two mints with their freeze and mint authorities, rate, start and end as slots with estimated times,
+budget, released, paid, staked, the vaults), the connected wallet's position (`GET /api/farms/positions?owner=`) and
+its pending rewards, and sends Stake, Claim, Claim and exit (a Claim then an Exit in one transaction) and Exit only
+(after a warning that it forfeits unclaimed rewards); `#farm/open` opens a farm for any two SPL Token mints (it
+creates the farm account and the two vault token accounts, reads both mints and warns of a freeze authority, and
+says that the budget is deposited up front and can never be withdrawn by anyone). The page states what the
+program's author asked a front end to state: the clock is the slot; Exit returns principal only; a partial
+withdrawal is an Exit then a Stake; rewards released while nobody is staked stay in the vault for ever; rent of
+farm and position accounts is not returned; the tokens keep their own powers.
+
+*Pending rewards* are computed in the browser exactly as the program computes them (`farm.js` `accrue`, `settle`:
+the same 64-bit steps, failing where the program's checked arithmetic fails), for the slot the network is at.
+`web/test/farm.mjs` checks that mirror against LiteSVM: `tests/farm-fixtures` runs the build through 450 random
+Stakes, Claims and Exits on three farms (a small budget, a usual one, one near 2^64) and records the slot, both
+records before and after each step and what each Claim paid; the mirror must reproduce every record and every
+payment (`make farm-fixtures`).
+
+*The relay* passes the page's farm transactions (`server/farms.mjs` `farmTransaction`): at least one instruction of
+the farm program, and beside it only a System `createAccount` of a farm (152 bytes) or position (96) owned by the
+farm program or of a token account (165) owned by SPL Token, SPL Token `InitializeAccount3`, an associated-token
+account creation, and the wallet's compute-budget and memo instructions; or the creation of one or two associated
+token accounts alone.
+
+**The test-token faucet.** A visitor needs test stake tokens. A faucet instruction in the program is not possible
+(the program has no key and no admin), so tokens are minted by a key. Design chosen, the more careful of the two
+considered: **the key stays on the checker machine and the backend holds none** (as everywhere else, §5). The
+backend only queues requests (`POST /api/faucet {wallet}`: one per wallet per day, six attempts per address per
+day, 300 grants a day for everyone, at most 50 waiting; `GET /api/faucet?wallet=` for the state); a small service
+on the checker machine (`lpm-faucet`, `scripts/faucet.mjs`, in the same slice as the checker) takes them with the
+checker's bearer token (`GET`/`POST /internal/faucet`), mints 1,000 test stake tokens into the wallet's own
+associated token account, and reports the signature. The visitor creates that token account first and pays its
+rent (the page does it), so a grant costs the faucet key one transaction fee and nothing else. The key
+(`~/.config/lean-proof-market/devnet/faucet.json`, mode 600, made on that machine and never copied) is the mint
+authority of that one devnet test token and holds a few hundredths of a devnet SOL; a flood can use up the day's
+grants and nothing more. The alternative, the key on the backend, would have put the first wallet key on a public
+server for no gain. Devnet only: `scripts/faucet.mjs` stops on any other cluster.
+
+**The public path.** The farm's row is filled the way any project's would be (`scripts/farm-packages.mjs`,
+`scripts/farm-bounties.mjs`): five statement packages, one per slot, each
+`def Bounty.Target : Prop := FarmSafety.Pn (FarmSafety.ofSource LeanFarms.entrypoint) LeanFarms.adapter`, carrying
+the pinned standard, the farm's source byte for byte (`Bounty/LeanFarms/Program.lean`), the adapter with the two
+functions it reads cut unchanged out of the farm's files (`Bounty/LeanFarms/Adapter.lean`, the same bytes in the
+five: one adapter hash) and the build (`program.so`); uploaded by the seed sponsor, preflighted by the checker,
+posted as five small SOL bounties naming the program; the proofs (the farm's proof files, renamed into
+`Solution/`) committed and revealed by the seed prover and judged by the checker in its sandbox (about one minute
+to build and two for the kernels, within the sandbox's 16 GB and with no network: the kit and lean-svm are in the
+environment image). The records are tagged `level: "source"`, so the row reads *Frozen, partly proven* with five
+source-level slots and a build match; it becomes *Pure* only when five `ofBuild` statements of the same bytes are
+proven, which needs the bytecode refinement. The directory computes that tier for this program as for any other.
 
 ---
 

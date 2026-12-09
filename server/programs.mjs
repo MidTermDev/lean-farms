@@ -48,7 +48,7 @@ export function listingTexts({ name, url, description }) {
 // ------------------------------------------------------------------ tiers (pure)
 
 /** The tier of a program from its facts (§9.5). `frozen` as programdata.mjs gives it; `properties` each
- * { slot: one of `slots` or null, subject: "bytecode" | "model", flags: [..], build: "match" | "stale" | null,
+ * { slot: one of `slots` or null, subject: "bytecode" | "source" | "model", flags: [..], build: "match" | "stale" | null,
  * adapter: the hash of a standard statement's instantiation, or null }; `slots` the standard's slot names. Evidence
  * only: nothing here looks at bounties, money, or anything a lister wrote.
  *   pure                frozen, and every slot proven of the bytecode that is on chain, all with one adapter
@@ -56,20 +56,26 @@ export function listingTexts({ name, url, description }) {
  *   proven_upgradeable  at least one property proven, and the code can still be replaced (or that is not known)
  *   listed              nothing proven that applies to the code on chain
  * A property counts when its preflight raised neither TRIVIAL nor REFUTED and, for a bytecode statement, the code on
- * chain is the build it was checked against. A model-level property never fills a slot towards pure. The five
+ * chain is the build it was checked against. A property of a program's Lean source ("source": the standard's slot
+ * applied to a source, not to the build) or of a model never fills a slot towards pure, whatever build its package
+ * pins beside it: only a statement about the exact bytes on chain can. A source-level property that pins a build
+ * counts (towards the lower tiers) only while that build is the code on chain. The five
  * slots must share one adapter: a project that proves custody of one vault and solvency of another has not shown
- * the standard of anything. Returns { tier, rank (1 best), slots: { name: "bytecode" | "model" | null }, adapter
- * (pure: the one adapter's hash), adapters_differ, counts: { slots_bytecode, slots, bytecode, model, flagged, stale } }. */
+ * the standard of anything. Returns { tier, rank (1 best), slots: { name: "bytecode" | "source" | "model" | null },
+ * adapter (pure: the one adapter's hash), adapters_differ, counts: { slots_bytecode, slots_source, slots, bytecode,
+ * source, model, flagged, stale } }. */
 export function tierOf({ frozen, properties = [] }, slots = []) {
   const counted = properties.filter((p) => propertyCounts(p));
   const level = Object.fromEntries(slots.map((s) => {
     const mine = counted.filter((p) => p.slot === s);
-    return [s, mine.some((p) => p.subject === "bytecode") ? "bytecode" : mine.length ? "model" : null];
+    return [s, mine.some((p) => p.subject === "bytecode") ? "bytecode" : mine.some((p) => p.subject === "source") ? "source" : mine.length ? "model" : null];
   }));
   const counts = {
-    slots_bytecode: slots.filter((s) => level[s] === "bytecode").length, slots: slots.filter((s) => level[s]).length,
-    bytecode: counted.filter((p) => p.subject === "bytecode").length, model: counted.filter((p) => p.subject !== "bytecode").length,
-    flagged: properties.filter((p) => (p.flags || []).some((f) => BAD.test(f))).length, stale: properties.filter((p) => p.subject === "bytecode" && p.build !== "match").length,
+    slots_bytecode: slots.filter((s) => level[s] === "bytecode").length, slots_source: slots.filter((s) => level[s] === "source").length, slots: slots.filter((s) => level[s]).length,
+    bytecode: counted.filter((p) => p.subject === "bytecode").length, source: counted.filter((p) => p.subject === "source").length,
+    model: counted.filter((p) => p.subject !== "bytecode" && p.subject !== "source").length,
+    flagged: properties.filter((p) => (p.flags || []).some((f) => BAD.test(f))).length,
+    stale: properties.filter((p) => (p.subject === "bytecode" && p.build !== "match") || (p.subject === "source" && p.build === "stale")).length,
   };
   const isFrozen = frozen === "frozen", all = slots.length > 0 && counts.slots_bytecode === slots.length;
   const std = counted.filter((p) => p.subject === "bytecode" && slots.includes(p.slot) && p.adapter);
@@ -79,14 +85,14 @@ export function tierOf({ frozen, properties = [] }, slots = []) {
     : counted.length && frozen !== "closed" ? "proven_upgradeable" : "listed";
   return { tier, rank: TIERS.indexOf(tier) + 1, slots: level, adapter: tier === "pure" ? adapter : null, adapters_differ: all && !adapter, counts };
 }
-export const propertyCounts = (p) => !(p.flags || []).some((f) => BAD.test(f)) && (p.subject === "bytecode" ? p.build === "match" : true);
+export const propertyCounts = (p) => !(p.flags || []).some((f) => BAD.test(f)) && (p.subject === "bytecode" ? p.build === "match" : p.subject === "source" ? p.build !== "stale" : true);
 
 /** The order of rows (§9.5): by tier; within one, more standard slots proven of the bytecode, more slots at any
- * level, more bytecode properties, more model-level ones, fewer flagged statements; and only then, to break ties,
+ * level, more bytecode properties, more source-level ones, more model-level ones, fewer flagged statements; and only then, to break ties,
  * the escrow of its open bounties (SOL, then $LEAN), the older listing, the address. */
 export function compareRows(a, b) {
   const big = (x) => BigInt(x || 0);
-  const k = (r) => [r.tier_rank, -r.counts.slots_bytecode, -r.counts.slots, -r.counts.bytecode, -r.counts.model, r.counts.flagged];
+  const k = (r) => [r.tier_rank, -r.counts.slots_bytecode, -r.counts.slots, -r.counts.bytecode, -(r.counts.source ?? 0), -r.counts.model, r.counts.flagged];
   const x = k(a), y = k(b);
   for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i];
   for (const t of ["sol", "lean"]) { const d = big(b.escrow?.[t]) - big(a.escrow?.[t]); if (d) return d > 0n ? 1 : -1; }
@@ -208,11 +214,16 @@ export function createDirectory(ctx) {
       if (!st || !pf || pf.result !== "ok" || pf.statement_hash !== r.statement_hash) continue; // proven, of a statement with no ok preflight: not shown as a property
       seen.add(r.statement_hash);
       const flags = Array.isArray(pf.flags) ? pf.flags : [], build = buildOf(st);
-      const subject = flags.includes("MODEL_LEVEL") || !build ? "model" : "bytecode";
-      const slot = ctx.standard && pf.standard === ctx.standard.id && slotNames.includes(pf.slot) ? pf.slot : null;
+      // a slot is the checker's tag, with the level it signed: what the slot is applied to (§9.4). "bytecode": the
+      // pinned build; "source": a Lean source (the build a package pins beside it is compared with the chain and
+      // proves nothing); "model". A tagged record without a level fills no slot.
+      const slot = ctx.standard && pf.standard === ctx.standard.id && slotNames.includes(pf.slot) && ["bytecode", "source", "model"].includes(pf.level) ? pf.slot : null;
+      const pinsBuild = !flags.includes("MODEL_LEVEL") && !!build;
+      const subject = slot ? (pf.level === "bytecode" && pinsBuild ? "bytecode" : pf.level === "source" ? "source" : "model") : pinsBuild ? "bytecode" : "model";
       const prop = { statement_hash: r.statement_hash, standard: slot ? ctx.standard.id : null, slot, title: slot ? ctx.standard.slots[slot].title : st.title || "A custom property",
         sponsor_title: st.title || null, subject, flags: flags.filter((x) => x !== "MODEL_LEVEL"), record: r.hash, preflight: pfr.hash, bounty: r.bounty, index: r.index,
-        build_hash: subject === "bytecode" ? st.buildHash : null, build: subject === "bytecode" ? buildVerdict(f?.code, build) ?? "stale" : null, proven_at: r.at ?? null,
+        build_hash: subject === "bytecode" || (subject === "source" && build) ? st.buildHash : null,
+        build: subject === "bytecode" || (subject === "source" && build) ? buildVerdict(f?.code, build) ?? "stale" : null, proven_at: r.at ?? null,
         // the instantiation: its hash as the checker signed it (standard statements), and the files the sponsor wrote
         adapter: slot && typeof pf.adapter === "string" && /^[0-9a-f]{64}$/.test(pf.adapter) ? pf.adapter : null, files: statementFiles(st) };
       properties.push({ ...prop, counts: propertyCounts(prop) });
@@ -245,7 +256,7 @@ export function createDirectory(ctx) {
         note: f.program === false ? `no longer a program: ${f.note}` : f.note, code_sha256: f.code?.sha256 ?? null, code_length: f.code?.length ?? null, code_changed_at: f.code_changed_at ?? null, read_at: f.read_at, read_slot: f.read_slot },
       build_match, builds: [...pinned].map(([build_hash, verdict]) => ({ build_hash, verdict })),
       depends: f ? { cpi: f.scan ? f.scan.cpi : null, calls, mints: named } : null, warnings, adapter: t.adapter, adapters_differ: t.adapters_differ,
-      tier: t.tier, tier_rank: t.rank, slots: Object.fromEntries(slotNames.map((n) => [n, t.slots[n] ? { level: t.slots[n], ...(({ statement_hash, record, bounty }) => ({ statement_hash, record, bounty }))(properties.find((x) => x.counts && x.slot === n && x.subject === (t.slots[n] === "bytecode" ? "bytecode" : "model"))) } : null])),
+      tier: t.tier, tier_rank: t.rank, slots: Object.fromEntries(slotNames.map((n) => [n, t.slots[n] ? { level: t.slots[n], ...(({ statement_hash, record, bounty }) => ({ statement_hash, record, bounty }))(properties.find((x) => x.counts && x.slot === n && x.subject === t.slots[n])) } : null])),
       counts: { ...t.counts, properties: properties.length }, open_bounties: open.length, escrow: { sol: sum("sol"), lean: sum("lean") },
       properties, bounties: bounties.map((b) => ({ address: b.address, state: b.state, kind: b.kind, reward: b.reward, title: b.statement?.title ?? null, subject: b.statement?.subject ?? null, expiry: b.expiry })),
     };

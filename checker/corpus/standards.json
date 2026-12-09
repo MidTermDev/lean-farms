@@ -12,8 +12,37 @@
    "const": "Spec.Built.prog"
   },
   "slots": {
-   "S1": { "const": "DemoStd.S1", "title": "Stand-in slot 1", "text": "" },
-   "S2": { "const": "DemoStd.S2", "title": "Stand-in slot 2", "text": "" }
+   "S1": {
+    "const": "DemoStd.S1",
+    "title": "Stand-in slot 1",
+    "text": ""
+   },
+   "S2": {
+    "const": "DemoStd.S2",
+    "title": "Stand-in slot 2",
+    "text": ""
+   }
+  }
+ },
+ "demo-sem-v0": {
+  "title": "A stand-in standard whose slots take a semantics",
+  "dir": "Bounty/DemoSem",
+  "files": {
+   "Bounty/DemoSem/Slots.lean": "1c0d9cc93d2c8ef788fe9ab4400b424d4dd3af3fc0a36221819f50952fa1964b"
+  },
+  "arity": 2,
+  "build": {
+   "arg": 0,
+   "const": "Spec.Built.prog",
+   "of": "DemoSem.ofBuild",
+   "source": "DemoSem.ofSource"
+  },
+  "slots": {
+   "S1": {
+    "const": "DemoSem.S1",
+    "title": "Stand-in slot",
+    "text": ""
+   }
   }
  }
 }

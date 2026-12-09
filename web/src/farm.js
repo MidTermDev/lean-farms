@@ -1,0 +1,162 @@
+// The Lean Farms reference farm's on-chain interface in JavaScript, with no dependencies (browser and Node): its
+// four instructions as { programId, keys: [{ pubkey, isSigner, isWritable }], data: Uint8Array } (keys base58), the
+// decoders of its two records, and the reward arithmetic exactly as the program does it (farm/LeanFarms/Program.lean:
+// `accrue`, `settle`), in 64-bit steps that fail where the program's fail. web/test/farm.mjs checks this file
+// against a LiteSVM run of the build (web/src/farm-fixtures.json, `make farm-fixtures`): every instruction's bytes,
+// every record after every step, and what every Claim paid.
+// Amounts and slots are BigInt in what the decoders return; the builders take numbers, BigInts or decimal strings.
+import { key, b58encode, findProgramAddress, createProgramAddress, SYSTEM, TOKEN, ATA, rent } from './market.js';
+
+export const FARM_SIZE = 152, POS_SIZE = 96, TOKEN_ACCOUNT_SIZE = 165, MINT_SIZE = 82;
+export const FARM_MAGIC = 'LFARM001', POS_MAGIC = 'LFPOS001';
+export const U64_MAX = 2n ** 64n - 1n;
+/** The program's own errors (custom codes), in words a visitor can act on. */
+export const FARM_ERRORS = {
+  1: 'that vault is not this farm\'s', 2: 'that position belongs to another farm', 3: 'that position belongs to another wallet',
+  4: 'the schedule is not allowed: the start must not be in the past, the end must be after the start, and the budget (rate × slots) must be more than 0 and fit in 64 bits',
+  5: 'a vault is not a plain SPL Token account of the farm\'s authority (initialized, not frozen, no delegate, no close authority, not wrapped SOL, the two distinct)',
+  6: 'the farm\'s authority signed the transaction',
+};
+
+const ascii = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+const concat = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; } return out; };
+const u8 = (v) => Uint8Array.of(Number(v));
+const u64 = (v) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(v), true); return b; };
+const ix = (programId, keys, ...data) => ({ programId, keys: keys.map(([pubkey, isSigner, isWritable]) => ({ pubkey, isSigner, isWritable })), data: concat(...data) });
+
+// ---------------------------------------------------------------- addresses
+
+/** A farm's authority ["farm", farm key, bump] and its bump (the highest that gives an address off the curve; the
+ * program accepts any valid one and keeps it in the farm). Only the program can sign for it. */
+export const authority = (farm, program) => findProgramAddress([ascii('farm'), key(farm)], program);
+/** The authority a farm's record names (its stored bump), or null if those seeds give no address. */
+export const authorityOf = (farm, bump, program) => createProgramAddress([ascii('farm'), key(farm), [Number(bump)]], program);
+/** The associated SPL Token account of `owner` for `mint`. */
+export const ata = (owner, mint) => findProgramAddress([key(owner), key(TOKEN), key(mint)], ATA)[0];
+
+// ---------------------------------------------------------------- the farm's instructions
+
+/** Open: makes `farm` (a new 152-byte account of the program, which signs) a farm with the two vaults, and moves the
+ * whole budget rate × (end − start) from the funder's token account into the reward vault. Nothing can be changed
+ * or taken back afterwards, by anyone. */
+export const open = ({ program, farm, funder, funderToken, rewardVault, rewardMint, authority: auth, stakeVault, bump, rate, start, end }) =>
+  ix(program, [[farm, true, true], [funder, true, false], [funderToken, false, true], [rewardVault, false, true], [rewardMint, false, false],
+    [auth, false, false], [TOKEN, false, false], [stakeVault, false, false]], u8(0), u8(bump), u64(rate), u64(start), u64(end));
+const userKeys = (a, userToken, vault, mint, posSigns = false) => [[a.farm, false, true], [a.position, posSigns, true], [a.user, true, false], [userToken, false, true],
+  [vault, false, true], [mint, false, false], [a.authority, false, false], [TOKEN, false, false]];
+/** Stake `amount` more. A new position (a new 96-byte account of the program) signs its first Stake. The seventh
+ * account is not used by Stake; the farm's authority is passed, as in the other instructions. */
+export const stake = (a) => ix(a.program, userKeys(a, a.userToken, a.stakeVault, a.stakeMint, !!a.newPosition), u8(1), u64(a.amount));
+/** Claim: pays the position what it is owed, to the user's reward token account. */
+export const claim = (a) => ix(a.program, userKeys(a, a.userToken, a.rewardVault, a.rewardMint), u8(2));
+/** Exit: returns the position's whole stake. It pays no rewards: what was not claimed before is forfeited. */
+export const exit = (a) => ix(a.program, userKeys(a, a.userToken, a.stakeVault, a.stakeMint), u8(3));
+
+// ---------------------------------------------------------------- System and SPL Token instructions sent with them
+
+export const createAccount = ({ from, to, space, owner, lamports = rent(space) }) =>
+  ix(SYSTEM, [[from, true, true], [to, true, true]], Uint8Array.of(0, 0, 0, 0), u64(lamports), u64(space), key(owner));
+/** SPL Token InitializeAccount3: `account` (165 bytes, owned by the token program) becomes `owner`'s account of `mint`. */
+export const initializeAccount = ({ account, mint, owner }) => ix(TOKEN, [[account, false, true], [mint, false, false]], u8(18), key(owner));
+/** The associated SPL Token account of `owner` for `mint`, made if it is not there (idempotent). */
+export const createAta = ({ payer, owner, mint }) =>
+  ix(ATA, [[payer, true, true], [ata(owner, mint), false, true], [owner, false, false], [mint, false, false], [SYSTEM, false, false], [TOKEN, false, false]], u8(1));
+/** SPL Token MintTo (the test-token faucet's one instruction). */
+export const mintTo = ({ mint, to, authority: auth, amount }) => ix(TOKEN, [[mint, false, true], [to, false, true], [auth, true, false]], u8(7), u64(amount));
+
+// ---------------------------------------------------------------- records
+
+const bytes = (d) => (d instanceof Uint8Array ? d : Uint8Array.from(d));
+const rd64 = (d, o) => new DataView(d.buffer, d.byteOffset, d.byteLength).getBigUint64(o, true);
+const k58 = (d, o) => b58encode(d.slice(o, o + 32));
+const tag = (d) => String.fromCharCode(...d.slice(0, 8));
+
+/** A farm's record (152 bytes), or null if the bytes are not one. */
+export function decodeFarm(data) {
+  const d = bytes(data);
+  if (d.length !== FARM_SIZE || tag(d) !== FARM_MAGIC) return null;
+  return { bump: Number(rd64(d, 8)), stakeVault: k58(d, 16), rewardVault: k58(d, 48), rate: rd64(d, 80), start: rd64(d, 88), end: rd64(d, 96), scale: rd64(d, 104),
+    last: rd64(d, 112), acc: rd64(d, 120), carry: rd64(d, 128), total: rd64(d, 136), paid: rd64(d, 144) };
+}
+/** A position's record (96 bytes), or null if the bytes are not one (a new, all-zero position account is not). */
+export function decodePosition(data) {
+  const d = bytes(data);
+  if (d.length !== POS_SIZE || tag(d) !== POS_MAGIC) return null;
+  return { farm: k58(d, 8), owner: k58(d, 40), amount: rd64(d, 72), mark: rd64(d, 80), rewards: rd64(d, 88) };
+}
+/** An SPL Token account (165 bytes): what Open checks of a vault, and a balance. */
+export function decodeTokenAccount(data) {
+  const d = bytes(data);
+  if (d.length !== TOKEN_ACCOUNT_SIZE) return null;
+  const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  return { mint: k58(d, 0), owner: k58(d, 32), amount: rd64(d, 64), delegate: v.getUint32(72, true) ? k58(d, 76) : null, state: d[108], native: v.getUint32(109, true) !== 0,
+    closeAuthority: v.getUint32(129, true) ? k58(d, 133) : null };
+}
+/** An SPL Token mint (82 bytes): who can make more, who can freeze accounts, the decimals. */
+export function decodeMint(data) {
+  const d = bytes(data);
+  if (d.length < MINT_SIZE) return null;
+  const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  return { mintAuthority: v.getUint32(0, true) ? k58(d, 4) : null, supply: rd64(d, 36), decimals: d[44], initialized: d[45] === 1, freezeAuthority: v.getUint32(46, true) ? k58(d, 50) : null };
+}
+
+// ---------------------------------------------------------------- the reward arithmetic, as the program does it
+
+// The program computes in u64 with checked operations: a result outside u64 fails the instruction. Each helper
+// returns null where the program would fail, so that a caller never shows a number the program would not pay.
+const ok = (x) => (x !== null && x >= 0n && x <= U64_MAX ? x : null);
+const add = (a, b) => (a === null || b === null ? null : ok(a + b));
+const sub = (a, b) => (a === null || b === null ? null : ok(a - b));
+const mul = (a, b) => (a === null || b === null ? null : ok(a * b));
+/** Kit.mulDiv64: ⌊a × b / c⌋ over the 128-bit product; fails when c is 0 or the quotient does not fit. */
+const mulDiv = (a, b, c) => (a === null || b === null || c === null || c === 0n ? null : ok(a * b / c));
+/** Kit.mulDiv64Ceil: ⌈a × b / c⌉. */
+const mulDivCeil = (a, b, c) => (a === null || b === null || c === null || c === 0n ? null : ok((a * b + c - 1n) / c));
+
+/** The budget a farm was funded with: rate × (end − start). */
+export const budget = (f) => f.rate * (f.end - f.start);
+/** The scale Open gives a farm: ⌊(2^64 − 1) / budget⌋, the largest with budget × scale < 2^64. */
+export const scaleOf = (b) => U64_MAX / BigInt(b);
+
+/** `accrue`: the schedule brought up to slot `now` → { last, acc, carry }, or null where the program would fail.
+ * Up to t = min(now, end). With nobody staked the time passes and its reward is released to nobody. Otherwise
+ * r = carry + rate × (t − last) is to share: acc rises by inc = ⌊r × scale / total⌋, which hands the stakers
+ * together at most used = ⌈inc × total / scale⌉ ≤ r, and r − used is carried on. */
+export function accrue(f, now) {
+  now = BigInt(now);
+  const t = now < f.end ? now : f.end;
+  if (t <= f.last) return { last: f.last, acc: f.acc, carry: f.carry };
+  if (f.total === 0n) return { last: t, acc: f.acc, carry: f.carry };
+  const r = add(f.carry, mul(f.rate, t - f.last));
+  const inc = mulDiv(r, f.scale, f.total);
+  const used = mulDivCeil(inc, f.total, f.scale);
+  const acc = add(f.acc, inc), carry = sub(r, used);
+  return acc === null || carry === null ? null : { last: t, acc, carry };
+}
+/** `settle`: rewards + ⌊amount × (acc − mark) / scale⌋, or null where the program would fail. */
+export const settle = (p, acc, scale) => add(p.rewards, mulDiv(p.amount, sub(acc, p.mark), scale));
+/** What a Claim sent at slot `now` pays this position: null if the Claim would fail in the arithmetic. */
+export function pending(f, p, now) {
+  const s = accrue(f, now);
+  return s && settle(p, s.acc, f.scale);
+}
+/** The farm's record after a Stake of `amount`, a Claim or an Exit at slot `now`, and the position's (`p` null: a new
+ * position); `paid` is what a Claim pays, `returned` what an Exit returns. null where the program would fail in
+ * the arithmetic. Exit reads and computes nothing of the reward state: only total − amount. */
+export function apply(op, f, p, now, amount = 0n) {
+  if (op === 'exit') {
+    const total = sub(f.total, p.amount);
+    return total === null ? null : { farm: { ...f, total }, position: { ...p, amount: 0n }, returned: p.amount };
+  }
+  const s = accrue(f, now), q = p || { amount: 0n, mark: 0n, rewards: 0n };
+  const due = s && settle(q, s.acc, f.scale);
+  if (due === null || due === undefined || !s) return null;
+  if (op === 'stake') {
+    const a = add(q.amount, BigInt(amount)), total = add(f.total, BigInt(amount));
+    return a === null || total === null ? null : { farm: { ...f, ...s, total }, position: { ...q, amount: a, mark: s.acc, rewards: due } };
+  }
+  const paid = add(f.paid, due);
+  return paid === null ? null : { farm: { ...f, ...s, paid }, position: { ...q, mark: s.acc, rewards: 0n }, paid: due };
+}
+/** What the schedule has released up to slot `now` (whether or not anybody was staked to receive it). */
+export const released = (f, now) => { const t = BigInt(now) < f.end ? BigInt(now) : f.end; return t <= f.start ? 0n : f.rate * (t - f.start); };

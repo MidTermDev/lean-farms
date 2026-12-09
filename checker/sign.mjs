@@ -177,7 +177,7 @@ export async function preflight(pkgPath, job = {}) {
     writeFileSync(join(cfg.state, 'xs', `${base.statement_hash}.ndjson`), xsBytes);
     const tag = standardOf(files, out, xs, !!so);
     if (tag.named && !tag.standard) flags.push('STANDARD_NOT_RECOGNISED');
-    return done({ result: 'ok', ...(tag.standard && { standard: tag.standard, slot: tag.slot, adapter: tag.adapter }) });
+    return done({ result: 'ok', ...(tag.standard && { standard: tag.standard, slot: tag.slot, level: tag.level, adapter: tag.adapter }) });
   } finally { rmSync(out, { recursive: true, force: true }); }
 }
 // Program on chain = program.so followed by zeros? (the rule and the reader the backend's directory uses too)
@@ -185,7 +185,7 @@ async function chainMatch(program, so) {
   if (!program || !cfg.rpc || E.LPM_CHAIN_FIXTURE) return 'not_checked';
   return chainMatchOf((m, p) => C.rpc(cfg.rpc, m, p), program, so);
 }
-// Standard statements (§9.4): { named, standard, slot }. A package gets a slot only if it carries a standard's
+// Standard statements (§9.4): { named, standard, slot, level, adapter }. A package gets a slot only if it carries a standard's
 // pinned files unchanged (standards.mjs, on the bytes) and Bounty.Target applies the slot's constant as those files
 // declare it: read from the built library inside the sandbox (standard.json, which also says which module declares
 // the constant), and read again here from the export the kernels just accepted.
@@ -202,7 +202,7 @@ function standardOf(files, out, xs, pinsBuild) {
     if (r.rc === 0) try { exported = JSON.parse(r.out.trim().split('\n').pop()); } catch {}
   } finally { rmSync(d, { recursive: true, force: true }); }
   const all = Std.load();
-  for (const id of carried) { const slot = Std.slotOf(all[id], built, exported, pinsBuild); if (slot) return { named: true, standard: id, slot, adapter: Std.adapterHash(all[id], files, built, pinsBuild) }; }
+  for (const id of carried) { const t = Std.slotOf(all[id], built, exported, pinsBuild); if (t) return { named: true, standard: id, slot: t.slot, level: t.level, adapter: Std.adapterHash(all[id], files, built, pinsBuild, t.level) }; }
   return { named: true };
 }
 

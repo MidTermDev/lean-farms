@@ -52,4 +52,9 @@ prove: all
 onchain: all
 	scripts/onchain.sh $(PROGRAM) $(SO) $(or $(URL),devnet)
 
-.PHONY: all test fixtures proofs prove onchain
+# the farm page's fixtures: farm/build/lean_farms.so run in LiteSVM (tests/farm-fixtures), then web/src/farm.js against them
+farm-fixtures:
+	FIXTURES=$(CURDIR)/web/src/farm-fixtures.json $(NICE) cargo run --release --manifest-path tests/farm-fixtures/Cargo.toml
+	node web/test/farm.mjs
+
+.PHONY: all test fixtures farm-fixtures proofs prove onchain
