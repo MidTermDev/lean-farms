@@ -50,6 +50,13 @@ theorem mem_of_readU64_eq {s t : SvmState} {p q : UInt64} (h : s.readU64 p = t.r
   | 6, _ => exact UInt8.toNat_inj.mp (by show (s.mem (p + 6)).toNat = (t.mem (q + 6)).toNat; omega)
   | 7, _ => exact UInt8.toNat_inj.mp (by show (s.mem (p + 7)).toNat = (t.mem (q + 7)).toNat; omega)
 
+/-- A word that is a byte widened has that byte first. -/
+theorem mem_of_readU64_byte {s : SvmState} {p : UInt64} {b : UInt8} (h : s.readU64 p = b.toUInt64) : s.mem p = b := by
+  have hN := congrArg UInt64.toNat h
+  rw [readU64_toNat, readU32_toNat, readU32_toNat, UInt8.toNat_toUInt64] at hN
+  have a0 := (s.mem p).toNat_lt; have hb := b.toNat_lt
+  exact UInt8.toNat_inj.mp (by omega)
+
 /-- Two words with equal bytes are equal. -/
 theorem readU64_eq_of_mem {s t : SvmState} {p q : UInt64}
     (h : ∀ j < 8, s.mem (p + j.toUInt64) = t.mem (q + j.toUInt64)) : s.readU64 p = t.readU64 q := by
@@ -328,15 +335,21 @@ theorem SameExcept.key {a b : Account} {rs : List (Nat × Nat)} (h : SameExcept 
     (ho : o.toNat + 32 ≤ a.len.toNat) (hr : ∀ r ∈ rs, o.toNat + 32 ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat) : a.key o = b.key o :=
   bytesAt_eq_iff.mpr fun _ hj => h.byte ho hr hj
 
+/-- A written range `w`, seen from the `i`-th account: it is one of the ranges `rs` of that account's data, or it
+lies apart from the account. -/
+def Hw (s : SvmState) (i : Nat) (rs : List (Nat × Nat)) (w : UInt64 × Nat) : Prop :=
+  (∃ r ∈ rs, w.1.toNat = (entry s i).toNat + 88 + r.1 ∧ w.2 = r.2) ∨
+  w.1.toNat + w.2 ≤ (entry s i).toNat ∨
+  (entry s i).toNat + 88 + (s.readU64 (entry s i + 80)).toNat ≤ w.1.toNat
+
 /-- An account of the input after a run that left every byte outside `ws` as it was: the chain's account after
 is the chain's account before, but for the ranges `rs` of its data that `ws` covers. -/
 theorem sameExcept_of_frame {c c' : Chain} {s s' : SvmState} {sp : UInt64} {ws : List (UInt64 × Nat)}
     {rs : List (Nat × Nat)} {i : Nat} (hl : Spec.InputLaidOut s) (hsp : sp.toNat ≤ 0x400000000)
     (hf : Frame s s' sp ws) (hload : Loads c s) (hstore : Stores c s s' c') (hi : Full s i)
-    (hw : ∀ w ∈ ws, (∃ r ∈ rs, w.1.toNat = (entry s i).toNat + 88 + r.1 ∧ w.2 = r.2) ∨
-      w.1.toNat + w.2 ≤ (entry s i).toNat ∨
-      (entry s i).toNat + 88 + (s.readU64 (entry s i + 80)).toNat ≤ w.1.toNat) :
+    (hw : ∀ w ∈ ws, Hw s i rs w) :
     SameExcept (c' (keyAt s (entry s i))) (c (keyAt s (entry s i))) rs := by
+  unfold Hw at hw
   obtain ⟨r1, r2⟩ := entry_region hl (Nat.le_of_lt hi.1)
   have hlen := entry_len hl hi
   obtain ⟨a1, a2, a3⟩ := hload i hi
@@ -373,5 +386,85 @@ theorem range_apart {s : SvmState} (hl : Spec.InputLaidOut s) {i j : Nat} (hi : 
   rcases Nat.lt_or_gt_of_ne hne with h | h
   · have := entry_apart hl h (Nat.le_of_lt hj.1) hi; omega
   · have := entry_apart hl h (Nat.le_of_lt hi.1) hj; omega
+
+/-- A range in another account in full. -/
+theorem hw_other {s : SvmState} (hl : Spec.InputLaidOut s) {i j : Nat} (hi : Full s i) (hj : Full s j) (hne : i ≠ j)
+    (off : UInt64) (n : Nat) (h : off.toNat + n ≤ 10336) (rs : List (Nat × Nat)) : Hw s i rs (entry s j + off, n) := by
+  have r := entry_region hl (Nat.le_of_lt hj.1)
+  have e : (entry s j + off).toNat = (entry s j).toNat + off.toNat := by rw [UInt64.toNat_add]; omega
+  have := range_apart hl hi hj hne (off := off.toNat) (n := n) h
+  unfold Hw; simp only [e]; omega
+
+/-- A range of this account's data that `rs` lists. -/
+theorem hw_here {s : SvmState} (hl : Spec.InputLaidOut s) {i : Nat} (hi : Full s i) (off : UInt64) (n : Nat)
+    (rs : List (Nat × Nat)) (hr : (off.toNat - 88, n) ∈ rs) (ho : 88 ≤ off.toNat) (hb : off.toNat ≤ 10336) :
+    Hw s i rs (entry s i + off, n) := by
+  have r := entry_region hl (Nat.le_of_lt hi.1)
+  have e : (entry s i + off).toNat = (entry s i).toNat + off.toNat := by rw [UInt64.toNat_add]; omega
+  exact Or.inl ⟨(off.toNat - 88, n), hr, by simp only [e]; omega, rfl⟩
+
+set_option hygiene false in
+/-- Every written range, seen from one account: `hl` is the input's layout and `hF` says the first eight accounts
+are in full. -/
+macro "hw_tac" : tactic => `(tactic| (
+  simp only [List.forall_mem_cons, List.not_mem_nil, false_imp_iff, implies_true, and_true]
+  repeat' apply And.intro
+  all_goals first
+    | exact hw_other hl (by first | assumption | exact hF _ (by decide)) (hF _ (by decide)) (by omega) _ _ (by decide) _
+    | exact hw_here hl (by first | assumption | exact hF _ (by decide)) _ _ _ (by decide) (by decide) (by decide)))
+
+/-! ## Fields of a loaded account -/
+
+section
+variable {c c' : Chain} {s s' : SvmState} {i : Nat}
+
+theorem ld_owner (hload : Loads c s) (hi : Full s i) :
+    (c (keyAt s (entry s i))).owner = bytesAt s.mem (entry s i + 40) 32 := (hload i hi).1
+
+theorem ld_len (hload : Loads c s) (hi : Full s i) : (c (keyAt s (entry s i))).len = s.readU64 (entry s i + 80) :=
+  (hload i hi).2.1
+
+theorem ld_u64 (hload : Loads c s) (hi : Full s i) (o : UInt64)
+    (h : o.toNat + 8 ≤ (s.readU64 (entry s i + 80)).toNat) :
+    (c (keyAt s (entry s i))).u64 o = s.readU64 (entry s i + 88 + o) :=
+  ((hload i hi).u64 (by rw [ld_len hload hi]; exact h)).trans (view_u64 _ _ _)
+
+theorem ld_u32 (hload : Loads c s) (hi : Full s i) (o : UInt64)
+    (h : o.toNat + 4 ≤ (s.readU64 (entry s i + 80)).toNat) :
+    (c (keyAt s (entry s i))).u32 o = s.readU32 (entry s i + 88 + o) :=
+  ((hload i hi).u32 (by rw [ld_len hload hi]; exact h)).trans (view_u32 _ _ _)
+
+theorem ld_u8 (hload : Loads c s) (hi : Full s i) (o : UInt64)
+    (h : o.toNat + 1 ≤ (s.readU64 (entry s i + 80)).toNat) :
+    (c (keyAt s (entry s i))).u8 o = s.mem (entry s i + 88 + o) :=
+  ((hload i hi).u8 (by rw [ld_len hload hi]; exact h)).trans (view_u8 _ _ _)
+
+theorem ld_key (hload : Loads c s) (hi : Full s i) (o : UInt64)
+    (h : o.toNat + 32 ≤ (s.readU64 (entry s i + 80)).toNat) :
+    (c (keyAt s (entry s i))).key o = bytesAt s.mem (entry s i + 88 + o) 32 :=
+  ((hload i hi).key (by rw [ld_len hload hi]; exact h)).trans (view_key _ _ _)
+
+theorem st_len (hstore : Stores c s s' c') (hi : Full s i) :
+    (c' (keyAt s (entry s i))).len = s'.readU64 (entry s i + 80) := (hstore.1 i hi).2.2.1
+
+theorem st_owner (hstore : Stores c s s' c') (hi : Full s i) :
+    (c' (keyAt s (entry s i))).owner = bytesAt s'.mem (entry s i + 40) 32 := (hstore.1 i hi).2.1
+
+theorem st_u64 (hstore : Stores c s s' c') (hi : Full s i) (o : UInt64)
+    (h : o.toNat + 8 ≤ (s'.readU64 (entry s i + 80)).toNat) :
+    (c' (keyAt s (entry s i))).u64 o = s'.readU64 (entry s i + 88 + o) :=
+  ((hstore.1 i hi).2.u64 (by rw [st_len hstore hi]; exact h)).trans (view_u64 _ _ _)
+
+theorem st_u8 (hstore : Stores c s s' c') (hi : Full s i) (o : UInt64)
+    (h : o.toNat + 1 ≤ (s'.readU64 (entry s i + 80)).toNat) :
+    (c' (keyAt s (entry s i))).u8 o = s'.mem (entry s i + 88 + o) :=
+  ((hstore.1 i hi).2.u8 (by rw [st_len hstore hi]; exact h)).trans (view_u8 _ _ _)
+
+theorem st_key (hstore : Stores c s s' c') (hi : Full s i) (o : UInt64)
+    (h : o.toNat + 32 ≤ (s'.readU64 (entry s i + 80)).toNat) :
+    (c' (keyAt s (entry s i))).key o = bytesAt s'.mem (entry s i + 88 + o) 32 :=
+  ((hstore.1 i hi).2.key (by rw [st_len hstore hi]; exact h)).trans (view_key _ _ _)
+
+end
 
 end LeanFarms
