@@ -125,7 +125,9 @@ await crafted('the slot redefined (same name, another body)', /DemoSem\.S1 is no
 await crafted('ofBuild redefined', /DemoSem\.ofBuild is not the pinned environment's declaration/, (E) => { const d = E.decl('def', 'DemoSem.ofBuild'); d.hints = 'abbrev'; });
 await crafted('the decoding redefined (another program under the build\'s name)', /Spec\.Built\.prog is not the pinned build's declaration/, (E) => { const d = E.decl('def', 'Spec.Built.prog'); d.value = E.expr({ app: { fn: d.value, arg: d.value } }); });
 await crafted('a core definition redefined (Nat.add)', /Nat\.add is not the pinned environment's declaration/, (E) => { const d = E.decl('def', 'Nat.add'); d.value = E.decl('def', 'DemoSem.S1').value; });
-await crafted('a core inductive type with another constructor list', /is not the pinned environment's declaration/, (E) => { const b = E.block('Nat'); b.types[0].ctors.reverse(); });
+await crafted('a core inductive type with another flag (Nat as not recursive)', /Nat is not the pinned environment's declaration/, (E) => { E.block('Nat').types[0].isRec = false; });
+await crafted('a core inductive type with its constructors in another order', /not self-contained: Nat/, (E) => { E.block('Nat').types[0].ctors.reverse(); });
+await crafted('a core constructor with another type', /Nat\.zero is not the pinned environment's declaration/, (E) => { const b = E.block('Nat'); b.ctors[0].type = b.ctors[1].type; });
 await crafted('a recursor with another rule', /Nat\.rec is not the pinned environment's declaration/, (E) => { const b = E.block('Nat'); b.recs[0].rules.reverse(); });
 await crafted('propext with another type', /propext is not the pinned environment's declaration|an axiom other/, (E) => { E.add({ axiom: { isUnsafe: false, levelParams: [], name: E.name('propext'), type: anyProp(E) } }); });
 await crafted('a new axiom', /an axiom other than .*Demo\.evil/, (E) => { E.add({ axiom: { isUnsafe: false, levelParams: [], name: E.name('Demo.evil'), type: anyProp(E) } }); });
@@ -134,6 +136,12 @@ await crafted('a declaration left out (the standard\'s ofBuild)', /not declared 
 await crafted('a declaration left out (a core type)', /not declared in the export: Nat/, (E) => { const i = E.lines.findIndex((o) => o.inductive?.types.some((t) => t.name === E.idx('Nat'))); E.lines.splice(i, 1); });
 await crafted('a declaration given twice', /declared twice: Demo\.adapter/, (E) => { const d = E.decl('def', 'Demo.adapter'); E.add({ def: { ...d } }); });
 await crafted('a constructor declared again as a definition', /declared twice: Nat\.zero/, (E) => { E.add({ def: { all: [E.idx('Nat.zero')], hints: 'abbrev', levelParams: [], name: E.idx('Nat.zero'), safety: 'safe', type: anyProp(E), value: anyProp(E) } }); });
+
+// inductive blocks whose lists name something outside the block (a replay builds the kernel's declaration from them)
+await crafted('an inductive type that lists a pinned type as a member of its block', /an inductive block that is not self-contained: DemoSem\.Adapter/, (E) => { E.block('DemoSem.Adapter').types[0].all.push(E.idx('Nat')); });
+await crafted('an inductive type whose constructor list names a record that is not its constructor (the theorem)', /an inductive block that is not self-contained/, (E) => { E.block('DemoSem.Adapter').types[0].ctors.push(E.idx('Solution.target')); });
+await crafted('a constructor that names a type of another block', /a constructor of a type outside its block|not self-contained/, (E) => { E.block('DemoSem.Adapter').ctors[0].induct = E.idx('Nat'); });
+await crafted('a recursor that lists types outside its block', /a recursor of types outside its block|is not the pinned/, (E) => { const b = E.block('DemoSem.Adapter'); if (!b.recs.length) throw new Error('no recursor in the fixture'); b.recs[0].all = [E.idx('Nat')]; });
 
 // unsafe, partial, opaque, quotients, names a kernel treats specially
 await crafted('an unsafe definition', /not safe \(unsafe\)/, (E) => { E.decl('def', 'Demo.adapter').safety = 'unsafe'; });

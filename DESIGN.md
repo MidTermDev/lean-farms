@@ -993,6 +993,11 @@ file is read as a stream, never whole, and never with `eval` or an importer:
     arithmetic, string literals, native evaluation) that the pinned environment does *not* declare may not be
     declared by a stranger (a fixed list in `bind.mjs`; Lean 4.36 no longer has `Lean.reduceBool`, for one), and
     `Lean.reduceBool`/`reduceNat` may not appear at all.
+11. An inductive block is self-contained: each of its types lists exactly the block's types and exactly its own
+    constructor records, each constructor belongs to a type of the block, each recursor lists the block's types
+    (so does every one of the 3,006 blocks of the pinned environment). Lean's replay builds the declaration it
+    sends to the kernel *from those lists* (`Lean/Replay.lean`): a type that listed a pinned type as a fellow
+    member, or a theorem as its constructor, would have the kernel check something other than the records say.
 
 The reader also writes the file's content back out in **normal form**: our own serialization, one spelling per
 record. The kernels are given the normal form, never the upload. Whatever two JSON readers could read differently
@@ -1164,6 +1169,10 @@ the checker, its key, the backend or Docker.
   stranger could then declare it with a body of their choosing, and that kernel might compute with its built-in
   meaning. The list is written from the kernels' documented extensions (literal arithmetic, strings, native
   evaluation), not derived from their source; both kernels would have to be misled the same way.
+* *What a replay does with the records.* Rule 8 compares records; a kernel checks what its front end builds from
+  them. `leanchecker`'s replay was read for this (rules 7 and 11 come from it: it skips unsafe and partial
+  constants, and it builds inductive declarations from the records' own lists); nanoda's front end was not read,
+  it is used as shipped.
 * *The readers agree.* The binding program and the two kernels each parse the normal form. The format is small
   and the normal form has one spelling, but that the three read every record alike is tested (the farm's seven
   exports, the fixtures), not proven.
@@ -1179,7 +1188,7 @@ the checker, its key, the backend or Docker.
   exercised on the farm's seven real exports under the test flag (each binds to its slot, one adapter hash, both
   kernels accept: `node checker/test/data.mjs --farm DIR`).
 
-**Tests.** `node checker/test/bind.mjs` (no Docker, no Lean; 92 cases): the honest export and three honest
+**Tests.** `node checker/test/bind.mjs` (no Docker, no Lean; 98 cases): the honest export and three honest
 variants bind; every attack below is refused for the reason expected. From Lean builds (`test/fixtures/src`):
 `sorry`; the statement as an axiom; `native_decide`; a slot of the same last names in another namespace; a
 one-component name that reads like the slot's; the slot inside a larger statement; `ofBuild` of the prover's own
@@ -1187,7 +1196,7 @@ program; a function of the prover's own in `ofBuild`'s place; a source statement
 constant or a `partial` function; a universe-polymorphic theorem. By editing records: the slot, `ofBuild`, the
 build, `Nat.add`, an inductive type, a recursor redefined under their names; `propext` with another type; a new
 axiom; the theorem as an axiom, a definition, an opaque constant; a declaration left out; a declaration given
-twice; unsafe and partial declarations; a quotient of the stranger's; a specially treated name; `Bounty.Target`
+twice; inductive blocks whose lists reach outside the block; unsafe and partial declarations; a quotient of the stranger's; a specially treated name; `Bounty.Target`
 opaque or universe-polymorphic; the slot applied to one or three arguments or with a universe level; a loose bound
 variable; and malformed files: empty, not JSON, a last line that does not end, no meta line, another format or
 toolchain, unknown and `mdata` records, extra and missing keys, string, negative, fractional, forward and skipped

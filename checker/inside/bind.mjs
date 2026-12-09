@@ -271,6 +271,15 @@ export async function read(path, { norm = null, maxBytes = LIMITS.bytes, maxLine
           hash: declHash(['rec', N(x.name), hNames(lps), H(x.type), hNames(all), x.numParams, x.numIndices, x.numMotives, x.numMinors, x.k, rules.map((r) => r[1])]) });
         return `{"all":[${all.join(',')}],"isUnsafe":false,"k":${x.k},"levelParams":[${lps.join(',')}],"name":${x.name},"numIndices":${x.numIndices},"numMinors":${x.numMinors},"numMotives":${x.numMotives},"numParams":${x.numParams},"rules":[${rules.map((r) => r[0]).join(',')}],"type":${x.type}}`;
       });
+      // the block is self-contained: every type lists exactly the block's types and exactly its own constructor
+      // records, every constructor belongs to a type of the block, every recursor lists the block's types (as the
+      // exporter writes it, without exception in the pinned environment's 3,006 blocks). A replay builds the
+      // kernel's declaration from these lists, so a list that names something else (a type of another block, a
+      // record that is not a constructor) would make a kernel check another thing than the records say.
+      const B = d.types.map((x) => x.name), same = (p, q) => p.length === q.length && p.every((v, i) => v === q[i]);
+      for (const x of d.types) if (!same(x.all, B) || !same(x.ctors, d.ctors.filter((c) => c.induct === x.name).map((c) => c.name))) refuse(`an inductive block that is not self-contained: ${show(x.name)}`);
+      for (const c of d.ctors) if (!B.includes(c.induct)) refuse(`a constructor of a type outside its block: ${show(c.name)}`);
+      for (const r of d.recs) if (!same(r.all, B)) refuse(`a recursor of types outside its block: ${show(r.name)}`);
       block.forEach(declare);
       return emit(`{"inductive":{"ctors":[${ctors.join(',')}],"recs":[${recs.join(',')}],"types":[${types.join(',')}]}}`);
     }
