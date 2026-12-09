@@ -327,7 +327,7 @@ end
 /-- What a Stake, a Claim or an Exit on the farm `f`, the position `p` and the token accounts `t`, `v` leaves of
 every other record and token account. -/
 structure Touch (pid : Key) (c c' : Chain) (f p t v : Key) : Prop where
-  farmAcc : ∀ k, FarmAcc pid (c' k) ↔ FarmAcc pid (c k)
+  farmAcc : ∀ k, k ≠ f → (FarmAcc pid (c' k) ↔ FarmAcc pid (c k))
   posAcc : ∀ k, k ≠ p → (PosAcc pid (c' k) ↔ PosAcc pid (c k))
   farmEq : ∀ g, FarmAcc pid (c g) → g ≠ f → FarmEq (c' g) (c g)
   posEq : ∀ q, PosAcc pid (c q) → q ≠ p → PosEq (c' q) (c q)
@@ -336,7 +336,6 @@ structure Touch (pid : Key) (c c' : Chain) (f p t v : Key) : Prop where
 
 theorem touch_of {pid : Key} {c c' : Chain} {f p t v A : Key} {amt : Nat} {rsF : List (Nat × Nat)}
     (hf : (c f).len = 152) (hf' : SameExcept (c' f) (c f) rsF)
-    (hrF : ∀ r ∈ rsF, (0 : UInt64).toNat + 8 ≤ r.1 ∨ r.1 + r.2 ≤ (0 : UInt64).toNat)
     (hp : (c p).len = 96) (hp' : (c' p).len = 96) (ht : (c t).len = 165) (hv : (c v).len = 165)
     (mv : TokMove c c' t v A amt ∨ TokMove c c' v t A amt)
     (rest : ∀ k, k ≠ f → k ≠ p → k ≠ t → k ≠ v → (c' k).Same (c k)) : Touch pid c c' f p t v := by
@@ -345,10 +344,8 @@ theorem touch_of {pid : Key} {c c' : Chain} {f p t v A : Key} {amt : Nat} {rsF :
   have nf : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 152 → ¬ FarmAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
   have np : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 96 → ¬ PosAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
   have nh : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 165 → ¬ Held pid a := fun h1 h2 h => h2 (h1 ▸ h.1.2.1)
-  refine ⟨fun k => ?_, fun k hk => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fun k hk => ?_, fun k h1 h2 hl => ?_⟩
-  · by_cases e1 : k = f
-    · subst e1; exact farmAcc_iff hf' hrF
-    by_cases e2 : k = p
+  refine ⟨fun k e1 => ?_, fun k hk => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fun k hk => ?_, fun k h1 h2 hl => ?_⟩
+  · by_cases e2 : k = p
     · subst e2; exact ⟨fun h => absurd h (nf hp' (by decide)), fun h => absurd h (nf hp (by decide))⟩
     by_cases e3 : k = t
     · subst e3; exact ⟨fun h => absurd h (nf (st.2.1.trans ht) (by decide)), fun h => absurd h (nf ht (by decide))⟩
@@ -392,11 +389,11 @@ section
 variable {pid : Key} {c c' : Chain} {f p t v : Key}
 
 /-- A farm other than the one the step is about keeps its invariant. -/
-theorem farmInv_other (T : Touch pid c c' f p t v) (hpf : (c' p).key 8 = f) {g : Key} (hg : FarmAcc pid (c g))
-    (hgf : g ≠ f) (I : FarmInv pid c g) : FarmInv pid c' g := by
+theorem farmInv_other (T : Touch pid c c' f p t v) (hpf : ∀ g, g ≠ f → ¬ PosOf pid c' g p) {g : Key}
+    (hg : FarmAcc pid (c g)) (hgf : g ≠ f) (I : FarmInv pid c g) : FarmInv pid c' g := by
   have E := T.farmEq g hg hgf
   have posOf : ∀ q, PosOf pid c' g q → PosOf pid c g q ∧ PosEq (c' q) (c q) := fun q ⟨h1, h2⟩ => by
-    have hq : q ≠ p := fun e => hgf (by rw [← h2, e, hpf])
+    have hq : q ≠ p := fun e => hpf g hgf (e ▸ ⟨h1, h2⟩)
     have h1' := (T.posAcc q hq).mp h1
     have e := T.posEq q h1' hq
     exact ⟨⟨h1', e.farm ▸ h2⟩, e⟩
@@ -412,6 +409,86 @@ theorem farmInv_other (T : Touch pid c c' f p t v) (hpf : (c' p).key 8 = f) {g :
   · rw [E.scale, E.acc, E.paid, E.carry, E.rate, E.last, E.start,
       List.map_congr_left (g := fun q => tri (c q)) fun q hq => (posOf q (hps q hq)).2.tri]
     exact I.rewards ps hn fun q hq => (posOf q (hps q hq)).1
+
+end
+
+/-! ## More sums, and the schedule under the invariant -/
+
+/-- The list without `p`. -/
+def others {α : Type} [DecidableEq α] (p : α) (ps : List α) : List α := ps.filter fun q => decide (q ≠ p)
+
+theorem mem_others {α : Type} [DecidableEq α] {p q : α} {ps : List α} : q ∈ others p ps ↔ q ∈ ps ∧ q ≠ p := by
+  simp [others, List.mem_filter]
+
+theorem nodup_others {α : Type} [DecidableEq α] (p : α) {ps : List α} (h : ps.Nodup) : (others p ps).Nodup :=
+  h.sublist List.filter_sublist
+
+theorem not_mem_others {α : Type} [DecidableEq α] (p : α) (ps : List α) : p ∉ others p ps :=
+  fun h => (mem_others.mp h).2 rfl
+
+theorem sum_map_others {α : Type} [DecidableEq α] {g : α → Nat} {p : α} : ∀ {ps : List α}, ps.Nodup → p ∈ ps →
+    (ps.map g).sum = g p + ((others p ps).map g).sum
+  | [], _, h => nomatch h
+  | a :: l, hn, h => by
+    obtain ⟨hal, hl⟩ := List.nodup_cons.mp hn
+    by_cases e : a = p
+    · subst e
+      have : others a (a :: l) = l := by
+        unfold others
+        rw [List.filter_cons_of_neg (by simp)]
+        exact List.filter_eq_self.mpr fun q hq => by simpa using fun e : q = a => hal (e ▸ hq)
+      rw [this]; simp
+    · have hin : p ∈ l := by
+        rcases List.mem_cons.mp h with h' | h'
+        · exact absurd h'.symm e
+        · exact h'
+      have ih := sum_map_others (g := g) hl hin
+      have : others p (a :: l) = a :: others p l := by
+        unfold others
+        rw [List.filter_cons_of_pos (by simpa using e)]
+      rw [this]
+      simp only [List.map_cons, List.sum_cons]
+      omega
+
+theorem claims_map {α : Type} (S acc : Nat) (g : α → Nat × Nat × Nat) (ps : List α) :
+    claims S acc (ps.map g) = (ps.map fun q => S * (g q).2.2 + (g q).1 * (acc - (g q).2.1)).sum := by
+  unfold claims; rw [List.map_map]; rfl
+
+theorem weight_map {α : Type} (g : α → Nat × Nat × Nat) (ps : List α) :
+    weight (ps.map g) = (ps.map fun q => (g q).1).sum := by
+  unfold weight; rw [List.map_map]; rfl
+
+section
+variable {pid : Key} {c : Chain} {f : Key}
+
+/-- The reward invariant, with the schedule brought up to any slot. -/
+theorem FarmInv.accrued (I : FarmInv pid c f) (slot : UInt64) {L : List Key} (hn : L.Nodup)
+    (hL : ∀ q ∈ L, PosOf pid c f q) :
+    claims (aScale (c f)) (sched (c f) slot).2.1 (L.map fun q => tri (c q)) +
+        aScale (c f) * (aPaid (c f) + (sched (c f) slot).2.2) ≤
+      aScale (c f) * (aRate (c f) * ((sched (c f) slot).1 - aStart (c f))) := by
+  have hw : weight (L.map fun q => tri (c q)) ≤ aTotal (c f) := by
+    rw [weight_map]; exact I.staked L hn hL
+  exact claims_accrue (rate := aRate (c f)) (endSlot := aEnd (c f)) (last := aLast (c f)) (carry := aCarry (c f))
+    (total := aTotal (c f)) (now := slot.toNat) I.scale hw I.start_le (I.rewards L hn hL)
+
+/-- The schedule never runs past the end. -/
+theorem FarmInv.sched_le (I : FarmInv pid c f) (slot : UInt64) :
+    aStart (c f) ≤ (sched (c f) slot).1 ∧ (sched (c f) slot).1 ≤ aEnd (c f) := by
+  have e : (sched (c f) slot).1 = max (aLast (c f)) (min slot.toNat (aEnd (c f))) := accrueSpec_last ..
+  have := I.start_le; have := I.le_end
+  rw [e]; omega
+
+/-- What a farm has paid is within its budget. -/
+theorem FarmInv.paid_le (I : FarmInv pid c f) : aPaid (c f) ≤ aFunded (c f) := by
+  have h := I.rewards [] List.nodup_nil (fun _ hq => nomatch hq)
+  have h2 : aScale (c f) * (aRate (c f) * (aLast (c f) - aStart (c f))) ≤ aScale (c f) * aFunded (c f) :=
+    Nat.mul_le_mul_left _ (Nat.mul_le_mul_left _ (by have := I.le_end; omega))
+  have h3 : aScale (c f) * aPaid (c f) ≤ aScale (c f) * aFunded (c f) := by
+    have : claims (aScale (c f)) (aAcc (c f)) ([].map fun p => tri (c p)) = 0 := rfl
+    rw [this, Nat.mul_add] at h
+    omega
+  exact Nat.le_of_mul_le_mul_left h3 I.scale
 
 end
 

@@ -34,7 +34,11 @@ theorem inv_exit {pid : Key} {sg : Key → Prop} {c c' : Chain} {f p u t v A : K
   have If := hi.farm f hF
   have hv165 : (c v).len = 165 := by rw [h.vault]; exact If.svHeld.1.2.1
   have T : Touch pid c c' f p t v :=
-    touch_of hF.2.1 h.farm' (by decide) hP.2.1 (h.pos'.2.1.trans hP.2.1) h.tokLen hv165 (Or.inr h.move) h.rest
+    touch_of hF.2.1 h.farm' hP.2.1 (h.pos'.2.1.trans hP.2.1) h.tokLen hv165 (Or.inr h.move) h.rest
+  have farmAcc : ∀ k, FarmAcc pid (c' k) ↔ FarmAcc pid (c k) := fun k => by
+    by_cases e : k = f
+    · rw [e]; exact farmAcc_iff h.farm'
+    · exact T.farmAcc k e
   have lf' : (c' f).len = 152 := h.farm'.2.1.trans hF.2.1
   have lp' : (c' p).len = 96 := h.pos'.2.1.trans hP.2.1
   -- the farm's fields
@@ -81,8 +85,8 @@ theorem inv_exit {pid : Key} {sg : Key → Prop} {c c' : Chain} {f p u t v A : K
   refine ⟨fun q hq => ?_, fun g hg => ?_, fun vv ps fs hps hfs h1 h2 => ?_⟩
   · have hq' := (posAcc q).mp hq
     rw [key8 q hq']
-    exact (T.farmAcc _).mpr (hi.posFarm q hq')
-  · have hg' := (T.farmAcc g).mp hg
+    exact (farmAcc _).mpr (hi.posFarm q hq')
+  · have hg' := (farmAcc g).mp hg
     by_cases e : g = f
     · rw [e]
       obtain ⟨A', hA, o1, o2⟩ := If.auth
@@ -116,7 +120,7 @@ theorem inv_exit {pid : Key} {sg : Key → Prop} {c c' : Chain} {f p u t v A : K
           show aScale (c f) * qRew (c' p) + qAmt (c' p) * _ ≤ aScale (c f) * qRew (c p) + qAmt (c p) * _
           rw [pRew, pAmt, Nat.zero_mul]; exact Nat.le_add_right _ _
         · rw [(T.posEq q (hps' q hq).1 e).tri]; exact Nat.le_refl _
-    · exact farmInv_other T hpf hg' e (hi.farm g hg')
+    · exact farmInv_other T (fun g' hg'f hpo => hg'f (hpo.2.symm.trans hpf)) hg' e (hi.farm g hg')
   · have h1' : ∀ q ∈ ps, IsPosRec pid c q ∧ (c ((c q).key 8)).key 16 = vv := fun q hq => by
       obtain ⟨a, b⟩ := h1 q hq
       have a' := (posAcc q).mp a
@@ -124,7 +128,7 @@ theorem inv_exit {pid : Key} {sg : Key → Prop} {c c' : Chain} {f p u t v A : K
       exact ⟨a', b⟩
     have h2' : ∀ g ∈ fs, IsFarm adapter pid c g ∧ (c g).key 48 = vv := fun g hg => by
       obtain ⟨a, b⟩ := h2 g hg
-      have a' := (T.farmAcc g).mp a
+      have a' := (farmAcc g).mp a
       rw [(fp' g a').1] at b
       exact ⟨a', b⟩
     have eF : (fs.map fun g => aFunded (c' g) - aPaid (c' g)).sum = (fs.map fun g => aFunded (c g) - aPaid (c g)).sum :=
@@ -160,5 +164,384 @@ theorem inv_exit {pid : Key} {sg : Key → Prop} {c c' : Chain} {f p u t v A : K
           have : tokenAmount (c' vv) = tokenAmount (c vv) + qAmt (c p) := h.move.gave (by rw [h.tokLen]; decide)
           omega
         · rw [T.amount vv et ev hh.1.2.1]; exact I1
+
+/-! ## Claim -/
+
+theorem inv_claim {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain} {f p u t v A : Key} (hi : Inv pid c)
+    (h : ClaimStep pid sg slot c c' f p u t v A) : Inv pid c' := by
+  have hF : FarmAcc pid (c f) := h.farm
+  have hP : PosAcc pid (c p) := h.pos
+  have If := hi.farm f hF
+  have hv165 : (c v).len = 165 := by rw [h.vault]; exact If.rvHeld.1.2.1
+  have T : Touch pid c c' f p t v :=
+    touch_of hF.2.1 h.farm' hP.2.1 (h.pos'.2.1.trans hP.2.1) h.tokLen hv165 (Or.inr h.move) h.rest
+  have farmAcc : ∀ k, FarmAcc pid (c' k) ↔ FarmAcc pid (c k) := fun k => by
+    by_cases e : k = f
+    · rw [e]; exact farmAcc_iff h.farm'
+    · exact T.farmAcc k e
+  have lf' : (c' f).len = 152 := h.farm'.2.1.trans hF.2.1
+  have lp' : (c' p).len = 96 := h.pos'.2.1.trans hP.2.1
+  -- the farm's fields
+  have eBump : (c' f).u8 8 = (c f).u8 8 := h.farm'.f8 lf' 8
+  have eSv : (c' f).key 16 = (c f).key 16 := h.farm'.fkey lf' 16
+  have eRv : (c' f).key 48 = (c f).key 48 := h.farm'.fkey lf' 48
+  have eRate : aRate (c' f) = aRate (c f) := by unfold aRate; rw [h.farm'.f64 lf' 80]
+  have eStart : aStart (c' f) = aStart (c f) := by unfold aStart; rw [h.farm'.f64 lf' 88]
+  have eEnd : aEnd (c' f) = aEnd (c f) := by unfold aEnd; rw [h.farm'.f64 lf' 96]
+  have eScale : aScale (c' f) = aScale (c f) := by unfold aScale; rw [h.farm'.f64 lf' 104]
+  have eTot : aTotal (c' f) = aTotal (c f) := by unfold aTotal; rw [h.farm'.f64 lf' 136]
+  have eLast : aLast (c' f) = (sched (c f) slot).1 := h.last'
+  have eAcc : aAcc (c' f) = (sched (c f) slot).2.1 := h.acc'
+  have eCarry : aCarry (c' f) = (sched (c f) slot).2.2 := h.carry'
+  have eFund : aFunded (c' f) = aFunded (c f) := by unfold aFunded; rw [eRate, eEnd, eStart]
+  -- what is paid
+  have hD : adapter.owed (c f) (c p) slot =
+      qRew (c p) + earnedSpec (qAmt (c p)) (qMark (c p)) (sched (c f) slot).2.1 (aScale (c f)) := rfl
+  have ePaid : aPaid (c' f) = aPaid (c f) + adapter.owed (c f) (c p) slot := h.paid'
+  -- the position's fields
+  have pFarm : (c' p).key 8 = (c p).key 8 := h.pos'.fkey lp' 8
+  have pAmt : qAmt (c' p) = qAmt (c p) := by unfold qAmt; rw [h.pos'.f64 lp' 72]
+  have pMark : qMark (c' p) = (sched (c f) slot).2.1 := h.mark'
+  have pRew : qRew (c' p) = 0 := by unfold qRew; rw [h.rewards']; rfl
+  have hpf : (c' p).key 8 = f := pFarm.trans h.posFarm
+  have posAcc : ∀ k, PosAcc pid (c' k) ↔ PosAcc pid (c k) := fun k => by
+    by_cases e : k = p
+    · rw [e]; exact posAcc_iff h.pos'
+    · exact T.posAcc k e
+  have key8 : ∀ q, PosAcc pid (c q) → (c' q).key 8 = (c q).key 8 := fun q hq => by
+    by_cases e : q = p
+    · rw [e]; exact pFarm
+    · exact (T.posEq q hq e).farm
+  have amt' : ∀ q, PosAcc pid (c q) → qAmt (c' q) = qAmt (c q) := fun q hq => by
+    by_cases e : q = p
+    · rw [e]; exact pAmt
+    · exact (T.posEq q hq e).amt
+  have sv' : ∀ g, FarmAcc pid (c g) → (c' g).key 16 = (c g).key 16 := fun g hg => by
+    by_cases e : g = f
+    · rw [e]; exact eSv
+    · exact (T.farmEq g hg e).sv
+  have rv' : ∀ g, FarmAcc pid (c g) → (c' g).key 48 = (c g).key 48 := fun g hg => by
+    by_cases e : g = f
+    · rw [e]; exact eRv
+    · exact (T.farmEq g hg e).rv
+  have posOf : ∀ q, PosOf pid c' f q → PosOf pid c f q := fun q ⟨h1, h2⟩ =>
+    ⟨(posAcc q).mp h1, (key8 q ((posAcc q).mp h1)) ▸ h2⟩
+  have pOf : PosOf pid c f p := ⟨hP, h.posFarm⟩
+  -- the amount due, against the position's exact claim
+  have hterm : aScale (c f) * adapter.owed (c f) (c p) slot ≤
+      aScale (c f) * qRew (c p) + qAmt (c p) * ((sched (c f) slot).2.1 - qMark (c p)) := by
+    rw [hD, Nat.mul_add]
+    exact Nat.add_le_add_left (earnedSpec_le _ _ _) _
+  -- the farm's invariant after
+  have If' : FarmInv pid c' f := by
+    obtain ⟨A', hA, o1, o2⟩ := If.auth
+    obtain ⟨hs1, hs2, -⟩ := T.held _ If.svHeld
+    obtain ⟨hr1, hr2, -⟩ := T.held _ If.rvHeld
+    obtain ⟨hsl1, hsl2⟩ := If.sched_le slot
+    refine ⟨by rw [eSv, eRv]; exact If.vaultsNe, by rw [eSv]; exact hs1, by rw [eRv]; exact hr1,
+      ⟨A', by rw [eBump]; exact hA, by rw [eSv, hs2]; exact o1, by rw [eRv, hr2]; exact o2⟩,
+      by rw [eScale]; exact If.scale, by rw [eStart, eLast]; exact hsl1,
+      by rw [eLast, eEnd]; exact hsl2, fun ps hn hps => ?_, fun ps hn hps => ?_⟩
+    · have hps' := fun q hq => posOf q (hps q hq)
+      rw [eTot, sum_map_congr (g := fun q => qAmt (c q)) fun q hq => amt' q (hps' q hq).1]
+      exact If.staked ps hn hps'
+    · have hps' := fun q hq => posOf q (hps q hq)
+      rw [eScale, eAcc, ePaid, eCarry, eRate, eLast, eStart, claims_map]
+      have e3 : aScale (c f) * (aPaid (c f) + adapter.owed (c f) (c p) slot + (sched (c f) slot).2.2) =
+          aScale (c f) * (aPaid (c f) + (sched (c f) slot).2.2) + aScale (c f) * adapter.owed (c f) (c p) slot := by
+        rw [← Nat.mul_add]; congr 1; omega
+      rw [e3]
+      have tq : ∀ q ∈ ps, q ≠ p →
+          aScale (c f) * (tri (c' q)).2.2 + (tri (c' q)).1 * ((sched (c f) slot).2.1 - (tri (c' q)).2.1) =
+          aScale (c f) * (tri (c q)).2.2 + (tri (c q)).1 * ((sched (c f) slot).2.1 - (tri (c q)).2.1) :=
+        fun q hq hne => by rw [(T.posEq q (hps' q hq).1 hne).tri]
+      have tp : aScale (c f) * (tri (c' p)).2.2 + (tri (c' p)).1 * ((sched (c f) slot).2.1 - (tri (c' p)).2.1) = 0 := by
+        show aScale (c f) * qRew (c' p) + qAmt (c' p) * ((sched (c f) slot).2.1 - qMark (c' p)) = 0
+        rw [pRew, pMark]; simp
+      by_cases hin : p ∈ ps
+      · have I1 := If.accrued slot hn hps'
+        rw [claims_map] at I1
+        have := sum_map_update
+          (g := fun q => aScale (c f) * (tri (c q)).2.2 + (tri (c q)).1 * ((sched (c f) slot).2.1 - (tri (c q)).2.1))
+          (g' := fun q => aScale (c f) * (tri (c' q)).2.2 + (tri (c' q)).1 * ((sched (c f) slot).2.1 - (tri (c' q)).2.1))
+          hn hin tq
+        simp only [tp] at this
+        have hterm' : aScale (c f) * adapter.owed (c f) (c p) slot ≤
+            aScale (c f) * (tri (c p)).2.2 + (tri (c p)).1 * ((sched (c f) slot).2.1 - (tri (c p)).2.1) := hterm
+        omega
+      · have I1 := If.accrued slot (L := p :: ps) (List.nodup_cons.mpr ⟨hin, hn⟩) (fun q hq => by
+          rcases List.mem_cons.mp hq with rfl | hq'
+          · exact pOf
+          · exact hps' q hq')
+        rw [claims_map] at I1
+        simp only [List.map_cons, List.sum_cons] at I1
+        have e : (ps.map fun q => aScale (c f) * (tri (c' q)).2.2 +
+              (tri (c' q)).1 * ((sched (c f) slot).2.1 - (tri (c' q)).2.1)).sum =
+            (ps.map fun q => aScale (c f) * (tri (c q)).2.2 +
+              (tri (c q)).1 * ((sched (c f) slot).2.1 - (tri (c q)).2.1)).sum :=
+          sum_map_congr fun q hq => tq q hq (fun e => hin (e ▸ hq))
+        rw [e]
+        have hterm' : aScale (c f) * adapter.owed (c f) (c p) slot ≤
+            aScale (c f) * (tri (c p)).2.2 + (tri (c p)).1 * ((sched (c f) slot).2.1 - (tri (c p)).2.1) := hterm
+        omega
+  have hpaid' : aPaid (c f) + adapter.owed (c f) (c p) slot ≤ aFunded (c f) := by
+    have := If'.paid_le; rw [ePaid, eFund] at this; exact this
+  refine ⟨fun q hq => ?_, fun g hg => ?_, fun vv ps fs hps hfs h1 h2 => ?_⟩
+  · have hq' := (posAcc q).mp hq
+    rw [key8 q hq']
+    exact (farmAcc _).mpr (hi.posFarm q hq')
+  · have hg' := (farmAcc g).mp hg
+    by_cases e : g = f
+    · rw [e]; exact If'
+    · exact farmInv_other T (fun g' hg'f hpo => hg'f (hpo.2.symm.trans hpf)) hg' e (hi.farm g hg')
+  · have h1' : ∀ q ∈ ps, IsPosRec pid c q ∧ (c ((c q).key 8)).key 16 = vv := fun q hq => by
+      obtain ⟨a, b⟩ := h1 q hq
+      have a' := (posAcc q).mp a
+      rw [key8 q a', sv' _ (hi.posFarm q a')] at b
+      exact ⟨a', b⟩
+    have h2' : ∀ g ∈ fs, IsFarm adapter pid c g ∧ (c g).key 48 = vv := fun g hg => by
+      obtain ⟨a, b⟩ := h2 g hg
+      have a' := (farmAcc g).mp a
+      rw [rv' g a'] at b
+      exact ⟨a', b⟩
+    have eP : (ps.map fun q => qAmt (c' q)).sum = (ps.map fun q => qAmt (c q)).sum :=
+      sum_map_congr fun q hq => amt' q (h1' q hq).1
+    rw [eP]
+    have fo : ∀ g ∈ fs, g ≠ f → aFunded (c' g) - aPaid (c' g) = aFunded (c g) - aPaid (c g) := fun g hg hne => by
+      rw [(T.farmEq g (h2' g hg).1 hne).funded, (T.farmEq g (h2' g hg).1 hne).paid]
+    have ff : aFunded (c' f) - aPaid (c' f) + adapter.owed (c f) (c p) slot = aFunded (c f) - aPaid (c f) := by
+      rw [eFund, ePaid]; omega
+    have fv : (c f).key 48 = v := h.vault.symm
+    by_cases ev : vv = v
+    · rw [ev] at h1' h2' ⊢
+      have bal' : tokenAmount (c' v) = tokenAmount (c v) - adapter.owed (c f) (c p) slot :=
+        (h.move.took (by rw [hv165]; decide)).2
+      rw [bal']
+      by_cases hin : f ∈ fs
+      · have := sum_map_update (g := fun g => aFunded (c g) - aPaid (c g))
+          (g' := fun g => aFunded (c' g) - aPaid (c' g)) hfs hin fo
+        have I1 := hi.vault v ps fs hps hfs h1' h2'
+        omega
+      · have e : (fs.map fun g => aFunded (c' g) - aPaid (c' g)).sum = (fs.map fun g => aFunded (c g) - aPaid (c g)).sum :=
+          sum_map_congr fun g hg => fo g hg (fun e => hin (e ▸ hg))
+        have I1 := hi.vault v ps (f :: fs) hps (List.nodup_cons.mpr ⟨hin, hfs⟩) h1' (fun g hg => by
+          rcases List.mem_cons.mp hg with rfl | hg'
+          · exact ⟨hF, fv⟩
+          · exact h2' g hg')
+        simp only [List.map_cons, List.sum_cons] at I1
+        omega
+    · have hin : f ∉ fs := fun hin => ev ((h2' f hin).2.symm.trans fv)
+      have e : (fs.map fun g => aFunded (c' g) - aPaid (c' g)).sum = (fs.map fun g => aFunded (c g) - aPaid (c g)).sum :=
+        sum_map_congr fun g hg => fo g hg (fun e => hin (e ▸ hg))
+      rw [e]
+      have I1 := hi.vault vv ps fs hps hfs h1' h2'
+      rcases vault_held hi h1' h2' with ⟨rfl, rfl⟩ | hh
+      · exact Nat.zero_le _
+      · by_cases et : vv = t
+        · rw [et] at I1 ⊢
+          have : tokenAmount (c' t) = tokenAmount (c t) + adapter.owed (c f) (c p) slot :=
+            h.move.gave (by rw [h.tokLen]; decide)
+          omega
+        · rw [T.amount vv et ev hh.1.2.1]; exact I1
+
+/-! ## Stake -/
+
+theorem inv_stake {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain} {f p u t v : Key} {amt : Nat}
+    (hi : Inv pid c) (h : StakeStep pid sg slot c c' f p u t v amt) : Inv pid c' := by
+  have hF : FarmAcc pid (c f) := h.farm
+  have If := hi.farm f hF
+  have hv165 : (c v).len = 165 := by rw [h.vault]; exact If.svHeld.1.2.1
+  have T : Touch pid c c' f p t v :=
+    touch_of hF.2.1 h.farm' h.posAcc.2 h.pos'.1.2.1 h.tokLen hv165 (Or.inl h.move) h.rest
+  have farmAcc : ∀ k, FarmAcc pid (c' k) ↔ FarmAcc pid (c k) := fun k => by
+    by_cases e : k = f
+    · rw [e]; exact farmAcc_iff h.farm'
+    · exact T.farmAcc k e
+  have lf' : (c' f).len = 152 := h.farm'.2.1.trans hF.2.1
+  have eBump : (c' f).u8 8 = (c f).u8 8 := h.farm'.f8 lf' 8
+  have eSv : (c' f).key 16 = (c f).key 16 := h.farm'.fkey lf' 16
+  have eRv : (c' f).key 48 = (c f).key 48 := h.farm'.fkey lf' 48
+  have eRate : aRate (c' f) = aRate (c f) := by unfold aRate; rw [h.farm'.f64 lf' 80]
+  have eStart : aStart (c' f) = aStart (c f) := by unfold aStart; rw [h.farm'.f64 lf' 88]
+  have eEnd : aEnd (c' f) = aEnd (c f) := by unfold aEnd; rw [h.farm'.f64 lf' 96]
+  have eScale : aScale (c' f) = aScale (c f) := by unfold aScale; rw [h.farm'.f64 lf' 104]
+  have ePaid : aPaid (c' f) = aPaid (c f) := by unfold aPaid; rw [h.farm'.f64 lf' 144]
+  have eTot : aTotal (c' f) = aTotal (c f) + amt := h.total'
+  have eLast : aLast (c' f) = (sched (c f) slot).1 := h.last'
+  have eAcc : aAcc (c' f) = (sched (c f) slot).2.1 := h.acc'
+  have eCarry : aCarry (c' f) = (sched (c f) slot).2.2 := h.carry'
+  have eFund : aFunded (c' f) = aFunded (c f) := by unfold aFunded; rw [eRate, eEnd, eStart]
+  -- the position after
+  have hP' : PosAcc pid (c' p) := h.pos'.1
+  have hpf : (c' p).key 8 = f := h.pos'.2.1
+  have pAmt : qAmt (c' p) = (priorOf (c p)).1 + amt := h.amount'
+  have pMark : qMark (c' p) = (sched (c f) slot).2.1 := h.mark'
+  have pRew : qRew (c' p) = (priorOf (c p)).2.2 +
+      earnedSpec (priorOf (c p)).1 (priorOf (c p)).2.1 (sched (c f) slot).2.1 (aScale (c f)) := h.rewards'
+  have key8 : ∀ q, PosAcc pid (c q) → q ≠ p → (c' q).key 8 = (c q).key 8 := fun q hq e => (T.posEq q hq e).farm
+  have sv' : ∀ g, FarmAcc pid (c g) → (c' g).key 16 = (c g).key 16 := fun g hg => by
+    by_cases e : g = f
+    · rw [e]; exact eSv
+    · exact (T.farmEq g hg e).sv
+  have fp' : ∀ g, FarmAcc pid (c g) → (c' g).key 48 = (c g).key 48 ∧ aFunded (c' g) = aFunded (c g) ∧
+      aPaid (c' g) = aPaid (c g) := fun g hg => by
+    by_cases e : g = f
+    · rw [e]; exact ⟨eRv, eFund, ePaid⟩
+    · exact ⟨(T.farmEq g hg e).rv, (T.farmEq g hg e).funded, (T.farmEq g hg e).paid⟩
+  have posOf : ∀ q, q ≠ p → PosOf pid c' f q → PosOf pid c f q := fun q hq ⟨h1, h2⟩ =>
+    ⟨(T.posAcc q hq).mp h1, (key8 q ((T.posAcc q hq).mp h1) hq) ▸ h2⟩
+  have pv : (c f).key 16 = v := h.vault.symm
+  have tNotHeld : ¬ Held pid (c t) := fun hh =>
+    h.userKey ((h.move.owner (by rw [h.tokLen]; decide)) ▸ hh.2.1)
+  -- the position before: nothing, or a position of this farm
+  have prior : (priorOf (c p) = (0, 0, 0) ∧ ¬ PosAcc pid (c p)) ∨ (priorOf (c p) = tri (c p) ∧ PosOf pid c f p) := by
+    rcases h.posCase with h0 | ⟨hm, hfk, -⟩
+    · refine Or.inl ⟨by unfold priorOf; simp [h0], fun hp => posMagic_ne (hp.2.2.symm.trans h0)⟩
+    · have hne : (c p).u64 0 ≠ 0 := hm ▸ posMagic_ne
+      exact Or.inr ⟨by unfold priorOf; simp [hne]; rfl, ⟨h.posAcc.1, h.posAcc.2, hm⟩, hfk⟩
+  have stk0 : ∀ L : List Key, L.Nodup → p ∉ L → (∀ q ∈ L, PosOf pid c f q) →
+      (priorOf (c p)).1 + (L.map fun q => qAmt (c q)).sum ≤ aTotal (c f) := fun L hn hp hL => by
+    rcases prior with ⟨e, -⟩ | ⟨e, hpo⟩
+    · rw [e]; have := If.staked L hn hL; simp only; omega
+    · rw [e]
+      have := If.staked (p :: L) (List.nodup_cons.mpr ⟨hp, hn⟩) (fun q hq => by
+        rcases List.mem_cons.mp hq with rfl | hq'
+        · exact hpo
+        · exact hL q hq')
+      simp only [List.map_cons, List.sum_cons] at this
+      exact this
+  have rew0 : ∀ L : List Key, L.Nodup → p ∉ L → (∀ q ∈ L, PosOf pid c f q) →
+      (aScale (c f) * (priorOf (c p)).2.2 + (priorOf (c p)).1 * ((sched (c f) slot).2.1 - (priorOf (c p)).2.1)) +
+        claims (aScale (c f)) (sched (c f) slot).2.1 (L.map fun q => tri (c q)) +
+        aScale (c f) * (aPaid (c f) + (sched (c f) slot).2.2) ≤
+      aScale (c f) * (aRate (c f) * ((sched (c f) slot).1 - aStart (c f))) := fun L hn hp hL => by
+    rcases prior with ⟨e, -⟩ | ⟨e, hpo⟩
+    · rw [e]; have := If.accrued slot hn hL; simp only [Nat.mul_zero, Nat.zero_mul, Nat.zero_add]; exact this
+    · rw [e]
+      have := If.accrued slot (L := p :: L) (List.nodup_cons.mpr ⟨hp, hn⟩) (fun q hq => by
+        rcases List.mem_cons.mp hq with rfl | hq'
+        · exact hpo
+        · exact hL q hq')
+      rw [claims_map] at this ⊢
+      simp only [List.map_cons, List.sum_cons] at this
+      omega
+  have vault0 : ∀ (L fs : List Key), L.Nodup → fs.Nodup → p ∉ L →
+      (∀ q ∈ L, IsPosRec pid c q ∧ (c ((c q).key 8)).key 16 = v) →
+      (∀ g ∈ fs, IsFarm adapter pid c g ∧ (c g).key 48 = v) →
+      (priorOf (c p)).1 + (L.map fun q => qAmt (c q)).sum + (fs.map fun g => aFunded (c g) - aPaid (c g)).sum ≤
+        tokenAmount (c v) := fun L fs hn hfs hp hL hfs' => by
+    rcases prior with ⟨e, -⟩ | ⟨e, hpo⟩
+    · rw [e]; have := hi.vault v L fs hn hfs hL hfs'; simp only; omega
+    · rw [e]
+      have := hi.vault v (p :: L) fs (List.nodup_cons.mpr ⟨hp, hn⟩) hfs (fun q hq => by
+        rcases List.mem_cons.mp hq with rfl | hq'
+        · exact ⟨hpo.1, by rw [hpo.2]; exact pv⟩
+        · exact hL q hq') hfs'
+      simp only [List.map_cons, List.sum_cons] at this
+      exact this
+  -- the new position's exact claim is within the old one's
+  have termp : aScale (c f) * qRew (c' p) + qAmt (c' p) * ((sched (c f) slot).2.1 - qMark (c' p)) ≤
+      aScale (c f) * (priorOf (c p)).2.2 + (priorOf (c p)).1 * ((sched (c f) slot).2.1 - (priorOf (c p)).2.1) := by
+    rw [pRew, pMark, Nat.sub_self, Nat.mul_zero, Nat.add_zero, Nat.mul_add]
+    exact Nat.add_le_add_left (earnedSpec_le _ _ _) _
+  have If' : FarmInv pid c' f := by
+    obtain ⟨A', hA, o1, o2⟩ := If.auth
+    obtain ⟨hs1, hs2, -⟩ := T.held _ If.svHeld
+    obtain ⟨hr1, hr2, -⟩ := T.held _ If.rvHeld
+    obtain ⟨hsl1, hsl2⟩ := If.sched_le slot
+    refine ⟨by rw [eSv, eRv]; exact If.vaultsNe, by rw [eSv]; exact hs1, by rw [eRv]; exact hr1,
+      ⟨A', by rw [eBump]; exact hA, by rw [eSv, hs2]; exact o1, by rw [eRv, hr2]; exact o2⟩,
+      by rw [eScale]; exact If.scale, by rw [eStart, eLast]; exact hsl1,
+      by rw [eLast, eEnd]; exact hsl2, fun ps hn hps => ?_, fun ps hn hps => ?_⟩
+    · rw [eTot]
+      by_cases hin : p ∈ ps
+      · have hne : ∀ q ∈ others p ps, q ≠ p := fun q hq => (mem_others.mp hq).2
+        have hL : ∀ q ∈ others p ps, PosOf pid c f q := fun q hq =>
+          posOf q (hne q hq) (hps q (mem_others.mp hq).1)
+        have e : ((others p ps).map fun q => qAmt (c' q)).sum = ((others p ps).map fun q => qAmt (c q)).sum :=
+          sum_map_congr fun q hq => (T.posEq q (hL q hq).1 (hne q hq)).amt
+        rw [sum_map_others (g := fun q => qAmt (c' q)) hn hin, e, pAmt]
+        have := stk0 (others p ps) (nodup_others p hn) (fun hh => hne p hh rfl) hL
+        omega
+      · have hne : ∀ q ∈ ps, q ≠ p := fun q hq e => hin (e ▸ hq)
+        have hL : ∀ q ∈ ps, PosOf pid c f q := fun q hq => posOf q (hne q hq) (hps q hq)
+        rw [sum_map_congr (g := fun q => qAmt (c q)) fun q hq => (T.posEq q (hL q hq).1 (hne q hq)).amt]
+        have := If.staked ps hn hL
+        omega
+    · rw [eScale, eAcc, ePaid, eCarry, eRate, eLast, eStart]
+      by_cases hin : p ∈ ps
+      · have hne : ∀ q ∈ others p ps, q ≠ p := fun q hq => (mem_others.mp hq).2
+        have hL : ∀ q ∈ others p ps, PosOf pid c f q := fun q hq =>
+          posOf q (hne q hq) (hps q (mem_others.mp hq).1)
+        have I1 := rew0 (others p ps) (nodup_others p hn) (fun hh => hne p hh rfl) hL
+        rw [claims_map] at I1 ⊢
+        have e : ((others p ps).map fun q => aScale (c f) * (tri (c' q)).2.2 +
+              (tri (c' q)).1 * ((sched (c f) slot).2.1 - (tri (c' q)).2.1)).sum =
+            ((others p ps).map fun q => aScale (c f) * (tri (c q)).2.2 +
+              (tri (c q)).1 * ((sched (c f) slot).2.1 - (tri (c q)).2.1)).sum :=
+          sum_map_congr fun q hq => by rw [(T.posEq q (hL q hq).1 (hne q hq)).tri]
+        rw [sum_map_others (g := fun q => aScale (c f) * (tri (c' q)).2.2 +
+              (tri (c' q)).1 * ((sched (c f) slot).2.1 - (tri (c' q)).2.1)) hn hin, e]
+        have termp' : aScale (c f) * (tri (c' p)).2.2 + (tri (c' p)).1 * ((sched (c f) slot).2.1 - (tri (c' p)).2.1) ≤
+            aScale (c f) * (priorOf (c p)).2.2 +
+              (priorOf (c p)).1 * ((sched (c f) slot).2.1 - (priorOf (c p)).2.1) := termp
+        omega
+      · have hne : ∀ q ∈ ps, q ≠ p := fun q hq e => hin (e ▸ hq)
+        have hL : ∀ q ∈ ps, PosOf pid c f q := fun q hq => posOf q (hne q hq) (hps q hq)
+        rw [List.map_congr_left (g := fun q => tri (c q)) fun q hq => (T.posEq q (hL q hq).1 (hne q hq)).tri]
+        exact If.accrued slot hn hL
+  refine ⟨fun q hq => ?_, fun g hg => ?_, fun vv ps fs hps hfs h1 h2 => ?_⟩
+  · by_cases e : q = p
+    · rw [e, hpf]; exact (farmAcc f).mpr hF
+    · have hq' := (T.posAcc q e).mp hq
+      rw [key8 q hq' e]
+      exact (farmAcc _).mpr (hi.posFarm q hq')
+  · have hg' := (farmAcc g).mp hg
+    by_cases e : g = f
+    · rw [e]; exact If'
+    · exact farmInv_other T (fun g' hg'f hpo => hg'f (hpo.2.symm.trans hpf)) hg' e (hi.farm g hg')
+  · have h1' : ∀ q ∈ ps, q ≠ p → IsPosRec pid c q ∧ (c ((c q).key 8)).key 16 = vv := fun q hq hne => by
+      obtain ⟨a, b⟩ := h1 q hq
+      have a' := (T.posAcc q hne).mp a
+      rw [key8 q a' hne, sv' _ (hi.posFarm q a')] at b
+      exact ⟨a', b⟩
+    have h2' : ∀ g ∈ fs, IsFarm adapter pid c g ∧ (c g).key 48 = vv := fun g hg => by
+      obtain ⟨a, b⟩ := h2 g hg
+      have a' := (farmAcc g).mp a
+      rw [(fp' g a').1] at b
+      exact ⟨a', b⟩
+    have eF : (fs.map fun g => aFunded (c' g) - aPaid (c' g)).sum = (fs.map fun g => aFunded (c g) - aPaid (c g)).sum :=
+      sum_map_congr fun g hg => by rw [(fp' g (h2' g hg).1).2.1, (fp' g (h2' g hg).1).2.2]
+    rw [eF]
+    by_cases ev : vv = v
+    · rw [ev] at h1 h1' h2' ⊢
+      have bal' : tokenAmount (c' v) = tokenAmount (c v) + amt := h.move.gave (by rw [hv165]; decide)
+      rw [bal']
+      by_cases hin : p ∈ ps
+      · have hne : ∀ q ∈ others p ps, q ≠ p := fun q hq => (mem_others.mp hq).2
+        have hL : ∀ q ∈ others p ps, IsPosRec pid c q ∧ (c ((c q).key 8)).key 16 = v := fun q hq =>
+          h1' q (mem_others.mp hq).1 (hne q hq)
+        have e : ((others p ps).map fun q => qAmt (c' q)).sum = ((others p ps).map fun q => qAmt (c q)).sum :=
+          sum_map_congr fun q hq => (T.posEq q (hL q hq).1 (hne q hq)).amt
+        rw [sum_map_others (g := fun q => qAmt (c' q)) hps hin, e, pAmt]
+        have := vault0 (others p ps) fs (nodup_others p hps) hfs (fun hh => hne p hh rfl) hL h2'
+        omega
+      · have hne : ∀ q ∈ ps, q ≠ p := fun q hq e => hin (e ▸ hq)
+        have hL : ∀ q ∈ ps, IsPosRec pid c q ∧ (c ((c q).key 8)).key 16 = v := fun q hq => h1' q hq (hne q hq)
+        rw [sum_map_congr (g := fun q => qAmt (c q)) fun q hq => (T.posEq q (hL q hq).1 (hne q hq)).amt]
+        have := hi.vault v ps fs hps hfs hL h2'
+        omega
+    · have hin : p ∉ ps := fun hin => ev (by
+        have := (h1 p hin).2
+        rw [hpf, eSv, pv] at this
+        exact this.symm)
+      have hne : ∀ q ∈ ps, q ≠ p := fun q hq e => hin (e ▸ hq)
+      have hL : ∀ q ∈ ps, IsPosRec pid c q ∧ (c ((c q).key 8)).key 16 = vv := fun q hq => h1' q hq (hne q hq)
+      rw [sum_map_congr (g := fun q => qAmt (c q)) fun q hq => (T.posEq q (hL q hq).1 (hne q hq)).amt]
+      have I1 := hi.vault vv ps fs hps hfs hL h2'
+      rcases vault_held hi hL h2' with ⟨rfl, rfl⟩ | hh
+      · exact Nat.zero_le _
+      · have et : vv ≠ t := fun e => tNotHeld (e ▸ hh)
+        rw [T.amount vv et ev hh.1.2.1]; exact I1
 
 end LeanFarms
