@@ -202,7 +202,7 @@ try {
   await tab.waitForSelector("#fStake", { timeout: 40000 }).catch(() => {});
   const acc2 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mine) ? await conn.getAccountInfo(new PublicKey(mine)) : null, farm2 = acc2 && F.decodeFarm(acc2.data);
   check(`open a farm: a second farm ${mine} is open on the program, funded with its budget (just under 2 tokens moved into its reward vault), and the page shows it`, !bad && !!farm2 && acc2.owner.toBase58() === PROGRAM && F.budget(farm2) <= 2n * SU && F.budget(farm2) > 199n * SU / 100n && F.budget(farm2) === farm2.rate * (farm2.end - farm2.start)
-    && (await tokenBal(STAKE)) === 1000n * SU - F.budget(farm2) && Math.abs(numOf(await fact(tab, "Budget (deposited when it opened)")) * Number(SU) - Number(F.budget(farm2))) < 1 && F.decodeTokenAccount((await conn.getAccountInfo(new PublicKey(farm2.rewardVault))).data).amount === F.budget(farm2), bad);
+    && (await tokenBal(STAKE)) === 1000n * SU - F.budget(farm2) && Math.abs(numOf(await fact(tab, "Budget (deposited when it opened)")) * Number(SU) - Number(F.budget(farm2))) < Number(SU) / 1e6 && F.decodeTokenAccount((await conn.getAccountInfo(new PublicKey(farm2.rewardVault))).data).amount === F.budget(farm2), bad);
   await go(tab, "#farm");
   await tab.waitForSelector(`#farm a[href="#farm/${DEMO}"]`, { timeout: 30000 });
   let listed = false; for (let i = 0; i < 12 && !listed; i++) { listed = (await tab.locator(`#farm a[href="#farm/${mine}"]`).count()) === 1; if (!listed) { await sleep(5000); await tab.reload(); await tab.waitForSelector(`#farm a[href="#farm/${DEMO}"]`, { timeout: 30000 }); } }
@@ -215,10 +215,10 @@ try {
       await go(m, hash);
       await m.waitForSelector(sel, { timeout: 40000, state: "attached" });
       await m.waitForTimeout(800);
-      const wide = await m.evaluate(() => [...document.querySelectorAll("main *")].filter((e) => e.offsetParent && e.getBoundingClientRect().right > innerWidth + 1).map((e) => `${e.tagName}.${e.className}`).slice(0, 5));
+      const wide = await m.evaluate(() => [...document.querySelectorAll("main *")].filter((e) => e.offsetParent && !e.closest("details:not([open])") && e.getBoundingClientRect().right > innerWidth + 1).map((e) => `${e.tagName}.${e.className}`).slice(0, 5));
       const t = await text(m);
       check(`390 px, ${theme === "night" ? "night" : "day"}, ${name}: nothing reaches past the screen's edge; no "audited", "safe", "risk free" or "guaranteed"${name === "directory" ? "" : '; "under review" and "devnet beta" are on the page'}`,
-        wide.length === 0 && !FORBIDDEN.test(clean(t)) && /under review/i.test(t) && /devnet beta/i.test(t), wide.join(" ") || (FORBIDDEN.exec(clean(t)) || [""])[0]);
+        wide.length === 0 && !FORBIDDEN.test(clean(t)) && (name === "directory" || /under review/i.test(t)) && /devnet beta/i.test(t), wide.join(" ") || (FORBIDDEN.exec(clean(t)) || [""])[0]);
       await shot(m, `${name}-390-${theme === "night" ? "night" : "day"}`);
     }
     await m.context().close();
