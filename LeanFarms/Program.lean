@@ -134,6 +134,11 @@ initialized and not frozen, owned by the authority, with no delegate and no clos
   SolanaM.require ((← AccountView.readDataU32 vault 109) == 0) E.badVault
   SolanaM.require ((← AccountView.readDataU32 vault 129) == 0) E.badVault
 
+/-- The account tokens are paid to or taken from has a token account's size, 165 bytes: so it is none of this
+program's own records, whatever the token program would do with one. -/
+@[inline] def checkTokenAccount (acc : AccountView) : SolanaM Unit := do
+  SolanaM.require ((← AccountView.dataLen acc) == 165) Err.invalidAccountData
+
 /-! ## The reward schedule -/
 
 /-- The Clock sysvar's slot. -/
@@ -181,6 +186,7 @@ next time. -/
   SolanaM.require ((← AccountView.dataLen farm) == farmSize) Err.invalidAccountData
   SolanaM.require ((← AccountView.readDataU64 farm 0) == 0) Err.accountAlreadyInitialized
   requireSigner funder
+  checkTokenAccount funderTok
   -- only this program may ever sign for the authority: it did not sign the transaction, and the signed
   -- transfer of nothing below succeeds only if the seeds derive it
   SolanaM.require (!(← AccountView.isSigner auth)) E.authSigned
@@ -233,6 +239,7 @@ nothing; an existing one must be this farm's and the user's. -/
   checkFarm farm progId
   let d := farm.dataPtr
   requireKey vault (d + fStakeVault) E.wrongVault
+  checkTokenAccount userTok
   let (a, mark, rewards) ← stakePos pos farm user progId
   let rate ← loadU64 d fRate
   let endSlot ← loadU64 d fEnd
@@ -265,6 +272,7 @@ nothing; an existing one must be this farm's and the user's. -/
   checkFarm farm progId
   let d := farm.dataPtr
   requireKey vault (d + fRewardVault) E.wrongVault
+  checkTokenAccount userTok
   checkPos pos farm user progId
   let p := pos.dataPtr
   let a ← loadU64 p pAmount
@@ -299,6 +307,7 @@ nothing; an existing one must be this farm's and the user's. -/
   checkFarm farm progId
   let d := farm.dataPtr
   requireKey vault (d + fStakeVault) E.wrongVault
+  checkTokenAccount userTok
   checkPos pos farm user progId
   let p := pos.dataPtr
   let a ← loadU64 p pAmount

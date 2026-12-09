@@ -109,6 +109,14 @@ theorem checkVault_ok {vault auth : AccountView} {tokKey : Ptr} {s s' : SvmState
   obtain ⟨hc, hs⟩ := require_ok h
   exact ⟨⟨ho, by simpa using hl, hk, by simpa using hd, by simpa using hst, by simpa using hn, by simpa using hc⟩, hs⟩
 
+theorem checkTokenAccount_ok {acc : AccountView} {s s' : SvmState} {u : Unit}
+    (h : checkTokenAccount acc s = .ok u s') : s.readU64 (acc + 80) = 165 ∧ s' = s := by
+  unfold checkTokenAccount AccountView.dataLen at h
+  simp only [ABI.accDataLenOffset] at h
+  replace h := load64_ok h
+  obtain ⟨hl, hs⟩ := require_ok h
+  exact ⟨by simpa using hl, hs⟩
+
 /-! ## The schedule -/
 
 /-- `accrue` computes `accrueSpec`, taking at most 16 bytes of stack. -/
@@ -172,6 +180,7 @@ structure ExitDone (farm pos user userTok vault mint auth : AccountView) (progId
     Prop where
   farmOk : FarmOk s farm progId
   vaultKey : key s (vault + 8) = key s (farm + 104)
+  tokLen : s.readU64 (userTok + 80) = 165
   posOk : PosOk s pos farm user progId
   le : (s.readU64 (pos + 160)).toNat ≤ (s.readU64 (farm + 224)).toNat
   total' : (s'.readU64 (farm + 224)).toNat = (s.readU64 (farm + 224)).toNat - (s.readU64 (pos + 160)).toNat
@@ -194,6 +203,7 @@ theorem exit_ok {farm pos user userTok vault mint auth tokProg : AccountView} {p
     UInt64.add_assoc] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hfarm, hs⟩ := checkFarm_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hv, hs⟩ := requireKey_ok h1; rw [hs] at h
+  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨htl, hs⟩ := checkTokenAccount_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hpos, hs⟩ := checkPos_ok h1; rw [hs] at h
   replace h := load64_ok h
   replace h := load8_ok h
@@ -210,7 +220,7 @@ theorem exit_ok {farm pos user userTok vault mint auth tokProg : AccountView} {p
     ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by addr, by addr⟩ (by omega) ⟨len4, len3⟩
     (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges) (by unfold Clear; ranges)
     (by ranges) h
-  refine ⟨hfarm, hv, hpos, hle, ?_, ?_, hmv, hpda, hf.trans hf2⟩
+  refine ⟨hfarm, hv, htl, hpos, hle, ?_, ?_, hmv, hpda, hf.trans hf2⟩
   · rw [hf2.read64 (by addr) (by addr) (by ranges), rd_w64 _ _ _ _ (by addr) (by addr) (by addr),
       readU64_writeU64_same, ht]
   · rw [hf2.read64 (by addr) (by addr) (by ranges), readU64_writeU64_same]
@@ -246,6 +256,7 @@ structure ClaimDone (farm pos user userTok vault mint auth : AccountView) (progI
     Prop where
   farmOk : FarmOk s farm progId
   vaultKey : key s (vault + 8) = key s (farm + 136)
+  tokLen : s.readU64 (userTok + 80) = 165
   posOk : PosOk s pos farm user progId
   last' : (s'.readU64 (farm + 200)).toNat = (accrued s farm s.slot.toNat).1
   acc' : (s'.readU64 (farm + 208)).toNat = (accrued s farm s.slot.toNat).2.1
@@ -273,6 +284,7 @@ theorem claim_ok {farm pos user userTok vault mint auth tokProg : AccountView} {
     fTotal, fPaid, pAmount, pMark, pRewards, UInt64.reduceAdd, UInt64.add_assoc] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hfarm, hs⟩ := checkFarm_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hv, hs⟩ := requireKey_ok h1; rw [hs] at h
+  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨htl, hs⟩ := checkTokenAccount_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hpos, hs⟩ := checkPos_ok h1; rw [hs] at h
   replace h := load64_ok h
   replace h := load64_ok h
@@ -321,7 +333,7 @@ theorem claim_ok {farm pos user userTok vault mint auth tokProg : AccountView} {
     rw [← ht]
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> rdback
   obtain ⟨r1, r2, r3, r4, r5, r6⟩ := rb
-  refine ⟨hfarm, hv, hpos, ?_, ?_, ?_, ?_, ?_, ?_, ⟨due, hdue', hmv⟩, hpda, hf.trans hf2⟩
+  refine ⟨hfarm, hv, htl, hpos, ?_, ?_, ?_, ?_, ?_, ?_, ⟨due, hdue', hmv⟩, hpda, hf.trans hf2⟩
   · rw [hf2.read64 (by addr) (by addr) (by ranges), r1, hl']
   · rw [hf2.read64 (by addr) (by addr) (by ranges), r2, ha']
   · rw [hf2.read64 (by addr) (by addr) (by ranges), r3, hc']
@@ -376,6 +388,7 @@ structure StakeDone (farm pos user userTok vault mint : AccountView) (progId : P
     (s s' : SvmState) : Prop where
   farmOk : FarmOk s farm progId
   vaultKey : key s (vault + 8) = key s (farm + 104)
+  tokLen : s.readU64 (userTok + 80) = 165
   posAccount : PosAccountOk s pos progId
   userSigned : s.readU8 (user + 1) ≠ 0
   posCase : (s.readU64 (pos + 88) = 0 ∧ s.readU8 (pos + 1) ≠ 0) ∨ PosOk s pos farm user progId
@@ -408,6 +421,7 @@ theorem stake_ok {farm pos user userTok vault mint tokProg : AccountView} {progI
     fTotal, pFarm, pOwner, pAmount, pMark, pRewards, UInt64.reduceAdd, UInt64.add_assoc, UInt64.add_zero] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hfarm, hs⟩ := checkFarm_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hv, hs⟩ := requireKey_ok h1; rw [hs] at h
+  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨htl, hs⟩ := checkTokenAccount_ok h1; rw [hs] at h
   obtain ⟨⟨a, mark, rewards⟩, s1, h1, h⟩ := bind_ok h
   obtain ⟨hprior, hs, hpa, hsu, hcase⟩ := stakePos_ok h1; rw [hs] at h
   replace h := load64_ok h
@@ -484,7 +498,7 @@ theorem stake_ok {farm pos user userTok vault mint tokProg : AccountView} {progI
   have hprior1 : a = (prior s pos).1 := by rw [← hprior]
   have hprior2 : mark = (prior s pos).2.1 := by rw [← hprior]
   have hprior3 : rewards = (prior s pos).2.2 := by rw [← hprior]
-  refine ⟨hfarm, hv, hpa, hsu, hcase, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hmv, hf.trans hf2⟩
+  refine ⟨hfarm, hv, htl, hpa, hsu, hcase, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hmv, hf.trans hf2⟩
   · rw [hf2.read64 (by addr) (by addr) (by ranges), hf3t.read64 (by addr) (by addr) (by ranges),
       r1 _ (by omega) (by omega) (by omega), rb1.1, hl']
   · rw [hf2.read64 (by addr) (by addr) (by ranges), hf3t.read64 (by addr) (by addr) (by ranges),

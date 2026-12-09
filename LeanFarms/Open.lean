@@ -30,6 +30,7 @@ structure OpenDone (farm funder funderTok rewardVault rewardMint auth tokProg st
   farmLen : s.readU64 (farm + 80) = farmSize
   farmNew : s.readU64 (farm + 88) = 0
   funderSigned : s.readU8 (funder + 1) ≠ 0
+  tokLen : s.readU64 (funderTok + 80) = 165
   authUnsigned : s.readU8 (auth + 1) = 0
   tokenProgram : key s (tokProg + 8) = tokenProgramKey
   stakeVaultOk : VaultOk s stakeVault auth (tokProg + 8)
@@ -104,6 +105,7 @@ theorem open_ok {farm funder funderTok rewardVault rewardMint auth tokProg stake
   replace h := load64_ok h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨c5, hs⟩ := require_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨c6, hs⟩ := requireSigner_ok h1; rw [hs] at h
+  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨htl, hs⟩ := checkTokenAccount_ok h1; rw [hs] at h
   have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb
   simp only [AccountView.isSigner, ABI.accIsSignerOffset, bind_apply, rawLoadU8_apply, pure_apply,
     SvmStep.ok.injEq] at h1
@@ -218,7 +220,7 @@ theorem open_ok {farm funder funderTok rewardVault rewardMint auth tokProg stake
       p.toNat + 32 ≤ farm.toNat + 168 → key s' p = key t3 p := fun p h1 h2 h3 =>
     ((hfB'.key h1 (by omega) (by ranges)).trans (hfA.key h1 (by omega) (by ranges))).trans
       (hf3t.key h1 (by omega) (by ranges))
-  refine ⟨c1, c2, c3, by simpa using c4, by simpa using c5, c6, by simpa using c7, c8, c9, c10, c11,
+  refine ⟨c1, c2, c3, by simpa using c4, by simpa using c5, c6, htl, by simpa using c7, c8, c9, c10, c11,
     ⟨hstart, hend⟩, ⟨by rw [← hbud]; omega, by rw [← hbud]; exact b.toNat_lt⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     ?_, ?_, ?_, ⟨b, hbud, ?_⟩, fun cs pid hAg hns => ?_, hfsA.trans hfB'⟩
   · rw [rt _ (by addr) (by addr) (by addr) (by addr), r3 _ (by addr) (by addr) (by addr),
