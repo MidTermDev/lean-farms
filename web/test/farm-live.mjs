@@ -25,7 +25,7 @@ mkdirSync(out, { recursive: true });
 const dev = JSON.parse(readFileSync(path.join(here, "../../devnet.json"), "utf8"));
 if (dev.cluster !== "devnet") throw new Error("devnet only");
 const PROGRAM = dev.programs.lean_farms, DEMO = dev.farm.demo, STAKE = dev.farm.stake_mint, REWARD = dev.farm.reward_mint;
-const conn = new Connection(dev.rpc, "confirmed");
+const conn = new Connection(dev.rpc, "confirmed"), M_TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const funder = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(process.env.FUNDER, "utf8"))));
 const me = Keypair.generate(), ME = me.publicKey.toBase58();
 let failed = 0;
@@ -84,7 +84,8 @@ const slotIn = (s) => (s == null ? null : Number(String(s).replace(/,/g, "").mat
 const numOf = (s) => (s == null ? null : Number(String(s).replace(/,/g, "").match(/[\d.]+/)?.[0] ?? NaN));
 const waitFact = async (tab, label, ok, seconds = 90) => { for (let i = 0; i < seconds; i++) { const v = await fact(tab, label); if (v != null && ok(v)) return v; await sleep(1000); } return fact(tab, label); };
 const toastDone = async (tab, label, seconds = 100) => { await tab.waitForFunction((l) => [...document.querySelectorAll("#toasts .toast b")].some((b) => b.textContent.includes(`${l}: done`) || b.textContent.includes("didn't go through")), label, { timeout: seconds * 1000 }); return tab.evaluate((l) => [...document.querySelectorAll("#toasts .toast")].filter((t) => t.querySelector("b").textContent.includes("didn't go through")).map((t) => t.innerText).join(" | "), label); };
-const tokenBal = async (mint) => { const a = await conn.getAccountInfo(new PublicKey(F.ata(ME, mint))); return a ? F.decodeTokenAccount(a.data).amount : 0n; };
+const SU = 10n ** BigInt(dev.farm.stake_decimals ?? 9), RP = dev.farm.reward_program || M_TOKEN; // (the stake token's unit; the reward token's program)
+const tokenBal = async (mint) => { const a = await conn.getAccountInfo(new PublicKey(F.ata(ME, mint, mint === REWARD ? RP : M_TOKEN))); return a ? F.decodeTokenAccount(a.data).amount : 0n; };
 const FORBIDDEN = /\baudited\b|risk[ -]free|\bguaranteed?\b|\bsafe\b|\bsecure\b/i;
 const clean = (s) => s.replace(/Farm Safety Standard v1/g, "").replace(/not an audit/gi, "");
 
@@ -129,16 +130,16 @@ try {
     // (one token account, one MintTo), and the faucet's own step is left out
     const fk = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(process.env.PREFUND, "utf8"))));
     const toIx = (m) => new web3.TransactionInstruction({ programId: new PublicKey(m.programId), keys: m.keys.map((k) => ({ ...k, pubkey: new PublicKey(k.pubkey) })), data: Buffer.from(m.data) });
-    await sendAndConfirmTransaction(conn, new Transaction().add(toIx(F.createAta({ payer: funder.publicKey.toBase58(), owner: ME, mint: STAKE })), toIx(F.mintTo({ mint: STAKE, to: F.ata(ME, STAKE), authority: fk.publicKey.toBase58(), amount: 1_000_000_000n }))), [funder, fk]);
+    await sendAndConfirmTransaction(conn, new Transaction().add(toIx(F.createAta({ payer: funder.publicKey.toBase58(), owner: ME, mint: STAKE })), toIx(F.mintTo({ mint: STAKE, to: F.ata(ME, STAKE), authority: fk.publicKey.toBase58(), amount: 1000n * SU }))), [funder, fk]);
     await tab.reload(); await tab.waitForSelector("#fStake", { timeout: 40000 });
     const got = await waitFact(tab, "In your wallet", (v) => numOf(v) === 1000, 60);
     check("(faucet step left out: the test wallet was given 1,000 test stake tokens by the mint authority directly) the page shows them", numOf(got) === 1000, `${got}`);
   } else {
     await tab.click("#fFaucet");
     const got = await waitFact(tab, "In your wallet", (v) => numOf(v) === 1000, 120);
-    check("faucet: the wallet's token account is created, and 1,000 test stake tokens arrive", numOf(got) === 1000 && (await tokenBal(STAKE)) === 1_000_000_000n, `${got}`);
+    check("faucet: the wallet's token account is created, and 1,000 test stake tokens arrive", numOf(got) === 1000 && (await tokenBal(STAKE)) === 1000n * SU, `${got}`);
     const again = await (await fetch(`${process.env.API || "https://lpm-api-production.up.railway.app"}/api/faucet`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ wallet: ME }) })).json();
-    check("faucet: a second request the same day gives nothing more", again.already === true && (await tokenBal(STAKE)) === 1_000_000_000n);
+    check("faucet: a second request the same day gives nothing more", again.already === true && (await tokenBal(STAKE)) === 1000n * SU);
   }
 
   // ---- stake, wait, claim ----
@@ -146,7 +147,7 @@ try {
   await tab.click("#fStake");
   let bad = await toastDone(tab, "Stake 400");
   const staked = await waitFact(tab, "Staked", (v) => numOf(v) === 400, 60);
-  check("Stake 400: the position is created and holds 400; the wallet holds 600", !bad && numOf(staked) === 400 && (await tokenBal(STAKE)) === 600_000_000n, bad || `${staked}`);
+  check("Stake 400: the position is created and holds 400; the wallet holds 600", !bad && numOf(staked) === 400 && (await tokenBal(STAKE)) === 600n * SU, bad || `${staked}`);
   const p1 = numOf(await tab.textContent("#fPending")); await sleep(12000); const p2 = numOf(await tab.textContent("#fPending"));
   check(`pending rewards rise with the slots (${p1} → ${p2} in 12 s)`, p2 > p1);
   await shot(tab, "farm-staked-1440");
@@ -155,7 +156,7 @@ try {
   bad = await toastDone(tab, "Claim rewards");
   await waitFact(tab, "Rewards in your wallet", (v) => numOf(v) > 0, 60);
   const paid = Number((await tokenBal(REWARD)) - before) / 1e6;
-  check(`Claim: ${paid} test reward tokens arrived; the page showed ${shown} just before (never more than is paid, and close)`, !bad && paid > 0 && shown <= paid && paid - shown < 1, bad);
+  check(`Claim (a Token-2022 reward): ${paid} test reward tokens arrived; the page showed ${shown} just before (never more than is paid, and close)`, !bad && paid > 0 && shown <= paid && paid - shown < 1, bad);
   // the position's record and the farm's, read from the chain, against the mirror: what a Claim now would pay
   const posList = await (await fetch(`${process.env.API || "https://lpm-api-production.up.railway.app"}/api/farms/positions?owner=${ME}`)).json();
   check("the wallet's position is found by the backend (one position, of the demo farm)", posList.positions.length === 1 && F.decodePosition(Buffer.from(posList.positions[0].data, "base64")).farm === DEMO);
@@ -166,7 +167,7 @@ try {
   await tab.click("#fClaimExit");
   bad = await toastDone(tab, "Claim and exit");
   const s0 = await waitFact(tab, "Staked", (v) => numOf(v) === 0, 60);
-  check("Claim and exit (one transaction): rewards paid again, the whole stake back (1,000 in the wallet), staked 0", !bad && numOf(s0) === 0 && (await tokenBal(STAKE)) === 1_000_000_000n && (await tokenBal(REWARD)) > r0, bad);
+  check("Claim and exit (one transaction): rewards paid again, the whole stake back (1,000 in the wallet), staked 0", !bad && numOf(s0) === 0 && (await tokenBal(STAKE)) === 1000n * SU && (await tokenBal(REWARD)) > r0, bad);
 
   // ---- stake again, exit only ----
   await tab.fill("#fAmount", "250.5");
@@ -178,7 +179,7 @@ try {
   await tab.click("#fExit");
   const bad2 = await toastDone(tab, "Exit (stake only)");
   await waitFact(tab, "Staked", (v) => numOf(v) === 0, 60);
-  check("Exit only: a warning that unclaimed rewards are forfeited is shown first; the stake comes back, no reward is paid", !bad && !bad2 && /forfeited/.test(tab.lastDialog || "") && (await tokenBal(STAKE)) === 1_000_000_000n && (await tokenBal(REWARD)) === r1, `${bad} ${bad2} ${tab.lastDialog}`);
+  check("Exit only: a warning that unclaimed rewards are forfeited is shown first; the stake comes back, no reward is paid", !bad && !bad2 && /forfeited/.test(tab.lastDialog || "") && (await tokenBal(STAKE)) === 1000n * SU && (await tokenBal(REWARD)) === r1, `${bad} ${bad2} ${tab.lastDialog}`);
 
   // ---- open a second farm: the test stake token as stake and as reward ----
   await go(tab, "#farm/open");
@@ -200,8 +201,8 @@ try {
   const mine = (await tab.evaluate(() => location.hash)).slice(6);
   await tab.waitForSelector("#fStake", { timeout: 40000 }).catch(() => {});
   const acc2 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mine) ? await conn.getAccountInfo(new PublicKey(mine)) : null, farm2 = acc2 && F.decodeFarm(acc2.data);
-  check(`open a farm: a second farm ${mine} is open on the program, funded with its budget (just under 2 tokens moved into its reward vault), and the page shows it`, !bad && !!farm2 && acc2.owner.toBase58() === PROGRAM && F.budget(farm2) <= 2_000_000n && F.budget(farm2) > 1_990_000n && F.budget(farm2) === farm2.rate * (farm2.end - farm2.start)
-    && (await tokenBal(STAKE)) === 1_000_000_000n - F.budget(farm2) && Math.abs(numOf(await fact(tab, "Budget (deposited when it opened)")) * 1e6 - Number(F.budget(farm2))) < 1 && F.decodeTokenAccount((await conn.getAccountInfo(new PublicKey(farm2.rewardVault))).data).amount === F.budget(farm2), bad);
+  check(`open a farm: a second farm ${mine} is open on the program, funded with its budget (just under 2 tokens moved into its reward vault), and the page shows it`, !bad && !!farm2 && acc2.owner.toBase58() === PROGRAM && F.budget(farm2) <= 2n * SU && F.budget(farm2) > 199n * SU / 100n && F.budget(farm2) === farm2.rate * (farm2.end - farm2.start)
+    && (await tokenBal(STAKE)) === 1000n * SU - F.budget(farm2) && Math.abs(numOf(await fact(tab, "Budget (deposited when it opened)")) * Number(SU) - Number(F.budget(farm2))) < 1 && F.decodeTokenAccount((await conn.getAccountInfo(new PublicKey(farm2.rewardVault))).data).amount === F.budget(farm2), bad);
   await go(tab, "#farm");
   await tab.waitForSelector(`#farm a[href="#farm/${DEMO}"]`, { timeout: 30000 });
   let listed = false; for (let i = 0; i < 12 && !listed; i++) { listed = (await tab.locator(`#farm a[href="#farm/${mine}"]`).count()) === 1; if (!listed) { await sleep(5000); await tab.reload(); await tab.waitForSelector(`#farm a[href="#farm/${DEMO}"]`, { timeout: 30000 }); } }

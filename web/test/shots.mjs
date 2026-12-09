@@ -153,21 +153,21 @@ for (const vp of ["desktop", "mobile"]) {
 // (real funds, verified names, a Token-2022 mint's extensions, no test wording), a devnet farm's page (test), and
 // the open form on mainnet. The fixture's wallet has a position in a farm of each cluster.
 {
-  const mainProgram = addr("mainnet-farm-program"), mainFarm = addr("farm:lsol-lean"), riskyFarm = addr("farm:risky"), devFarm = addr("farm:dev");
+  const mainProgram = addr("mainnet-farm-program"), mainFarm = addr("farm:lsol-lean"), riskyFarm = addr("farm:risky"), devFarm = addr("farm:dev"), oldFarm = addr("farm:old");
   const FORBIDDEN = /\baudited\b|risk[ -]free|\bguaranteed?\b|\bsafe\b|\bsecure\b/i, clean = (t) => t.replace(/Farm Safety Standard v1(\.\d)?/g, "").replace(/not an audit/gi, "");
   for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["mobile", "night"]]) {
     const { ctx, tab } = await open(vp, theme, true);
     const errors = []; tab.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
     const tag = `${vp}${theme === "night" ? " (night)" : ""}`, text = () => tab.evaluate(() => document.getElementById("view-farm").innerText);
-    const wide = () => tab.evaluate(() => [...document.querySelectorAll("#view-farm *")].filter((e) => e.offsetParent && e.getBoundingClientRect().right > innerWidth + 1).map((e) => `${e.tagName}.${e.className}`).slice(0, 4));
+    const wide = () => tab.evaluate(() => [...document.querySelectorAll("#view-farm *")].filter((e) => e.offsetParent && !e.closest("details:not([open])") && e.getBoundingClientRect().right > innerWidth + 1).map((e) => `${e.tagName}.${e.className}`).slice(0, 4));
     const fact = (label) => tab.evaluate((l) => { for (const d of document.querySelectorAll("#farm .facts > div")) if (d.firstElementChild?.textContent.trim() === l) return d.lastElementChild.textContent.trim(); return null; }, label);
     await tab.goto(`${page0}/#farm`); await tab.waitForSelector(`#farm a[href="#farm/${mainFarm}/mainnet-beta"]`, { timeout: 20000 });
     const hrefs = await tab.locator("#farm table a").evaluateAll((as) => as.map((a) => a.getAttribute("href")));
     let t = await text();
     check(`${tag}: the farms list shows mainnet's farms first, then devnet's marked as test; names $LEAN and lSOL, shows another mint by its address as unverified and flags its freeze authority and risky extension`,
-      hrefs.join() === [`#farm/${mainFarm}/mainnet-beta`, `#farm/${riskyFarm}/mainnet-beta`, `#farm/${devFarm}/devnet`].join() && t.indexOf("MAINNET · REAL FUNDS") < t.indexOf("DEVNET BETA · TEST TOKENS ONLY") && /\$LEAN/.test(t) && /lSOL/.test(t)
+      hrefs.join() === [`#farm/${mainFarm}/mainnet-beta`, `#farm/${riskyFarm}/mainnet-beta`, `#farm/${devFarm}/devnet`, `#farm/${oldFarm}/devnet`].join() && (await tab.locator(`details a[href="#farm/${oldFarm}/devnet"]`).count()) === 1 && /Farms on a superseded program/.test(t) && t.indexOf("MAINNET · REAL FUNDS") < t.indexOf("DEVNET BETA · TEST TOKENS ONLY") && /\$LEAN/.test(t) && /lSOL/.test(t)
       && /\(unverified\)/.test(t) && /freeze authority/.test(t) && /risky extension/.test(t) && /test stake token/.test(t) && /Real funds\. This program is frozen and under review/.test(t) && /Devnet beta, test tokens only/.test(t));
-    check(`${tag}: the list: nothing past the screen's edge, no forbidden word`, (await wide()).length === 0 && !FORBIDDEN.test(clean(t)));
+    { const wd = await wide(); check(`${tag}: the list: nothing past the screen's edge, no forbidden word${wd.length ? ` [${wd.join(" ")}]` : ""}${FORBIDDEN.test(clean(t)) ? ` [${FORBIDDEN.exec(clean(t))[0]}]` : ""}`, wd.length === 0 && !FORBIDDEN.test(clean(t))); }
     await shot(tab, `farms-two-clusters-${vp}${theme === "night" ? "-night" : ""}`);
     // a mainnet farm
     await tab.goto(`${page0}/#farm/${mainFarm}/mainnet-beta`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(1200);
@@ -187,22 +187,34 @@ for (const vp of ["desktop", "mobile"]) {
     await tab.goto(`${page0}/#farm/${riskyFarm}`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(800);
     t = await text();
     check(`${tag}: a farm found without its cluster in the address (mainnet is looked at first); its unknown reward mint is shown by address as unverified, its transfer fee and freeze authority as warnings`,
-      /MAINNET · REAL FUNDS/.test(t) && /\(unverified\)/.test(await fact("Reward token")) && /transfer fee/.test(await fact("its token program")) && /take, block or shrink/.test(await fact("its token program")) && /it can freeze the vault/.test(t));
+      /MAINNET · REAL FUNDS/.test(t) && /\(unverified\)/.test(await fact("Reward token")) && /transfer fee/.test(await fact("its token program")) && /take, block or shrink/.test(await fact("its token program")) && /metadata and group extensions only/.test(await fact("its token program")) && /it can freeze the vault/.test(t));
     // a devnet farm
     await tab.goto(`${page0}/#farm/${devFarm}/devnet`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(800);
     t = await text();
     const dlinks = await tab.locator("#farm .facts a").evaluateAll((as) => as.map((a) => a.href));
     check(`${tag}: a devnet farm's page says devnet beta, test tokens only; its links name the devnet cluster; the wallet's devnet position is shown (400 test stake tokens)`, /Devnet beta, test tokens only/.test(t) && !/Real funds/.test(t)
       && dlinks.filter((l) => /solscan/.test(l)).every((l) => /cluster=devnet/.test(l)) && /^400 test stake token/.test(await fact("Staked")));
+    // a farm of devnet's superseded program: marked, and its position still there to claim and exit
+    await tab.goto(`${page0}/#farm/${oldFarm}/devnet`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(600);
+    t = await text();
+    check(`${tag}: a farm of the superseded program says so, links the farms in force, and shows the wallet's position with Claim and Exit`, /This farm is on a superseded program/.test(t) && /SUPERSEDED PROGRAM/.test(t) && /^250 /.test(await fact("Staked"))
+      && !(await tab.locator("#fClaimExit").isDisabled()) && (await tab.locator("#fExit").isVisible()));
     // the open form on mainnet
     await tab.goto(`${page0}/#farm/open/mainnet-beta`); await tab.waitForSelector("#oGo", { timeout: 20000 });
     await tab.fill("#oStake", "LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib"); await tab.fill("#oReward", "B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111"); await tab.fill("#oTotal", "1000.0000015");
     await tab.waitForFunction(() => /lSOL/.test(document.getElementById("oStakeMsg")?.innerText || "") && document.getElementById("oRewardMsg")?.innerText, null, { timeout: 20000 });
     await tab.waitForTimeout(1200);
     t = await text();
-    check(`${tag}: open on mainnet: "real funds"; lSOL is named with 9 decimals; $LEAN, a Token-2022 mint, is refused while this program takes SPL Token only, its extensions listed; a total with more decimals than the token has is not taken`,
-      /Mainnet: real funds/.test(t) && /lSOL\. 9 decimals/.test(await tab.textContent("#oStakeMsg")) && /Token-2022 mint: this farm program refuses it/.test(await tab.textContent("#oRewardMsg")) && /metadata pointer, token metadata/.test(await tab.textContent("#oRewardMsg"))
-      && !/devnet/i.test(t) && (await wide()).length === 0 && !FORBIDDEN.test(clean(t)));
+    check(`${tag}: open on mainnet: "real funds"; lSOL is named with 9 decimals; $LEAN, a Token-2022 mint with metadata extensions only, is taken (6 decimals, its extensions listed); a total with more decimals than the token has is not taken`,
+      /Mainnet: real funds/.test(t) && /lSOL\. 9 decimals/.test(await tab.textContent("#oStakeMsg")) && /\$LEAN\. 6 decimals/.test(await tab.textContent("#oRewardMsg")) && /Token-2022, extensions: metadata pointer, token metadata\./.test(await tab.textContent("#oRewardMsg"))
+      && /at most 6 decimals/.test(await tab.textContent("#oSum")) && !/devnet/i.test(t) && (await wide()).length === 0 && !FORBIDDEN.test(clean(t)));
+    // the program's rule for a mint, applied to the STAKE token too (Open never sees it): a transfer-fee mint is refused by the form
+    await tab.fill("#oStake", addr("some-2022-mint")); await tab.fill("#oTotal", "10");
+    await tab.waitForFunction(() => /refuses this mint/.test(document.getElementById("oStakeMsg")?.innerText || ""), null, { timeout: 20000 });
+    await tab.waitForTimeout(900);
+    check(`${tag}: open: a stake token whose mint carries an extension the program does not allow (a transfer fee) is refused by the form, with the reason; no budget is offered`,
+      /The farm program refuses this mint/.test(await tab.textContent("#oStakeMsg")) && /transfer fee/.test(await tab.textContent("#oStakeMsg")) && /never be staked in/.test(await tab.textContent("#oStakeMsg")) && !/Budget to deposit now/.test(await tab.textContent("#oSum")));
+    await tab.fill("#oStake", "LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib");
     await tab.fill("#oReward", "LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib"); await tab.fill("#oTotal", "1000.0000015");
     await tab.waitForFunction(() => /Budget to deposit now/.test(document.getElementById("oSum")?.innerText || ""), null, { timeout: 20000 });
     const sum = (await tab.textContent("#oSum")).replace(/\s+/g, " ");

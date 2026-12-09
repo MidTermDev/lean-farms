@@ -30,8 +30,12 @@ FARMS.mainFarm = addFarm(main, { program: FARMS.main, name: "lsol-lean", stake: 
   rate: 2500, start: 299_900_000, end: 301_900_000, total: 7_000_000_000n, positions: [{ owner: me, amount: 7_000_000_000n }] }).farm;
 FARMS.riskyFarm = addFarm(main, { program: FARMS.main, name: "risky", stake: { mint: FARMS.lsol, decimals: 9 }, reward: { mint: addr("some-2022-mint"), decimals: 2, token2022: true, extensions: [[1, 108], [19, 80]], freezeAuthority: addr("a-freezer"), mintAuthority: addr("a-minter") },
   rate: 40, start: 299_950_000, end: 300_400_000 }).farm;
-const h = await boot({ port: PORT, quiet: true, farm: true, env: { MAINNET_RPC_URL: mainRpc.url, PROGRAMS_REFRESH: "20", PROGRAMS_TICK: "500", FARM_PROGRAM: addr("farm-program"), FARM_PROGRAM_MAINNET: FARMS.main,
+const h = await boot({ port: PORT, quiet: true, farm: true, env: { MAINNET_RPC_URL: mainRpc.url, PROGRAMS_REFRESH: "20", PROGRAMS_TICK: "500", FARM_PROGRAM: addr("farm-program"), FARM_PROGRAM_MAINNET: FARMS.main, FARM_TOKEN2022: "mainnet-beta,devnet", FARM_PROGRAM_SUPERSEDED: addr("old-farm-program"),
   FARM_STAKE_MINT: addr("test-stake-mint"), FARM_REWARD_MINT: addr("test-reward-mint") } });
+// devnet's earlier farm program (superseded), with one farm the wallet still has a position in
+setProgram(h.w, addr("old-farm-program"), { so: Buffer.from("an earlier build of the reference farm ".repeat(300)), authority: null, slot: 299_500_000 });
+FARMS.oldFarm = addFarm(h.w, { program: addr("old-farm-program"), name: "old", stake: { mint: addr("old-stake-mint"), decimals: 6 }, reward: { mint: addr("old-reward-mint"), decimals: 6 },
+  rate: 10000, start: 299_800_000, end: 304_000_000, total: 250_000_000n, positions: [{ owner: me, amount: 250_000_000n }] }).farm;
 FARMS.devFarm = addFarm(h.w, { program: h.farmProgram, name: "dev", stake: { mint: addr("test-stake-mint"), decimals: 6, mintAuthority: addr("faucet") }, reward: { mint: addr("test-reward-mint"), decimals: 6 },
   rate: 10000, start: 299_990_000, end: 305_000_000, total: 400_000_000n, positions: [{ owner: me, amount: 400_000_000n }] }).farm;
 Object.assign(h.w, { apply: true, market: h.market, configAddr: h.config });

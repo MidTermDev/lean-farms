@@ -38,7 +38,7 @@ are only read (their accounts, through a public node); nothing here transacts on
 | API | https://lpm-api-production.up.railway.app (`/api/programs`, `/api/config`, `/api/bounties`, `/api/verdicts`, `/health`) |
 | Cluster | Solana devnet; programs, configs, the test $LEAN mint and the pool are in [devnet.json](devnet.json) |
 | Checker key | `EASWoU2JNbjh8PBjzU98WkBfaisLCoiXD6JCxAiykk7w` |
-| Reference farm | program `GYHtKD4fzYYdVFyHjSFApeF9zFa9zuiJsAdHoJNoZXWb` (no upgrade authority), demo farm `5PRrXz2p7bMVjLbmgv82X5uSF921znJrz4FTGmfwgomN`, app at https://farms.leanclient.app/#farm |
+| Reference farm | program `8nsfjAc2C9Ar7joqwqrSMvoXPMsr1McuxucbNfXHq8w2` (no upgrade authority; takes SPL Token and, with metadata and group extensions only, Token-2022), demo farm `Fe4bfZew858QdBmWGXwXiXyQfT9n3fFrhKEkDcgMAfie`, app at https://farms.leanclient.app/#farm; the earlier program `GYHtKD4f…` is superseded and still usable |
 
 Anyone can list a program (the form on the front page, or
 `curl -X POST -H 'Content-Type: application/json' -d '{"address":"…","cluster":"mainnet-beta"}' https://lpm-api-production.up.railway.app/api/programs`),

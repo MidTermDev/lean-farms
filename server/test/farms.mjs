@@ -104,6 +104,20 @@ const rpc = async (h, method, params, cluster) => (await api(h, `/api/rpc${clust
     check("…and the farm and a remembered position are still read by address", read.result.value[0].owner === MAIN && F.decodePosition(Buffer.from(read.result.value[1].data[0], "base64")).owner === U);
   } finally { h.stop(); srpc.server.close(); }
 }
+{ // a superseded program on the market's cluster: its farms are listed, marked, after the program in force's; its transactions still go; its positions are found
+  const OLD = addr("old-devnet-farm-program");
+  const h = await boot({ port: 18613, env: { MAINNET_RPC_URL: mrpc.url, FARM_PROGRAM: DEV, FARM_PROGRAM_SUPERSEDED: OLD, FARM_TOKEN2022: "devnet" } });
+  try {
+    const nf = addFarm(h.w, { program: DEV, name: "new", stake: { mint: k("s9"), decimals: 9 }, reward: { mint: k("r22"), decimals: 6, token2022: true, extensions: [[18, 64], [19, 90]] }, rate: 10000, start: 300_000_050, end: 305_000_050 });
+    const of = addFarm(h.w, { program: OLD, name: "old", stake: { mint: k("s6"), decimals: 6 }, reward: { mint: k("r6"), decimals: 6 }, rate: 10000, start: 299_000_050, end: 304_000_050, total: 5n, positions: [{ owner: U, amount: 5n }] });
+    const c = (await api(h, "/api/config")).json.farm, l = (await api(h, "/api/farms")).json, pos = (await api(h, `/api/farms/positions?owner=${U}`)).json;
+    check("superseded: the configuration names the program in force and the one it superseded; devnet's program takes Token-2022", c.program === DEV && c.clusters.devnet.program === DEV && c.clusters.devnet.superseded.join() === OLD && c.clusters.devnet.token2022 === true);
+    check("superseded: the list has the farm of the program in force, then the superseded program's, marked; the wallet's position there is found", l.farms.map((f) => `${f.address}:${!!f.superseded}`).join() === `${nf.farm}:false,${of.farm}:true` && l.farms[1].program === OLD
+      && pos.positions.length === 1 && pos.positions[0].address === of.positions[0]);
+    check("superseded: transactions of both programs are sent (an Exit from the old one, a Claim of a Token-2022 reward on the new one); any other program's are not", !!(await send(h, [{ ...exit, programId: OLD }])).result && !!(await send(h, [F.createAta({ payer: U, owner: U, mint: k("r22"), tokenProgram: M.TOKEN_2022 }), { ...claim, programId: DEV }])).result
+      && !!(await send(h, [{ ...exit, programId: MAIN }])).error);
+  } finally { h.stop(); }
+}
 mrpc.server.close();
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

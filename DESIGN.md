@@ -1723,6 +1723,35 @@ backend; update `web/src/farm.js` to the new program's interface (record sizes a
 four instructions, the token program per token) and its allow-list of Token-2022 extensions, with new LiteSVM
 fixtures; pin the new standard and put the statements through.
 
+### 9.12 The Token-2022 program and standard v1.3 on devnet (2026-12-09)
+
+**Devnet beta, test tokens only; under review** (a second red-team pass on this build was running when it was
+deployed; mainnet waits for it).
+
+| | |
+|---|---|
+| Program in force | `8nsfjAc2C9Ar7joqwqrSMvoXPMsr1McuxucbNfXHq8w2` (devnet), `farm/build/lean_farms.so`, 16,632 bytes, sha256 `50b7f31c3085825df6cbf964a0d0fbb1e949e035acd4adc78484ecbfac901767`, deployed `--final` |
+| Demo farm | `Fe4bfZew858QdBmWGXwXiXyQfT9n3fFrhKEkDcgMAfie`: shaped like the farm intended for mainnet; 0.01 reward tokens a slot from slot 531,265,473 to 536,305,473, a budget of 50,400 |
+| Test stake token | `FS58vsNERBqYSSTfkpqFGRx3zmQtFLafC9uqU7XzxWQM`: SPL Token, 9 decimals, no freeze authority; mint authority the faucet's key (1,000 a wallet a day) |
+| Test reward token | `5vqa8ME6dh9GByWTT51tRw21D3nobcRQ7rU246bq8c4V`: Token-2022, 6 decimals, exactly the metadata pointer and token metadata extensions, no mint and no freeze authority (70,400 minted once) |
+| Superseded | program `GYHtKD4fzYYdVFyHjSFApeF9zFa9zuiJsAdHoJNoZXWb` and its farms (§9.10): listed last under "Farms on a superseded program", still usable (claim, exit); `FARM_PROGRAM_SUPERSEDED` |
+
+**What changed for a front end.** The accounts and data of the four instructions are as before; the token
+program's place holds the program of that instruction's token (the reward token's for Open and Claim, the stake
+token's for Stake and Exit), so `farm.js` builders take `tokenProgram` and the page takes it from each mint's
+owner. Vaults are made as 165-byte accounts under their mint's program. The program refuses a Token-2022 mint
+unless every extension is of type 18 to 23 (metadata pointer, token metadata, group pointer, group, member
+pointer, member), error 7. `farm.js` mirrors that rule (`extensionAllowed`, `decodeMint().refusedExtensions`, at
+most six entries as the program reads them), and **the open form applies it to both mints**: Open never sees the
+stake mint, so without the form's check a farm could open with a stake token nobody can ever stake, its budget
+stuck. The form also keeps the freeze-authority warning and asks again when a token has a mint authority.
+
+**Checked.** `tests/farm-fixtures` now runs the new build with an SPL Token stake of 9 decimals for a Token-2022
+reward of 6 and a Token-2022 stake (the mirror reproduces every record and payment); `web/test/farm.mjs` has the
+allow-list's cases; the browser shots cover a refused stake mint and a superseded program's farm; the live walk
+on devnet claims a Token-2022 reward. The standard in force is `farm-safety-v1.3` (v1.1 and v1 superseded); the
+seven source-level statements for the new program went through the live checker as in §9.10.
+
 ---
 
 ## Appendix A. Facts checked for this design (2026-12-08)

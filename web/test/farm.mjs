@@ -2,7 +2,7 @@
 // web/src/farm.js against the LiteSVM run of farm/build/lean_farms.so that wrote the fixtures (`make farm-fixtures`):
 // every instruction is built again from its accounts and must be the same bytes and flags; the authority is the
 // program address Rust derived; and for every step of a random run over three farms (a small budget, a usual one,
-// one near 2^64) the mirror of the program's arithmetic must give the farm's and the position's records as the
+// one near 2^64; an SPL Token stake of 9 decimals for a Token-2022 reward of 6, and a Token-2022 stake) the mirror of the program's arithmetic must give the farm's and the position's records as the
 // program left them, what each Claim paid and what each Exit returned, and must say "fails" exactly where the
 // program refused for its arithmetic.
 import { readFileSync } from 'fs';
@@ -17,13 +17,17 @@ const same = (a, b) => JSON.stringify(a, (_, v) => (typeof v === 'bigint' ? v.to
 const program = fx.program;
 
 // ---- instructions ----
+const TOKENS = ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'];
 for (const e of fx.instructions) {
   const k = e.keys.map((x) => x.pubkey);
-  const a = { program, farm: k[0], position: k[1], user: k[2], userToken: k[3], authority: k[6] };
-  const i = e.name === 'open' ? F.open({ program, farm: k[0], funder: k[1], funderToken: k[2], rewardVault: k[3], rewardMint: k[4], authority: k[5], stakeVault: k[7], bump: e.bump, rate: e.rate, start: e.start, end: e.end })
+  // the token program's place holds the program of that instruction's token (the reward token's for Open and Claim,
+  // the stake token's for Stake and Exit): taken from the fixture's farm, as a page takes it from the mint's owner
+  const farmOf = fx.authorities.find((x) => x.farm === k[0]), reward = e.name === 'open' || e.name === 'claim', tokenProgram = reward ? farmOf.reward_program : farmOf.stake_program;
+  const a = { program, farm: k[0], position: k[1], user: k[2], userToken: k[3], authority: k[6], tokenProgram };
+  const i = e.name === 'open' ? F.open({ program, farm: k[0], funder: k[1], funderToken: k[2], rewardVault: k[3], rewardMint: k[4], authority: k[5], stakeVault: k[7], bump: e.bump, rate: e.rate, start: e.start, end: e.end, tokenProgram })
     : e.name === 'stake' || e.name === 'stake_new' ? F.stake({ ...a, stakeVault: k[4], stakeMint: k[5], amount: e.amount, newPosition: e.name === 'stake_new' })
     : e.name === 'claim' ? F.claim({ ...a, rewardVault: k[4], rewardMint: k[5] }) : F.exit({ ...a, stakeVault: k[4], stakeMint: k[5] });
-  check(`instruction ${e.name}: the same accounts, flags and data as the LiteSVM run sent`, i.programId === e.programId && same(i.keys, e.keys) && hex(i.data) === e.data && k[e.name === 'open' ? 6 : 7] === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+  check(`instruction ${e.name} (${TOKENS.indexOf(tokenProgram) ? 'Token-2022' : 'SPL Token'}): the same accounts, flags and data as the LiteSVM run sent`, i.programId === e.programId && same(i.keys, e.keys) && hex(i.data) === e.data && k[e.name === 'open' ? 6 : 7] === tokenProgram && TOKENS.includes(tokenProgram));
   if (e.name === 'open') {
     const f = F.decodeFarm(unhex(e.farm_after)), b = BigInt(e.rate) * (BigInt(e.end) - BigInt(e.start));
     check(`open: the record decodes to what was sent (rate ${e.rate}, ${BigInt(e.end) - BigInt(e.start)} slots), scale = floor((2^64-1)/budget), the schedule at its start`,
@@ -102,6 +106,11 @@ check('decoders refuse what is not a record: a zeroed account, another tag, anot
   check('Token-2022 mints: extensions are read by name; metadata only is not risky; a transfer fee, a permanent delegate and a transfer hook are; an unknown one is shown by number; a plain 82-byte mint has none; other lengths are not a mint',
     lean.decimals === 6 && lean.extensions.join() === 'metadata pointer,token metadata' && lean.riskyExtensions.length === 0 && fee.decimals === 9 && fee.extensions.join() === 'transfer fee,permanent delegate,transfer hook,extension 99'
     && fee.riskyExtensions.join() === 'transfer fee,permanent delegate,transfer hook' && F.decodeMint(mint(9)).extensions.length === 0 && F.decodeMint(new Uint8Array(120)) === null && F.decodeMint(new Uint8Array(81)) === null);
+  const refused = (exts) => F.decodeMint(mint(6, exts)).refusedExtensions.join();
+  check('the program\'s rule for a Token-2022 mint, mirrored: only extension types 18 to 23 pass (metadata pointer, token metadata, group pointer, group, member pointer, member); a mint close authority, interest-bearing, scaled amount, transfer fee, permanent delegate, hook, pausable, an unknown type, or more than six entries are refused; an SPL Token mint has nothing to refuse',
+    [18, 19, 20, 21, 22, 23].every((t) => F.extensionAllowed(t) && refused([[t, 8]]) === '') && refused([[18, 64], [19, 130]]) === '' && refused([[18, 8], [19, 8], [20, 8], [21, 8], [22, 8], [23, 8]]) === ''
+    && [1, 3, 4, 6, 9, 10, 12, 14, 16, 17, 24, 25, 26, 99].every((t) => !F.extensionAllowed(t) && refused([[19, 8], [t, 8]]) !== '') && refused([[3, 32]]) === 'mint close authority' && refused([[10, 52]]) === 'interest-bearing' && refused([[25, 56]]) === 'scaled amount'
+    && refused([[18, 8], [19, 8], [20, 8], [21, 8], [22, 8], [23, 8], [19, 8]]) === 'more than six extensions' && F.decodeMint(mint(9)).refusedExtensions.length === 0 && F.FARM_ERRORS[7].includes('extension'));
   const acct = (n, type) => { const d = new Uint8Array(n); new DataView(d.buffer).setBigUint64(64, 123456789n, true); d[108] = 1; if (n > 165) d[165] = type; return d; };
   check('token accounts: 165 bytes, or longer with the account type after them (Token-2022 extensions); a mint\'s bytes or a short account are not one', F.decodeTokenAccount(acct(165)).amount === 123456789n && F.decodeTokenAccount(acct(170, 2)).amount === 123456789n
     && F.decodeTokenAccount(acct(170, 1)) === null && F.decodeTokenAccount(acct(164)) === null);

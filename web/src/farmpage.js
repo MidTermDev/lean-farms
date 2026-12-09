@@ -103,9 +103,10 @@ export function farmPage(x) {
   }
   /** A token account of the right token program, decoded; null otherwise. */
   const tokOf = (acc, mint) => (acc && acc.owner === mint.tokenProgram ? F.decodeTokenAccount(acc.data) : null);
-  /** What a Token-2022 mint carries, in words: its extensions, the risky ones as a warning. Until the program's
-   * own allow-list is mirrored here, every extension is shown and the risky ones flagged. */
-  const extLine = (m) => (m.program !== "2022" ? "" : `Token-2022${m.extensions.length ? `, extensions: ${m.extensions.map((e) => (m.riskyExtensions.includes(e) ? `<b class="bad">${esc(e)}</b>` : esc(e))).join(", ")}` : ", no extensions"}.${m.riskyExtensions.length ? ` <b class="bad">Through ${esc(m.riskyExtensions.join(", "))} someone other than the holder can take, block or shrink a holding, a vault's included.</b>` : ""}`);
+  /** What a Token-2022 mint carries, in words: its extensions; those the farm program does not allow (it takes
+   * metadata and group extensions only: farm.js `extensionAllowed`, the program's own rule) and, of them, those
+   * through which someone else can take, block or shrink a holding. */
+  const extLine = (m) => (m.program !== "2022" ? "" : `Token-2022${m.extensions.length ? `, extensions: ${m.extensions.map((e) => (m.refusedExtensions.includes(e) ? `<b class="bad">${esc(e)}</b>` : esc(e))).join(", ")}` : ", no extensions"}.${m.riskyExtensions.length ? ` <b class="bad">Through ${esc(m.riskyExtensions.join(", "))} someone other than the holder can take, block or shrink a holding, a vault's included.</b>` : ""}${m.refusedExtensions.length ? ` <b class="bad">The farm program takes a Token-2022 mint with metadata and group extensions only: not this one.</b>` : ""}`);
 
   const COVERED = `<a href="#assumptions">Read what is and is not covered.</a>`;
   const wording = (c = K) => (isTest(c)
@@ -141,12 +142,12 @@ export function farmPage(x) {
       const c = k.cluster, g = { cluster: c, program: k.program, farms: [], mints: new Map(), error: j.errors?.[c] || null };
       try {
         await readClock(c);
-        g.farms = j.farms.filter((f) => (f.cluster || C().cluster) === c).map((f) => ({ address: f.address, f: F.decodeFarm(b64(f.data)) })).filter((e) => e.f);
+        g.farms = j.farms.filter((f) => (f.cluster || C().cluster) === c).map((f) => ({ address: f.address, superseded: !!f.superseded, f: F.decodeFarm(b64(f.data)) })).filter((e) => e.f);
         const vaults = await accounts(g.farms.flatMap((e) => [e.f.stakeVault, e.f.rewardVault]), c);
         g.farms.forEach((e, i) => { e.sv = vaults[2 * i] && F.decodeTokenAccount(vaults[2 * i].data); e.rv = vaults[2 * i + 1] && F.decodeTokenAccount(vaults[2 * i + 1].data); });
         const mintKeys = [...new Set(g.farms.flatMap((e) => [e.sv?.mint, e.rv?.mint]).filter(Boolean))], ms = await accounts(mintKeys, c);
         g.mints = new Map(mintKeys.map((m, i) => [m, mintOf(m, ms[i])]));
-        g.farms.sort((a, b) => (b.address === j.demo) - (a.address === j.demo) || Number(b.f.end - a.f.end));
+        g.farms.sort((a, b) => a.superseded - b.superseded || (b.address === j.demo) - (a.address === j.demo) || Number(b.f.end - a.f.end));
       } catch (e) { g.error = `the ${clusterName(c)} node did not answer: ${e.message}`; }
       groups.push(g);
     }
@@ -155,7 +156,7 @@ export function farmPage(x) {
   const status = (f, s) => (s == null ? "" : s < f.start ? "not started" : s >= f.end ? "ended" : "running");
   function renderList() {
     if (!clusters().length) { $("farm").innerHTML = noProgram(); return; }
-    const flag = (m) => (m?.freezeAuthority ? ' <small class="bad">freeze authority</small>' : "") + (m?.riskyExtensions?.length ? ' <small class="bad">risky extension</small>' : "");
+    const flag = (m) => (m?.freezeAuthority ? ' <small class="bad">freeze authority</small>' : "") + (m?.riskyExtensions?.length ? ' <small class="bad">risky extension</small>' : m?.refusedExtensions?.length ? ' <small class="bad">extension not allowed</small>' : "");
     const row = (g) => (e) => {
       const c = g.cluster, sm = g.mints.get(e.sv?.mint), rm = g.mints.get(e.rv?.mint), st = status(e.f, slotNow(c));
       return `<tr><td><a href="${hrefOf(e.address, c)}"><code>${short(e.address)}</code></a>${e.address === list.demo ? ' <span class="chip">demo</span>' : ""}</td>
@@ -163,11 +164,13 @@ export function farmPage(x) {
         <td class="hide-s num">${rm?.decimals != null ? fmt(e.f.rate, rm.decimals) : esc(String(e.f.rate))} a slot</td><td class="num">${sm?.decimals != null ? fmt(e.f.total, sm.decimals, 2) : esc(String(e.f.total))}</td>
         <td><span class="${st === "running" ? "good" : "note"}">${st}</span><br><small class="note hide-s">ends ${when(e.f.end, c)}</small></td></tr>`;
     };
+    const table = (g, farms) => `<table class="t"><thead><tr><th>farm</th><th>stake</th><th>reward</th><th class="hide-s">rate</th><th>staked</th><th>schedule</th></tr></thead><tbody>${farms.map(row(g)).join("")}</tbody></table>`;
     const group = (k) => {
       const c = k.cluster, g = list?.groups.find((y) => y.cluster === c);
       return `<div class="card panel"><h3><span class="tag">${isTest(c) ? "devnet · test" : "mainnet"}</span>Farms on <code>${short(k.program)}</code> ${clusterChip(c)}</h3>
-          ${!g ? `<p class="note">Reading the chain…</p>` : g.farms.length ? `<table class="t"><thead><tr><th>farm</th><th>stake</th><th>reward</th><th class="hide-s">rate</th><th>staked</th><th>schedule</th></tr></thead><tbody>${g.farms.map(row(g)).join("")}</tbody></table>`
+          ${!g ? `<p class="note">Reading the chain…</p>` : g.farms.some((e) => !e.superseded) ? table(g, g.farms.filter((e) => !e.superseded))
             : `<p class="note">${g.error ? "" : "No farm is open on this program yet."}</p>`}
+          ${g && g.farms.some((e) => e.superseded) ? `<details class="more" style="margin-top:4px"><summary style="color:var(--ink);font-size:16px">Farms on a superseded program <small style="color:var(--ink-3);font-weight:400">${g.farms.filter((e) => e.superseded).length}</small></summary><p class="note" style="margin:8px 0">An earlier program of the reference farm, frozen; positions there can still claim and exit.</p>${table(g, g.farms.filter((e) => e.superseded))}</details>` : ""}
           ${g?.error ? `<div class="msg warn">${esc(g.error)}. A farm can still be opened by its address: <code>#farm/&lt;farm address&gt;/${esc(c)}</code>.</div>` : ""}
           <p class="note">Every account of the program that is a farm, read from ${esc(clusterName(c))}. Anyone can open one: a listing here says nothing about a farm's tokens${isTest(c) ? "" : ", and a token shown by its address is unverified"}. <a href="#p/${esc(k.program)}/${esc(c)}">What is proven about the program</a>.</p></div>`;
     };
@@ -189,15 +192,16 @@ export function farmPage(x) {
     let a = null, c = cluster;
     for (const k of cluster ? [cfgOf(cluster)] : clusters()) {
       const [got] = await accounts([address], k.cluster).catch((e) => { if (cluster) throw e; return [null]; });
-      if (got && got.owner === k.program) { a = got; c = k.cluster; break; }
+      if (got && [k.program, ...(k.superseded || [])].includes(got.owner)) { a = got; c = k.cluster; break; }
     }
+    const program = a?.owner; // (the farm's own program: the one in force, or one it superseded)
     const f = a ? F.decodeFarm(a.data) : null;
     if (!f) { cur = { address, cluster: cluster || null, missing: true }; return; }
     await readClock(c); // (every read below names the farm's cluster: the page shown may have changed meanwhile)
     const [sva, rva] = await accounts([f.stakeVault, f.rewardVault], c);
     const sv = sva && F.decodeTokenAccount(sva.data), rv = rva && F.decodeTokenAccount(rva.data);
     const [sm, rm] = await accounts([sv.mint, rv.mint], c);
-    const next = { address, cluster: c, f, sv, rv, stakeMint: mintOf(sv.mint, sm), rewardMint: mintOf(rv.mint, rm), authority: F.authorityOf(address, f.bump, prog(c)), positions: [], balances: null, faucet: null, wallet: me(), scanError: null };
+    const next = { address, cluster: c, program, superseded: program !== prog(c), f, sv, rv, stakeMint: mintOf(sv.mint, sm), rewardMint: mintOf(rv.mint, rm), authority: F.authorityOf(address, f.bump, program), positions: [], balances: null, faucet: null, wallet: me(), scanError: null };
     if (me()) {
       const w = me(), sAta = F.ata(w, sv.mint, next.stakeMint.tokenProgram), rAta = F.ata(w, rv.mint, next.rewardMint.tokenProgram);
       const [pos, [sa, ra], sol] = await Promise.all([getJson(`/api/farms/positions?owner=${w}&cluster=${c}`).catch(() => ({ positions: [], error: "the backend did not answer the scan for positions" })), accounts([sAta, rAta], c), rawRpc("getBalance", [w, { commitment: "confirmed" }], c)]);
@@ -205,7 +209,7 @@ export function farmPage(x) {
       // having created (read by address: a public node may refuse the scan, and then these are what there is)
       const found = new Map(pos.positions.map((q) => [q.address, b64(q.data)]));
       const kept = store.get(posKey(c, w)).filter((k) => M.isKey(k) && !found.has(k));
-      if (kept.length) (await accounts(kept, c).catch(() => [])).forEach((acc, i) => { if (acc && acc.owner === prog(c)) found.set(kept[i], acc.data); });
+      if (kept.length) (await accounts(kept, c).catch(() => [])).forEach((acc, i) => { if (acc && acc.owner === program) found.set(kept[i], acc.data); });
       next.positions = [...found].map(([k, d]) => ({ address: k, p: F.decodePosition(d) })).filter((q) => q.p && q.p.farm === address && q.p.owner === w).sort((p, q) => Number(q.p.amount - p.p.amount));
       next.scanError = pos.error || null;
       next.balances = { stake: tokOf(sa, next.stakeMint)?.amount ?? null, reward: tokOf(ra, next.rewardMint)?.amount ?? null, sol: BigInt(sol.value), stakeAta: sAta, rewardAta: rAta };
@@ -249,7 +253,8 @@ export function farmPage(x) {
         ${cur.faucet ? `<hr class="rule"><h3><span class="tag">test tokens</span>Get test stake tokens</h3>
           <p class="note">${fmt(cur.faucet.amount, sd)} ${esc(tokenName(sm.address))} per wallet per day, minted to your wallet's token account (created first if it is not there: about 0.002 SOL of rent, yours). Devnet test tokens: they are worth nothing.</p>
           <button class="go ghost" id="fFaucet" type="button">Get test tokens</button><div id="fFaucetMsg">${faucetLine(cur.faucet)}</div>` : ""}`;
-    $("farm").innerHTML = `${head(address, ...back, st ? `<span class="chip">${st}</span>` : "")}
+    const oldNote = cur.superseded ? `<div class="kindband" style="border-left-color:var(--warn);margin-bottom:18px"><div><b>This farm is on a superseded program.</b><p>The reference farm has a newer program (<code>${short(prog())}</code>); this farm's program <code>${short(cur.program)}</code> is frozen and still runs. A position here can claim and exit as before. <a href="#farm">The farms on the program in force</a>.</p></div></div>` : "";
+    $("farm").innerHTML = `${head(address, ...back, (st ? `<span class="chip">${st}</span>` : "") + (cur.superseded ? '<span class="chip">superseded program</span>' : ""))}${oldNote}
       <div class="bgrid"><div style="display:grid;gap:18px;min-width:0">
         <div class="card panel"><h3><span class="tag">read from the chain</span>The farm's terms</h3>
           <div class="facts">${mintFact(sm, "Stake token")}${mintFact(rm, "Reward token")}
@@ -266,13 +271,13 @@ export function farmPage(x) {
             <div><span>Stake vault</span><b class="num">${fmt(sv.amount, sd)} ${acct(f.stakeVault, "account")}</b></div>
             <div><span>Vault authority</span><b>${acct(cur.authority)}</b></div>
             <div><span>Farm account</span><b>${acct(address)}</b></div></div>
-          <p class="note">The clock is the slot: the times are estimates at ${clock.pace.toFixed(2)} s a slot. Only the program can sign for the vault authority. Nothing above can be changed by anyone; there is no owner. <a href="#p/${esc(prog())}/${esc(K)}">What is proven about the program</a>.</p></div>
+          <p class="note">The clock is the slot: the times are estimates at ${clock.pace.toFixed(2)} s a slot. Only the program can sign for the vault authority. Nothing above can be changed by anyone; there is no owner. <a href="#p/${esc(cur.program)}/${esc(K)}">What is proven about the program</a>.</p></div>
         <div class="card panel"><h3><span class="tag">before using it</span>What the program does and does not do</h3>${KNOW}</div></div>
         <div class="side"><div class="card panel"><h3><span class="tag">you</span>Your position</h3>${posHtml}</div></div></div>`;
     tick();
     if (!w) { $("fConnect").onclick = askWallet; return; }
     const say = (cls, text) => { $("fMsg").innerHTML = text ? `<div class="msg ${cls}">${esc(text)}</div>` : ""; };
-    const base = { program: prog(), farm: address, user: w, authority: cur.authority };
+    const base = { program: cur.program, farm: address, user: w, authority: cur.authority };
     // after a transaction: read again and show, unless the visitor has gone to another page meanwhile
     const here = () => location.hash.startsWith(`#farm/${address}`);
     const c = K, after = async () => { await x.sleep(2500); if (!here()) return; await loadFarm(address, c); if (here()) renderFarm(address, c); else cur = null; };
@@ -284,7 +289,7 @@ export function farmPage(x) {
       if (amount > (bal?.stake ?? 0n)) return say("bad", `This wallet holds ${fmt(bal?.stake ?? 0n, sd)} ${tokenName(sm.address)}.`);
       say("", "");
       const kp = q ? null : Keypair.generate(), position = q ? q.address : kp.publicKey.toBase58();
-      const ixs = [...(q ? [] : [F.createAccount({ from: w, to: position, space: F.POS_SIZE, owner: prog() })]),
+      const ixs = [...(q ? [] : [F.createAccount({ from: w, to: position, space: F.POS_SIZE, owner: cur.program })]),
         F.stake({ ...base, ...sTok, position, userToken: bal.stakeAta, stakeVault: f.stakeVault, stakeMint: sm.address, amount, newPosition: !q })];
       if (kp) store.add(posKey(c, w), position); // remembered before it is sent: a position that was never made is simply not found
       await send(`Stake ${fmt(amount, sd)}`, ixs, kp ? [kp] : [], c);
@@ -371,7 +376,7 @@ export function farmPage(x) {
           <li><b>Rewards released while nobody is staked stay in the vault for ever.</b> If nobody stakes, the whole budget stays there.</li>
           <li><b>This transaction creates three accounts</b> (the farm and its two vault token accounts, about 0.006 SOL of rent in all). The rent is not returned: the program has no instruction to close them.</li>
           <li><b>The vaults belong to an address only the program can sign for</b>, derived from the farm's address. The form creates them empty, with no delegate and no close authority, as the program requires.</li>
-          <li><b>Check the mints.</b> A freeze authority can freeze a vault, and stakers could then not exit; a mint authority can make more of a token. The form reads both and tells you, and lists a Token-2022 mint's extensions.${takes2022() ? "" : " Token-2022 mints are refused by this program."}</li>
+          <li><b>Check the mints.</b> A freeze authority can freeze a vault, and stakers could then not exit; a mint authority can make more of a token. The form reads both and tells you. ${takes2022() ? "A Token-2022 mint is taken only if it carries nothing but metadata and group extensions; the form checks both mints against that rule, because the program checks the stake token only when someone first stakes." : "Token-2022 mints are refused by this program."}</li>
           <li><b>The clock is the slot.</b> The program counts slots, not seconds. The form turns your days, hours and minutes into slots at the network's recent pace, so the real start and end can drift from the times shown if the pace changes.</li>
         </ul>${wording()}</div></div>`;
     const inputs = ["oStake", "oReward", "oTotal", "oSd", "oSh", "oSm", "oLd", "oLh", "oLm"];
@@ -384,6 +389,7 @@ export function farmPage(x) {
     if (!m.program) return `<div class="msg bad">Not a token mint on ${esc(clusterName(K))}.</div>`;
     const name = nameOf(m.address, K, cfgOf(K)), ext = extLine(m);
     if (m.program === "2022" && !takes2022()) return `<div class="msg bad">A Token-2022 mint: this farm program refuses it. SPL Token mints only. ${ext}</div>`;
+    if (m.refusedExtensions?.length) return `<div class="msg bad"><b>The farm program refuses this mint</b> (its error 7): ${ext} A farm opened with it as the stake token could never be staked in, and its budget would be stuck.</div>`;
     const bad = m.freezeAuthority || m.riskyExtensions.length;
     return `<div class="msg ${bad ? "bad" : m.mintAuthority || !name[1] ? "warn" : "ok"}">${name[1] ? `<b>${esc(name[0])}</b>. ` : isTest() ? "" : "<b>Unverified token</b>: this page does not know this mint; go by its address. "}${m.decimals} decimals. ${m.freezeAuthority ? `<b>Freeze authority ${esc(short(m.freezeAuthority))}</b>: it can freeze the farm's vault at any time, and stakers could then not exit. ` : "No freeze authority. "}${m.mintAuthority ? `Mint authority ${esc(short(m.mintAuthority))}: it can make more of this token.` : "No mint authority: the supply is fixed."}${ext ? ` ${ext}` : ""}</div>`;
   };
@@ -399,7 +405,9 @@ export function farmPage(x) {
     K = open.cluster;
     put("oStakeMsg").innerHTML = sk ? (open.stake ? mintLine(open.stake) : `<div class="msg bad">Not an address.</div>`) : "";
     put("oRewardMsg").innerHTML = rk ? (open.reward ? mintLine(open.reward) : `<div class="msg bad">Not an address.</div>`) : "";
-    const takes = (m) => m?.program === "spl" || (m?.program === "2022" && takes2022());
+    // the program's rule for a mint, checked here for BOTH mints: Open itself never sees the stake mint, so a farm
+    // whose stake token the program refuses would open, take the budget, and never accept a stake
+    const takes = (m) => m?.program === "spl" || (m?.program === "2022" && takes2022() && !m.refusedExtensions.length);
     const rm = open.reward, okMints = takes(open.stake) && takes(rm);
     const total = okMints ? parse($("oTotal").value, rm.decimals) : null, fromS = secondsOf("oS"), lenS = secondsOf("oL");
     const from = fromS == null ? null : slotsIn(fromS), len = lenS == null ? null : slotsIn(lenS), rate = total != null && len != null && len > 0n ? total / len : null;
@@ -440,8 +448,8 @@ export function farmPage(x) {
     if (plan.have != null && plan.have < plan.budget) return say("bad", "This wallet does not hold the budget.");
     if (!$("oOk").checked) return say("bad", "Tick the box: the budget cannot be taken back.");
     const sm = open.stake, rm = open.reward;
-    const risky = [...new Set([...(sm.riskyExtensions || []), ...(rm.riskyExtensions || [])])];
-    if (risky.length && !confirm(`A token of this farm is a Token-2022 mint with: ${risky.join(", ")}. Through these someone other than the holder can take, block or shrink what a vault holds.\n\nOpen the farm anyway?`)) return;
+    if (sm.refusedExtensions?.length || rm.refusedExtensions?.length) return say("bad", "The farm program refuses one of these mints (an extension it does not allow).");
+    if ((sm.mintAuthority || rm.mintAuthority) && !confirm(`${sm.mintAuthority ? "The stake token" : "The reward token"} has a mint authority: it can make more of the token at any time.\n\nOpen the farm anyway?`)) return;
     if (!isTest() && !confirm(`This is mainnet. ${fmt(plan.budget, rm.decimals)} ${tokenName(rm.address)} will leave your wallet now and can never be withdrawn by anyone, including you.\n\nOpen the farm?`)) return;
     if ((sm.freezeAuthority || rm.freezeAuthority) && !confirm(`${sm.freezeAuthority ? "The stake token" : "The reward token"} has a freeze authority. It can freeze the farm's vault at any time; stakers could then not exit, and no one could undo it.\n\nOpen the farm anyway?`)) return;
     await readClock(open.cluster); K = open.cluster;

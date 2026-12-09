@@ -30,6 +30,7 @@
 // FARM_PROGRAM, FARM_DEMO, FARM_STAKE_MINT, FARM_REWARD_MINT, FAUCET_MINT, FAUCET_AMOUNT, FAUCET_MAX_PER_DAY; and
 // FARM_PROGRAM_MAINNET (the reference farm's program on the other cluster: unset until it is deployed there; with
 // it, POST /api/rpc?cluster=mainnet-beta relays the farm page's reads and farm transactions to MAINNET_RPC_URL);
+// FARM_PROGRAM_SUPERSEDED (earlier farm programs on the market's cluster, separated by commas: listed last, still usable);
 // FARM_TOKEN2022 (the clusters, separated by commas, whose farm program takes Token-2022 mints: the open form's rule).
 
 import http from "node:http";
@@ -356,7 +357,7 @@ function configView() {
 
 const FARM_PROGRAM = env.FARM_PROGRAM || "";
 const FARM_PROGRAM_OTHER = M.isKey(env[OTHER === "mainnet-beta" ? "FARM_PROGRAM_MAINNET" : "FARM_PROGRAM_DEVNET"]) ? env[OTHER === "mainnet-beta" ? "FARM_PROGRAM_MAINNET" : "FARM_PROGRAM_DEVNET"] : "";
-const FARMS = createFarms({ token2022: String(env.FARM_TOKEN2022 || "").split(",").map((c) => c.trim()).filter(Boolean), cluster: CLUSTER, others: { [OTHER]: { program: FARM_PROGRAM_OTHER, rpc: OTHER_RPC } }, program: FARM_PROGRAM, demo: env.FARM_DEMO || "", stakeMint: env.FARM_STAKE_MINT || "", rewardMint: env.FARM_REWARD_MINT || "",
+const FARMS = createFarms({ superseded: String(env.FARM_PROGRAM_SUPERSEDED || "").split(",").map((c) => c.trim()).filter(Boolean), token2022: String(env.FARM_TOKEN2022 || "").split(",").map((c) => c.trim()).filter(Boolean), cluster: CLUSTER, others: { [OTHER]: { program: FARM_PROGRAM_OTHER, rpc: OTHER_RPC } }, program: FARM_PROGRAM, demo: env.FARM_DEMO || "", stakeMint: env.FARM_STAKE_MINT || "", rewardMint: env.FARM_REWARD_MINT || "",
   faucetMint: env.FAUCET_MINT || "", faucetAmount: String(env.FAUCET_AMOUNT || "1000000000"), maxPerDay: Number(env.FAUCET_MAX_PER_DAY || 300),
   rpc: RPC, isKey: M.isKey, now, record: (e) => record(e) });
 

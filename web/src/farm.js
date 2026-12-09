@@ -14,8 +14,9 @@ export const U64_MAX = 2n ** 64n - 1n;
 export const FARM_ERRORS = {
   1: 'that vault is not this farm\'s', 2: 'that position belongs to another farm', 3: 'that position belongs to another wallet',
   4: 'the schedule is not allowed: the start must not be in the past, the end must be after the start, and the budget (rate × slots) must be more than 0 and fit in 64 bits',
-  5: 'a vault is not a plain SPL Token account of the farm\'s authority (initialized, not frozen, no delegate, no close authority, not wrapped SOL, the two distinct)',
+  5: 'a vault is not a plain token account of the farm\'s authority (of SPL Token or Token-2022, 165 bytes or 170 with immutable-owner alone, initialized, not frozen, no delegate, no close authority, not wrapped SOL, the two distinct)',
   6: 'the farm\'s authority signed the transaction',
+  7: 'the token\'s mint carries a Token-2022 extension the program does not allow (only metadata and group extensions are)',
 };
 
 const ascii = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
@@ -97,21 +98,27 @@ export function decodeTokenAccount(data) {
  * block or shrink a holding (the same list as the directory's, server/programdata.mjs). */
 export const EXTENSIONS = { 1: 'transfer fee', 3: 'mint close authority', 4: 'confidential transfers', 6: 'default account state', 9: 'non-transferable', 10: 'interest-bearing', 12: 'permanent delegate',
   14: 'transfer hook', 16: 'confidential transfer fee', 18: 'metadata pointer', 19: 'token metadata', 20: 'group pointer', 21: 'group', 22: 'member pointer', 23: 'member', 25: 'scaled amount', 26: 'pausable' };
+/** The farm program's rule for a Token-2022 mint (farm/LeanFarms/Program.lean): every extension's type is 18 to 23
+ * (metadata pointer, token metadata, group pointer, group, member pointer, member). Any other, a mint close authority,
+ * an interest-bearing or scaled amount among them, and the program refuses the mint (its error 7). */
+export const extensionAllowed = (type) => type >= 18 && type <= 23;
 export const RISKY_EXTENSIONS = ['transfer fee', 'default account state', 'non-transferable', 'permanent delegate', 'transfer hook', 'confidential transfer fee', 'pausable', 'mint close authority'];
 /** A mint of SPL Token (82 bytes) or Token-2022 (82 bytes, or more with extensions): who can make more, who can
  * freeze accounts, the decimals, and under Token-2022 its extensions by name. null: not a mint's bytes. */
 export function decodeMint(data) {
   const d = bytes(data);
   if (d.length < MINT_SIZE || (d.length > MINT_SIZE && !(d.length > 165 && d[165] === 1))) return null;
-  const v = new DataView(d.buffer, d.byteOffset, d.byteLength), extensions = [];
+  const v = new DataView(d.buffer, d.byteOffset, d.byteLength), extensions = [], refusedExtensions = [];
   for (let o = 166; o + 4 <= d.length;) {
     const type = v.getUint16(o, true), len = v.getUint16(o + 2, true);
     if (type === 0) break;
     extensions.push(EXTENSIONS[type] || `extension ${type}`);
+    if (!extensionAllowed(type)) refusedExtensions.push(EXTENSIONS[type] || `extension ${type}`);
     o += 4 + len;
   }
+  if (extensions.length > 6) refusedExtensions.push('more than six extensions'); // (the program reads at most six entries)
   return { mintAuthority: v.getUint32(0, true) ? k58(d, 4) : null, supply: rd64(d, 36), decimals: d[44], initialized: d[45] === 1, freezeAuthority: v.getUint32(46, true) ? k58(d, 50) : null,
-    extensions, riskyExtensions: extensions.filter((e) => RISKY_EXTENSIONS.includes(e)) };
+    extensions, riskyExtensions: extensions.filter((e) => RISKY_EXTENSIONS.includes(e)), refusedExtensions };
 }
 /** The token program's address for what an account's owner says ("spl", "2022"), and back. */
 export const TOKEN_PROGRAMS = { spl: TOKEN, 2022: TOKEN_2022 };

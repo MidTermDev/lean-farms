@@ -158,10 +158,10 @@ expect('allow-list: and checked: an accepted record', results[j1.id]?.record?.re
   expect('standard: an extra file in the standard\'s folder, or a missing one: not carried', Std.candidates([...pkgOf('std-model'), { path: 'Bounty/DemoStd/Extra.lean', data: Buffer.from('') }], cfgStd).carried.length === 0 &&
     Std.candidates(pkgOf('std-model').filter((f) => f.path !== 'Bounty/DemoStd/Defs.lean'), cfgStd).carried.length === 0);
   expect('standard: a standard with no pinned file is carried by nothing; a package with one file of the Farm Safety Standard\'s folder does not carry it', (() => {
-    const real = JSON.parse(readFileSync(join(root, 'standards.json'), 'utf8')), s = real['farm-safety-v1.1'];
+    const real = JSON.parse(readFileSync(join(root, 'standards.json'), 'utf8')), s = real['farm-safety-v1.3'];
     const c = Std.candidates([{ path: 'Bounty/FarmSafety/Spec.lean', data: Buffer.from('def FarmSafety.P1 : Prop := True\n') }], real);
-    return c.named.join() === 'farm-safety-v1.1,farm-safety-v1' && c.carried.length === 0 && Std.candidates([{ path: 'Bounty/X.lean', data: Buffer.from('') }], { e: { dir: 'Bounty/E', files: {} } }).named.length === 0
-      && Std.candidates([{ path: 'Bounty/FarmSafety.lean', data: Buffer.from('-- other\n') }], real).named.join() === 'farm-safety-v1.1,farm-safety-v1' && Object.keys(s.files).length === 3;
+    return c.named.join() === 'farm-safety-v1.3,farm-safety-v1.1,farm-safety-v1' && c.carried.length === 0 && Std.candidates([{ path: 'Bounty/X.lean', data: Buffer.from('') }], { e: { dir: 'Bounty/E', files: {} } }).named.length === 0
+      && Std.candidates([{ path: 'Bounty/FarmSafety.lean', data: Buffer.from('-- other\n') }], real).named.join() === 'farm-safety-v1.3,farm-safety-v1.1,farm-safety-v1' && Object.keys(s.files).length === 3;
   })());
   // the application rule, on the sandbox's two reports
   const rep = (head, mod, args) => ({ head, head_module: mod, args });
@@ -180,17 +180,17 @@ expect('allow-list: and checked: an accepted record', results[j1.id]?.record?.re
     Std.slotOf(demo, rep(null, null, []), rep(null, null, []), false) === null && Std.slotOf(demo, rep(good.head, good.head_module, [prog]), x(rep(good.head, null, [prog])), true) === null);
   // a standard whose slots take a semantics (the Farm Safety Standard's shape; the production file's entry)
   {
-    const real = JSON.parse(readFileSync(join(root, 'standards.json'), 'utf8')), fs = real['farm-safety-v1.1'];
+    const real = JSON.parse(readFileSync(join(root, 'standards.json'), 'utf8')), fs = real['farm-safety-v1.3'];
     const SM = ['Bounty', 'FarmSafety', 'Chain'], PM = ['Bounty', 'FarmSafety', 'Standard'], adapter = { const: ['LeanFarms', 'adapter'], module: ['Bounty', 'LeanFarms', 'Adapter'] };
     const entry = { const: ['LeanFarms', 'entrypoint'], module: ['Bounty', 'LeanFarms', 'Program'] };
     const app = (head, mod, args) => ({ const: null, module: null, app: { head, head_module: mod, args } });
     const xa = (a) => (a.app ? app(a.app.head, null, a.app.args.map((y) => ({ ...y, module: null }))) : { ...a, module: null });
     const st = (prog, pins, o = {}) => { const b = { ...rep(['FarmSafety', 'P3'], PM, [prog, adapter]), ...o }; return sl(Std.slotOf(fs, b, { ...b, head_module: null, args: b.args.map(xa) }, pins)); };
     const src = app(['FarmSafety', 'ofSource'], SM, [entry]), bld = app(['FarmSafety', 'ofBuild'], SM, [prog]);
-    expect('standard: farm-safety-v1.1 is pinned: three files, seven slots, the slots take ofBuild or ofSource, two arguments; v1 stays pinned as superseded, and a package carries the one whose files it has', Object.keys(fs.slots).join() === 'P1,P2,P3,P4,P5,P6,P7' && real['farm-safety-v1'].superseded_by === 'farm-safety-v1.1'
-      && Std.candidates(C.dirFiles(join(root, 'standards/farm-safety-v1.1')), real).carried.join() === 'farm-safety-v1.1' && Std.candidates(C.dirFiles(join(root, 'standards/farm-safety-v1')), real).carried.join() === 'farm-safety-v1' && Object.keys(fs.files).join() === 'Bounty/FarmSafety.lean,Bounty/FarmSafety/Chain.lean,Bounty/FarmSafety/Standard.lean'
+    expect('standard: farm-safety-v1.3 is pinned: three files, seven slots, the slots take ofBuild or ofSource, two arguments; v1.1 and v1 stay pinned as superseded, and a package carries the one whose files it has', Object.keys(fs.slots).join() === 'P1,P2,P3,P4,P5,P6,P7' && real['farm-safety-v1'].superseded_by === 'farm-safety-v1.1' && real['farm-safety-v1.1'].superseded_by === 'farm-safety-v1.3' && Object.keys(real)[0] === 'farm-safety-v1.3'
+      && Std.candidates(C.dirFiles(join(root, 'standards/farm-safety-v1.3')), real).carried.join() === 'farm-safety-v1.3' && Std.candidates(C.dirFiles(join(root, 'standards/farm-safety-v1.1')), real).carried.join() === 'farm-safety-v1.1' && Std.candidates(C.dirFiles(join(root, 'standards/farm-safety-v1')), real).carried.join() === 'farm-safety-v1' && Object.keys(fs.files).join() === 'Bounty/FarmSafety.lean,Bounty/FarmSafety/Chain.lean,Bounty/FarmSafety/Standard.lean'
       && fs.build.of === 'FarmSafety.ofBuild' && fs.build.source === 'FarmSafety.ofSource' && fs.arity === 2
-      && Object.entries(fs.files).every(([p, h]) => C.hex(C.sha256(readFileSync(join(root, 'standards/farm-safety-v1.1', p)))) === h));
+      && Object.entries(fs.files).every(([p, h]) => C.hex(C.sha256(readFileSync(join(root, 'standards/farm-safety-v1.3', p)))) === h));
     expect('level: the slot of ofSource of an entrypoint is source level, with or without a pinned build', st(src, true) === 'P3/source' && st(src, false) === 'P3/source');
     expect('level: the slot of ofBuild of the generated build, in a package that pins it, is bytecode level', st(bld, true) === 'P3/bytecode');
     expect('level: ofBuild without a pinned build, of another program, of Spec.Built.prog from another module, or of two arguments: no slot', st(bld, false) === null
@@ -204,7 +204,7 @@ expect('allow-list: and checked: an accepted record', results[j1.id]?.record?.re
       return Std.slotOf(fs, b, e, true) === null && Std.slotOf(fs, b, e2, true) === null && Std.slotOf(fs, b, { ...b, head_module: null, args: [{ const: null, module: null }, xa(adapter)] }, true) === null;
     })());
     const files = (bounty) => [{ path: 'Bounty.lean', data: Buffer.from(bounty) }, { path: 'Bounty/LeanFarms/Adapter.lean', data: Buffer.from('a') }, { path: 'Bounty/LeanFarms/Program.lean', data: Buffer.from('p') },
-      ...Object.keys(fs.files).map((p) => ({ path: p, data: readFileSync(join(root, 'standards/farm-safety-v1.1', p)) }))];
+      ...Object.keys(fs.files).map((p) => ({ path: p, data: readFileSync(join(root, 'standards/farm-safety-v1.3', p)) }))];
     const ah = (bounty, prog2, level, extra = []) => Std.adapterHash(fs, [...files(bounty), ...extra], rep(['FarmSafety', 'P3'], PM, [prog2, adapter]), true, level);
     expect('adapter: source-level slots over one entrypoint and one adapter file have one hash; another entrypoint, or a changed source file, another',
       ah('P1', src, 'source') === ah('P7', src, 'source') && ah('P1', src, 'source') !== ah('P1', app(['FarmSafety', 'ofSource'], SM, [{ const: ['Other', 'entrypoint'], module: ['Bounty', 'LeanFarms', 'Program'] }]), 'source')
@@ -215,7 +215,7 @@ expect('allow-list: and checked: an accepted record', results[j1.id]?.record?.re
   expect('lint: `init` as a name passes; as an attribute, and `attribute`, `initialize`, `builtin_initialize` are refused',
     C.lint('inductive R : Prop\n  | init : R\ntheorem t : R := .init\n').length === 0 && C.lint('@[init] def f : IO Unit := pure ()\n').length > 0 && C.lint('@[builtin_init] def f : IO Unit := pure ()\n').length > 0
     && C.lint('def f : IO Unit := pure ()\nattribute [init] f\n').length > 0 && C.lint('initialize pure ()\n').length > 0 && C.lint('builtin_initialize pure ()\n').length > 0
-    && C.lintFiles(C.dirFiles(join(root, 'standards/farm-safety-v1.1'))).length === 0 && C.lintFiles(C.dirFiles(join(root, 'standards/farm-safety-v1'))).length === 0);
+    && C.lintFiles(C.dirFiles(join(root, 'standards/farm-safety-v1.3'))).length === 0 && C.lintFiles(C.dirFiles(join(root, 'standards/farm-safety-v1'))).length === 0);
   // the adapter's hash
   const AD = (name, args, pins = true) => Std.adapterHash(demo, pkgOf(name), rep(good.head, good.head_module, args), pins);
   const named = { const: ['Bounty', 'Adapter', 'farm'], module: ['Bounty', 'Adapter'] }, withFile = (name, path, text) => [...pkgOf(name), { path, data: Buffer.from(text) }];

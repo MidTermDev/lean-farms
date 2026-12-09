@@ -18,6 +18,7 @@ use {
 };
 
 const TOKEN: Address = address!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+const TOKEN_2022: Address = address!("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const SYSTEM: Address = address!("11111111111111111111111111111111");
 const SOL: u64 = 1_000_000_000;
 
@@ -57,32 +58,32 @@ impl Chain {
         self.send(&[ix], &[&k]).expect("the account is not created");
         k
     }
-    fn mint(&mut self, decimals: u8) -> Address {
+    fn mint(&mut self, prog: &Address, decimals: u8) -> Address {
         let mint = Address::new_unique();
-        self.svm.set_account(mint, Account { lamports: SOL, data: vec![0; 82], owner: TOKEN, ..Default::default() }).unwrap();
+        self.svm.set_account(mint, Account { lamports: SOL, data: vec![0; 82], owner: *prog, ..Default::default() }).unwrap();
         let mut d = vec![20u8, decimals];
         d.extend_from_slice(self.payer.pubkey().as_ref());
         d.push(0);
-        self.send(&[Instruction { program_id: TOKEN, accounts: vec![meta(mint, false, true)], data: d }], &[]).expect("the mint is not made");
+        self.send(&[Instruction { program_id: *prog, accounts: vec![meta(mint, false, true)], data: d }], &[]).expect("the mint is not made");
         mint
     }
-    fn token_account(&mut self, mint: &Address, owner: &Address) -> Address {
+    fn token_account(&mut self, prog: &Address, mint: &Address, owner: &Address) -> Address {
         let a = Address::new_unique();
-        self.svm.set_account(a, Account { lamports: rent(165), data: vec![0; 165], owner: TOKEN, ..Default::default() }).unwrap();
+        self.svm.set_account(a, Account { lamports: rent(165), data: vec![0; 165], owner: *prog, ..Default::default() }).unwrap();
         let mut d = vec![18u8];
         d.extend_from_slice(owner.as_ref());
-        self.send(&[Instruction { program_id: TOKEN, accounts: vec![meta(a, false, true), meta(*mint, false, false)], data: d }], &[]).expect("the token account is not made");
+        self.send(&[Instruction { program_id: *prog, accounts: vec![meta(a, false, true), meta(*mint, false, false)], data: d }], &[]).expect("the token account is not made");
         a
     }
-    fn mint_to(&mut self, mint: &Address, to: &Address, amount: u64) {
+    fn mint_to(&mut self, prog: &Address, mint: &Address, to: &Address, amount: u64) {
         let mut d = vec![7u8];
         d.extend_from_slice(&amount.to_le_bytes());
-        let ix = Instruction { program_id: TOKEN, accounts: vec![meta(*mint, false, true), meta(*to, false, true), meta(self.payer.pubkey(), true, false)], data: d };
+        let ix = Instruction { program_id: *prog, accounts: vec![meta(*mint, false, true), meta(*to, false, true), meta(self.payer.pubkey(), true, false)], data: d };
         self.send(&[ix], &[]).expect("tokens are not minted");
     }
 }
 
-struct Farm { key: Address, auth: Address, stake_mint: Address, reward_mint: Address, stake_vault: Address, reward_vault: Address }
+struct Farm { key: Address, auth: Address, stake_mint: Address, reward_mint: Address, stake_vault: Address, reward_vault: Address, stake_prog: Address, reward_prog: Address }
 struct User { kp: Keypair, stake_tok: Address, reward_tok: Address, pos: Keypair }
 
 fn ix_json(name: &str, ix: &Instruction, extra: &str) -> String {
@@ -95,7 +96,7 @@ fn user_ix(c: &Chain, f: &Farm, u: &User, tag: u8, amount: Option<u64>, pos_sign
     if let Some(a) = amount { d.extend_from_slice(&a.to_le_bytes()); }
     Instruction { program_id: c.prog, data: d, accounts: vec![meta(f.key, false, true), meta(u.pos.pubkey(), pos_signs, true), meta(u.kp.pubkey(), true, false),
         meta(if reward { u.reward_tok } else { u.stake_tok }, false, true), meta(if reward { f.reward_vault } else { f.stake_vault }, false, true),
-        meta(if reward { f.reward_mint } else { f.stake_mint }, false, false), meta(f.auth, false, false), meta(TOKEN, false, false)] }
+        meta(if reward { f.reward_mint } else { f.stake_mint }, false, false), meta(f.auth, false, false), meta(if reward { f.reward_prog } else { f.stake_prog }, false, false)] }
 }
 
 struct Rng(u64);
@@ -121,27 +122,30 @@ fn main() {
     let mut ixs: Vec<String> = vec![];
     let mut farms: Vec<(Farm, Vec<User>, u64)> = vec![];
     // (rate, length in slots, a user's tokens, decimals)
-    for (rate, len, tokens, dec) in [(3u64, 4000u64, 50u64, 0u8), (10_000_000, 3000, 5_000_000_000, 6), (u64::MAX / 5000, 5000, u64::MAX / 8, 9)] {
-        let (stake_mint, reward_mint) = (c.mint(dec), c.mint(dec));
+    // (rate, length in slots, a user's tokens, the stake token's decimals and program, the reward token's): the
+    // second farm is the intended one's shape, an SPL Token stake of 9 decimals for a Token-2022 reward of 6;
+    // the third stakes a Token-2022 token
+    for (rate, len, tokens, sdec, sp, rdec, rp) in [(3u64, 4000u64, 50u64, 0u8, TOKEN, 0u8, TOKEN), (10_000_000, 3000, 5_000_000_000_000, 9, TOKEN, 6, TOKEN_2022), (u64::MAX / 5000, 5000, u64::MAX / 8, 9, TOKEN_2022, 9, TOKEN)] {
+        let (stake_mint, reward_mint) = (c.mint(&sp, sdec), c.mint(&rp, rdec));
         let farm = c.fresh(152, &c.prog.clone());
         let (auth, bump) = Address::find_program_address(&[b"farm", farm.pubkey().as_ref()], &c.prog);
-        let (stake_vault, reward_vault) = (c.token_account(&stake_mint, &auth), c.token_account(&reward_mint, &auth));
+        let (stake_vault, reward_vault) = (c.token_account(&sp, &stake_mint, &auth), c.token_account(&rp, &reward_mint, &auth));
         let funder = c.wallet();
-        let funder_tok = c.token_account(&reward_mint, &funder.pubkey());
-        c.mint_to(&reward_mint, &funder_tok, rate * len);
+        let funder_tok = c.token_account(&rp, &reward_mint, &funder.pubkey());
+        c.mint_to(&rp, &reward_mint, &funder_tok, rate * len);
         let (start, end) = (c.slot() + 20, c.slot() + 20 + len);
         let mut d = vec![0u8, bump];
         for v in [rate, start, end] { d.extend_from_slice(&v.to_le_bytes()); }
         let ix = Instruction { program_id: c.prog, data: d, accounts: vec![meta(farm.pubkey(), true, true), meta(funder.pubkey(), true, false), meta(funder_tok, false, true),
-            meta(reward_vault, false, true), meta(reward_mint, false, false), meta(auth, false, false), meta(TOKEN, false, false), meta(stake_vault, false, false)] };
+            meta(reward_vault, false, true), meta(reward_mint, false, false), meta(auth, false, false), meta(rp, false, false), meta(stake_vault, false, false)] };
         c.send(&[ix.clone()], &[&farm, &funder]).expect("the farm does not open");
         ixs.push(ix_json("open", &ix, &format!(",\"bump\":{bump},\"rate\":\"{rate}\",\"start\":\"{start}\",\"end\":\"{end}\",\"farm_after\":\"{}\"", hex(&c.data(&farm.pubkey())))));
-        let f = Farm { key: farm.pubkey(), auth, stake_mint, reward_mint, stake_vault, reward_vault };
+        let f = Farm { key: farm.pubkey(), auth, stake_mint, reward_mint, stake_vault, reward_vault, stake_prog: sp, reward_prog: rp };
         let mut users = vec![];
         for _ in 0..4 {
             let kp = c.wallet();
-            let (stake_tok, reward_tok) = (c.token_account(&stake_mint, &kp.pubkey()), c.token_account(&reward_mint, &kp.pubkey()));
-            c.mint_to(&stake_mint, &stake_tok, tokens);
+            let (stake_tok, reward_tok) = (c.token_account(&sp, &stake_mint, &kp.pubkey()), c.token_account(&rp, &reward_mint, &kp.pubkey()));
+            c.mint_to(&sp, &stake_mint, &stake_tok, tokens);
             let pos = c.fresh(96, &c.prog.clone());
             users.push(User { kp, stake_tok, reward_tok, pos });
         }
@@ -149,7 +153,7 @@ fn main() {
     }
 
     let mut log: Vec<String> = vec![];
-    let mut named = [false; 4];
+    let mut named = [[false; 4]; 3];
     for _ in 0..steps {
         let fi = rng.below(3) as usize;
         let jump = [0, 1, 1, 2, 7, 40][rng.below(6) as usize];
@@ -168,11 +172,11 @@ fn main() {
         let res = if tag == 1 && new { c.send(&[ix.clone()], &[&u.kp, &u.pos]) } else { c.send(&[ix.clone()], &[&u.kp]) };
         let ok = res.is_ok();
         let which = if tag == 1 && new { 0 } else { tag as usize };
-        if ok && !named[which] { named[which] = true; ixs.push(ix_json(if which == 0 { "stake_new" } else { name }, &ix, &amount.map(|a| format!(",\"amount\":\"{a}\"")).unwrap_or_default())); }
+        if ok && !named[fi][which] { named[fi][which] = true; ixs.push(ix_json(if which == 0 { "stake_new" } else { name }, &ix, &amount.map(|a| format!(",\"amount\":\"{a}\"")).unwrap_or_default())); }
         log.push(format!("{{\"op\":\"{name}\",\"ok\":{ok},\"farm\":{fi},\"slot\":\"{slot}\",\"amount\":\"{}\",\"farm_before\":\"{farm0}\",\"pos_before\":\"{pos0}\",\"farm_after\":\"{}\",\"pos_after\":\"{}\",\"reward_paid\":\"{}\",\"stake_returned\":\"{}\"}}",
             amount.unwrap_or(0), hex(&c.data(&f.key)), hex(&c.data(&u.pos.pubkey())), c.balance(&u.reward_tok) - r0, c.balance(&u.stake_tok) as i128 - s0 as i128));
     }
-    let auths: Vec<String> = farms.iter().map(|(f, _, _)| format!("{{\"farm\":\"{}\",\"authority\":\"{}\"}}", f.key, f.auth)).collect();
+    let auths: Vec<String> = farms.iter().map(|(f, _, _)| format!("{{\"farm\":\"{}\",\"authority\":\"{}\",\"stake_program\":\"{}\",\"reward_program\":\"{}\"}}", f.key, f.auth, f.stake_prog, f.reward_prog)).collect();
     let json = format!("{{\"program\":\"{}\",\"so_bytes\":{},\"authorities\":[{}],\"instructions\":[\n{}\n],\"steps\":[\n{}\n]}}\n", c.prog, so.len(), auths.join(","), ixs.join(",\n"), log.join(",\n"));
     std::fs::write(&out, json).expect("write");
     let okn = log.iter().filter(|l| l.contains("\"ok\":true")).count();

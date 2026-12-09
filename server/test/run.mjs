@@ -468,8 +468,8 @@ try {
     // the standard in force has seven slots (the production file): Pure needs all seven of the bytecode
     const real = JSON.parse(readFileSync(new URL("../../checker/standards.json", import.meta.url), "utf8")), [id7, s7] = Object.entries(real)[0], S7 = Object.keys(s7.slots);
     const t7 = (props) => PG.tierOf({ frozen: "frozen", properties: props }, S7), all7 = S7.map((x) => pr(x));
-    check("standard in force: farm-safety-v1.1, seven slots P1..P7, pinned; v1 is kept as superseded", id7 === "farm-safety-v1.1" && S7.join() === "P1,P2,P3,P4,P5,P6,P7" && Object.keys(s7.files).length === 3
-      && real["farm-safety-v1"]?.superseded_by === "farm-safety-v1.1" && Object.keys(real["farm-safety-v1"].files).length === 3);
+    check("standard in force: farm-safety-v1.3, seven slots P1..P7, pinned; v1.1 and v1 are kept as superseded", id7 === "farm-safety-v1.3" && S7.join() === "P1,P2,P3,P4,P5,P6,P7" && Object.keys(s7.files).length === 3
+      && real["farm-safety-v1.1"]?.superseded_by === "farm-safety-v1.3" && real["farm-safety-v1"]?.superseded_by === "farm-safety-v1.1" && Object.keys(real["farm-safety-v1"].files).length === 3);
     check("tier (seven slots): all seven of the bytecode under one adapter is pure; six of the bytecode and P4 of the source is not; the five slots of v1 alone are not; all seven at source level are not",
       t7(all7).tier === "pure" && t7(all7.map((p) => (p.slot === "P4" ? { ...p, subject: "source" } : p))).tier === "frozen_partly" && t7(all7.map((p) => (p.slot === "P4" ? { ...p, subject: "source" } : p))).counts.slots_bytecode === 6
       && t7(all7.slice(0, 5)).tier === "frozen_partly" && t7(all7.map((p) => ({ ...p, subject: "source" }))).tier === "frozen_partly" && t7(all7.map((p) => (p.slot === "P7" ? { ...p, adapter: other } : p))).tier === "frozen_partly");

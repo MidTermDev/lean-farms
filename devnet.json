@@ -5,14 +5,16 @@
   "market": "DV2gez4b5g35QkViJkAH4yju9rQJAAqWUC5rZ97oAhzJ",
   "treasury": "7VcVnbq8XDxeaEZAUr9Hd8NWPsQMPcpRCzMcw4FizXVH",
   "lean_amm": "4ooTCuy8ygnzPAVTFxidZBpsKYixRq5FKERb3Yp7PheD",
-  "lean_farms": "GYHtKD4fzYYdVFyHjSFApeF9zFa9zuiJsAdHoJNoZXWb"
+  "lean_farms": "8nsfjAc2C9Ar7joqwqrSMvoXPMsr1McuxucbNfXHq8w2",
+  "lean_farms_v1": "GYHtKD4fzYYdVFyHjSFApeF9zFa9zuiJsAdHoJNoZXWb"
  },
  "upgrade_authority": "APZHcFXNkypZEsgUDoR2G7BGNtjjFy98HBeaBpRRnv5B",
  "builds": {
   "market": "build/market.so",
   "treasury": "build/treasury.so",
   "lean_amm": "tests/programs/lean_amm.so",
-  "lean_farms": "farm/build/lean_farms.so"
+  "lean_farms": "farm/build/lean_farms.so",
+  "lean_farms_v1": "(sha256 47271d70\u2026: farm/build/lean_farms.so at commit 0f5a001)"
  },
  "market_config": "GWdY798feiFuXCmGT4YUQffEoNjvZzrHtPEyRdtYw4qs",
  "treasury_config": "G58N9r1aAZ1AWPPFdGGL85aAaqmAgWLazMHnrGwEG65",
@@ -41,7 +43,7 @@
   "buyback_interval": 60,
   "pool": "0.5 SOL / 57,500 test LEAN, 1% fee"
  },
- "farm": {
+ "farm_v1": {
   "stake_mint": "HBfnwMRaP7WNK1gvRN5uU3rnRP1yk9C6P29Ctk8N4xSp",
   "faucet_authority": "3oYj5bfVFdfG39gyfxLFLj1r5Gtc9QJPybHbWeVYf6rV",
   "reward_mint": "86TtZvUBg18kgP8ik2gwqYDwzED1SZUjHTiiZ7bBpgAX",
@@ -52,5 +54,20 @@
   "demo_rate": "10000",
   "demo_start": "531113261",
   "demo_end": "536153261"
+ },
+ "farm": {
+  "reward_mint": "5vqa8ME6dh9GByWTT51tRw21D3nobcRQ7rU246bq8c4V",
+  "reward_program": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+  "stake_mint": "FS58vsNERBqYSSTfkpqFGRx3zmQtFLafC9uqU7XzxWQM",
+  "faucet_authority": "3oYj5bfVFdfG39gyfxLFLj1r5Gtc9QJPybHbWeVYf6rV",
+  "demo": "Fe4bfZew858QdBmWGXwXiXyQfT9n3fFrhKEkDcgMAfie",
+  "demo_authority": "3P5to9qJubF7LUkV6srt4D7a6hZPQHQiduP79SnF7x4r",
+  "demo_stake_vault": "8ZmuUYihzwbva2UJ6AetXitnPpZ86e5XrTgc2oKSmsRq",
+  "demo_reward_vault": "42azYz95CUiHz5GSZFNbnHnpyn6zNNFPb1Lg2JYFYoFh",
+  "demo_rate": "10000",
+  "demo_start": "531265473",
+  "demo_end": "536305473",
+  "stake_decimals": 9,
+  "reward_decimals": 6
  }
 }

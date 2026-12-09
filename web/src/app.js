@@ -691,6 +691,8 @@ function buildFact(p) {
 const slotStrip = (p) => `<span class="slots">${Object.entries(p.slots || {}).map(([n, v]) => `<span class="slot ${v ? esc(v.level) : ""}" title="${esc(n)}: ${esc(dir.standard?.slots?.[n]?.title || "")}${v ? ` · proven (${v.level === "bytecode" ? "of the bytecode" : v.level === "source" ? "of the Lean source, not of the deployed bytes" : "model-level"})` : " · not proven"}">${esc(n)}</span>`).join("")}</span>`;
 /** Is this row the reference farm's program (the one whose app is a page of this site)? A label, not evidence. */
 const isRefFarm = (p) => !!p.address && (C.farm?.clusters?.[p.cluster]?.program === p.address || (p.cluster === C.cluster && C.farm?.program === p.address));
+/** …or an earlier program of the reference farm, which the one in force superseded? */
+const isOldFarm = (p) => !!p.address && (C.farm?.clusters?.[p.cluster]?.superseded || []).includes(p.address);
 const escrowText = (p) => [BigInt(p.escrow?.sol || 0) ? `${fmt(p.escrow.sol, "sol", 2)} SOL` : "", BigInt(p.escrow?.lean || 0) ? `${fmt(p.escrow.lean, "lean", 0)} $LEAN` : ""].filter(Boolean).join(" · ");
 
 async function loadDir(force = false) {
@@ -702,7 +704,7 @@ async function loadDir(force = false) {
 function dirRow(p) {
   const [fc, fw] = frozenFact(p.facts), [bc, bw] = buildFact(p), n = p.counts?.slots ?? 0, custom = (p.counts?.bytecode ?? 0) + (p.counts?.source ?? 0) + (p.counts?.model ?? 0) - n;
   return `<a class="drow" href="${progHref(p)}">
-    <div class="title"><b class="mono">${mid(p.address)}</b><div class="meta">${selfName(p)}${clusterChips(p.cluster)}${isRefFarm(p) ? '<span class="chip" title="The Lean Farms reference farm: under review">reference farm · under review</span>' : ""}</div></div>
+    <div class="title"><b class="mono">${mid(p.address)}</b><div class="meta">${selfName(p)}${clusterChips(p.cluster)}${isRefFarm(p) ? '<span class="chip" title="The Lean Farms reference farm: under review">reference farm · under review</span>' : ""}${isOldFarm(p) ? '<span class="chip" title="An earlier program of the Lean Farms reference farm: frozen, superseded by a newer one">reference farm · superseded program</span>' : ""}</div></div>
     <div><span class="k">tier</span><span class="tier ${esc(p.tier)}">${TIER[p.tier] || esc(p.tier)}</span></div>
     <div><span class="k">code</span><span class="fact ${fc}">${fw}</span>${(p.warnings || []).map((w) => `<small class="bad">${esc(WARN[w] || w)}</small>`).join("")}</div>
     <div><span class="k">build</span><span class="fact ${bc}">${bw}</span></div>
@@ -837,6 +839,7 @@ function renderProgram() {
       <div class="kindband" style="border-left-color:var(--accent)"><div><b>${TIER[p.tier] || esc(p.tier)}</b><p>${esc(tierLine || "")} Names, descriptions and titles are not evidence and move nothing here.</p></div></div>
       ${p.description || p.url ? `<div class="kindband" style="border-left-color:var(--paper-3)"><div><b>From whoever listed it (self-described, not checked; the address above is the program's identity)</b><p>${esc(p.description || "")}${p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener nofollow ugc">${esc(p.url)}</a>` : ""}</p></div></div>` : ""}
       ${c === "devnet" ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>Devnet beta</b><p>This program is on devnet: test tokens only.</p></div></div>` : ""}
+      ${isOldFarm(p) ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>An earlier program of the Lean Farms reference farm: superseded</b><p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} The reference farm has a newer program; this one is frozen and still runs, so positions in its farms can claim and exit. What is proven below is about this program. <a href="#farm">The reference farm's farms →</a></p></div></div>` : ""}
       ${isRefFarm(p) ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>The Lean Farms reference farm: under review</b><p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} The standard's seven properties are proven of its Lean source so far; the proof that the deployed bytes do what the source says is in progress, and P4 (exit) cannot be carried to bytecode by the standard yet, so this program cannot be Pure today. The tier above is computed like every other row's. <a href="#farm">Farms on this program →</a></p></div></div>` : ""}</div>
     <div class="fgrid">
       <div class="card fcard"><span class="tag">1 · can the code change?</span><div class="verdict ${fc}">${fw}</div><p>${esc(ft)}</p>

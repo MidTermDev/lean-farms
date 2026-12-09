@@ -6,7 +6,7 @@
 //
 // A package (the statement, by the sponsor):
 //   Bounty.lean                       def Bounty.Target : Prop := FarmSafety.Pn (FarmSafety.ofSource LeanFarms.entrypoint) LeanFarms.adapter
-//   Bounty/FarmSafety.lean, Bounty/FarmSafety/{Chain,Standard}.lean   the standard, as pinned (checker/standards/farm-safety-v1.1)
+//   Bounty/FarmSafety.lean, Bounty/FarmSafety/{Chain,Standard}.lean   the standard, as pinned (checker/standards/farm-safety-v1.3)
 //   Bounty/LeanFarms/Program.lean     farm/LeanFarms/Program.lean, byte for byte: the source the statement is about
 //   Bounty/LeanFarms/Adapter.lean     the adapter and the two functions it reads, each cut out of the farm's files
 //                                     unchanged (accrueSpec, earnedSpec: farm/LeanFarms/Arith.lean; adapter: Model.lean)
@@ -45,7 +45,7 @@ const adapterFile = `import Bounty.FarmSafety.Standard
 import Bounty.LeanFarms.Program
 
 /-!
-The reference farm's adapter for the Farm Safety Standard v1.1: where the farm keeps its records, and what a position
+The reference farm's adapter for the Farm Safety Standard v1.3: where the farm keeps its records, and what a position
 is owed. Each definition below is cut, unchanged, out of the farm's files (\`accrueSpec\` and \`earnedSpec\` from
 farm/LeanFarms/Arith.lean, \`adapter\` from farm/LeanFarms/Model.lean): they are what the statement reads, so they
 are part of the statement.
@@ -60,9 +60,9 @@ ${accrue}${earned}${adapter.trimEnd()}
 end LeanFarms
 `;
 
-const std = join(root, 'checker/standards/farm-safety-v1.1');
+const std = join(root, 'checker/standards/farm-safety-v1.3');
 const walk = (d, rel = '') => readdirSync(join(d, rel), { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(d, join(rel, e.name)) : [join(rel, e.name)]);
-const slots = JSON.parse(rd('checker/standards.json'))['farm-safety-v1.1'].slots;
+const slots = JSON.parse(rd('checker/standards.json'))['farm-safety-v1.3'].slots;
 const envName = JSON.parse(rd('checker/envs.json'))[0].name;
 
 // the proof files, as an archive carries them
@@ -87,18 +87,18 @@ for (const [slot, s] of Object.entries(slots)) {
   put(join(dir, 'Bounty/LeanFarms/Program.lean'), readFileSync(join(root, 'farm/LeanFarms/Program.lean')));
   put(join(dir, 'Bounty/LeanFarms/Adapter.lean'), adapterFile);
   put(join(dir, 'program.so'), readFileSync(join(root, 'farm/build/lean_farms.so')));
-  put(join(dir, 'bounty.json'), JSON.stringify({ version: 1, env: envName, cluster: 'devnet', program, verify: null, campaign: 'Farm Safety Standard v1.1' }) + '\n');
+  put(join(dir, 'bounty.json'), JSON.stringify({ version: 1, env: envName, cluster: 'devnet', program, verify: null, campaign: 'Farm Safety Standard v1.3' }) + '\n');
   put(join(dir, 'Bounty.lean'), `import Bounty.FarmSafety
 import Bounty.LeanFarms.Adapter
 
-/-- Slot ${slot} of the Farm Safety Standard v1.1 (${s.title}), of the SOURCE of the Lean Farms reference farm
+/-- Slot ${slot} of the Farm Safety Standard v1.3 (${s.title}), of the SOURCE of the Lean Farms reference farm
 (\`LeanFarms.entrypoint\`, Bounty/LeanFarms/Program.lean) with the farm's adapter (Bounty/LeanFarms/Adapter.lean).
 A statement about the Lean source: it says nothing of the compiled program by itself. -/
 def Bounty.Target : Prop := FarmSafety.${slot} (FarmSafety.ofSource LeanFarms.entrypoint) LeanFarms.adapter
 `);
   put(join(dir, 'README.md'), `# Lean Farms reference farm, source level: ${slot} ${s.title}
 
-Slot ${slot} of the Farm Safety Standard v1.1, stated of the **Lean source** of the reference farm:
+Slot ${slot} of the Farm Safety Standard v1.3, stated of the **Lean source** of the reference farm:
 
     FarmSafety.${slot} (FarmSafety.ofSource LeanFarms.entrypoint) LeanFarms.adapter
 
