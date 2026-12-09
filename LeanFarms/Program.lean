@@ -181,16 +181,12 @@ decreasing_by
   · omega
   · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
 
-/-- The token program of a transfer and the mint it moves: SPL Token with any mint, or Token-2022 with a mint
-whose extensions (its data from byte 166 on) are all of the six allowed. Every instruction calls this on the
-accounts of the transfer it makes. -/
+/-- The token program of a transfer and the mint it moves: SPL Token or Token-2022, and a mint whose extensions
+(its data from byte 166 on) are all of the six allowed. An SPL Token mint is 82 bytes and lists none, so the
+list is read whichever the program is. Every instruction calls this on the accounts of the transfer it makes. -/
 @[noinline] def checkToken (tokProg mint : AccountView) : SolanaM Unit := do
-  let k ← tokenKind tokProg.keyPtr
-  if k == 1 then
-    return ()
-  else
-    SolanaM.require (k == 2) Err.incorrectProgramId
-    mintExts mint.dataPtr (← AccountView.dataLen mint) 166 8
+  SolanaM.require ((← tokenKind tokProg.keyPtr) != 0) Err.incorrectProgramId
+  mintExts mint.dataPtr (← AccountView.dataLen mint) 166 8
 
 /-- A vault at Open: a token account of SPL Token or of Token-2022, with no extension (165 bytes) or with the
 immutable-owner extension alone (170 bytes: the account type 2, then the entry of type 7 and length 0),

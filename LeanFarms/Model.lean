@@ -124,6 +124,18 @@ theorem tokMove_of_moved {sp : UInt64} {ws : List (UInt64 × Nat)} (hm : Machine
 
 end
 
+/-- The mint a successful transfer named is the mint of the account `v` it moved to or from: if its data, as the
+machine shows it, lists only allowed extensions, the chain's account `v` has an allowed mint. -/
+theorem mintAllowed_of_tok {c : Chain} {s : SvmState} (hload : Loads c s) {v m : Nat} (hv : Full s v) (hm : Full s m)
+    (hmint : bytesAt s.mem (entry s v + 88) 32 = bytesAt s.mem (entry s m + 8) 32)
+    (hok : Mint2022Ok (fun i => s.mem (entry s m + 88 + i)) (s.readU64 (entry s m + 80)))
+    (hl : 72 ≤ (c (keyAt s (entry s v))).len.toNat) : MintAllowed c (keyAt s (entry s v)) := by
+  have e : (c (keyAt s (entry s v))).key 0 = keyAt s (entry s m) := by
+    rw [ld_key hload hv 0 (by rw [← ld_len hload hv]; exact Nat.le_trans (by decide) hl), UInt64.add_zero, hmint]; rfl
+  unfold MintAllowed
+  rw [e, ld_len hload hm]
+  exact Mint2022Ok.congr (fun i hi => ((hload m hm).2.2 i (by rw [ld_len hload hm]; exact hi)).symm) hok
+
 /-! ## What the checks say of the chain -/
 
 section
@@ -392,6 +404,7 @@ structure StakeStep (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chai
   rewards' : ((c' p).u64 88).toNat = (priorOf (c p)).2.2 +
     earnedSpec (priorOf (c p)).1 (priorOf (c p)).2.1 (sched (c f) slot).2.1 ((c f).u64 104).toNat
   move : TokMove c c' t v u amt
+  mintOk : 72 ≤ (c v).len.toNat → MintAllowed c v
   rest : ∀ k, k ≠ f → k ≠ p → k ≠ t → k ≠ v → (c' k).Same (c k)
 
 section
@@ -449,7 +462,7 @@ theorem lift_stake (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hloa
     ⟨key_ne hm F0 F1 (by decide), key_ne hm F0 F3 (by decide), key_ne hm F0 F4 (by decide), key_ne hm F1 F3 (by decide),
       key_ne hm F1 F4 (by decide)⟩, (ld_len hload F3).symm ▸ hd.tokLen, f', ?_, ?_, ?_, ?_,
     ⟨⟨p'.1.trans hpo, p'.2.1.trans hpl, ?_⟩, ?_, ?_⟩, ?_, ?_, ?_, ?_,
-    fun k h1 h2 h3 h4 => ?_⟩
+    mintAllowed_of_tok hload F4 (hF 5 (by decide)) hd.moved.dstMint hd.mintOk, fun k h1 h2 h3 h4 => ?_⟩
   · rw [ld_key hload F0 16 (by rw [lf]; decide), a104]; exact key_eq_iff.mp hd.vaultKey
   · rcases hd.posCase with ⟨h0, -⟩ | hok
     · exact Or.inl (m0.trans h0)
@@ -545,6 +558,7 @@ structure OpenStep (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chain
   last' : (c' f).u64 112 = (c' f).u64 88
   zero' : (c' f).u64 120 = 0 ∧ (c' f).u64 128 = 0 ∧ (c' f).u64 136 = 0 ∧ (c' f).u64 144 = 0
   move : TokMove c c' t v u (adapter.funded (c' f))
+  mintOk : 72 ≤ (c v).len.toNat → MintAllowed c v
   rest : ∀ k, k ≠ f → k ≠ t → k ≠ v → (c' k).Same (c k)
 
 section
@@ -592,7 +606,8 @@ theorem lift_open (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hload
     vault_of_ok hload F7 hd.stakeVaultOk, vault_of_ok hload F3 hd.rewardVaultOk,
     ⟨key_ne hm F7 F3 (by decide), key_ne hm F0 F2 (by decide), key_ne hm F0 F3 (by decide), key_ne hm F0 F7 (by decide),
       key_ne hm F7 F2 (by decide)⟩, (ld_len hload F2).symm ▸ hd.tokLen,
-    ⟨⟨f'.1.trans ho, f'.2.1.trans hlen, ?_⟩, ?_, ?_⟩, ?_, ?_, ?_, ?_, ⟨?_, ?_, ?_, ?_⟩, ?_, fun k h1 h2 h3 => ?_⟩
+    ⟨⟨f'.1.trans ho, f'.2.1.trans hlen, ?_⟩, ?_, ?_⟩, ?_, ?_, ?_, ?_, ⟨?_, ?_, ?_, ?_⟩, ?_,
+    mintAllowed_of_tok hload F3 (hF 4 (by decide)) hmv.dstMint hd.tokenOk.2, fun k h1 h2 h3 => ?_⟩
   · rw [ld_u64 hload F0 0 (by rw [lf]; decide), UInt64.add_zero]; exact hd.farmNew
   · have := hd.pda (Signed s) pid hm.signers huns
     rw [st_u8 hstore F0 8 (by rw [lf']; decide), a96, mem_of_readU64_byte hd.bump']

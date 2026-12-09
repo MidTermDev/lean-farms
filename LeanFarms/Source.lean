@@ -167,22 +167,14 @@ theorem checkToken_ok {tp mint : AccountView} {s s' : SvmState} {u : Unit} (h : 
   unfold checkToken AccountView.keyPtr AccountView.dataLen AccountView.dataPtr at h
   simp only [ABI.accKeyOffset, ABI.accDataLenOffset, ABI.accDataOffset] at h
   have hb := bind_ok h; clear h; obtain ⟨k, s1, h1, h⟩ := hb; obtain ⟨hs, hk⟩ := tokenKind_ok h1; rw [hs] at h
-  split at h
-  · rename_i hk1
-    cases h
-    have : k = 1 := by simpa using hk1
-    rcases hk with ⟨-, h1⟩ | ⟨e, -⟩ | e
-    · exact ⟨Or.inl h1, rfl⟩
-    · rw [e] at this; cases this
-    · rw [e] at this; cases this
-  · have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hr, hs⟩ := require_ok h1; rw [hs] at h
-    replace h := load64_ok h
-    have : k = 2 := by simpa using hr
-    obtain ⟨e, hall⟩ := mintExts_ok 8 166 8 rfl h
-    rcases hk with ⟨e1, -⟩ | ⟨-, h2⟩ | e0
-    · rw [e1] at this; cases this
-    · exact ⟨Or.inr ⟨h2, hall⟩, e⟩
-    · rw [e0] at this; cases this
+  have hb := bind_ok h; clear h; obtain ⟨_, s1, h1, h⟩ := hb; obtain ⟨hk0, hs⟩ := require_ok h1; rw [hs] at h
+  replace h := load64_ok h
+  obtain ⟨e, hall⟩ := mintExts_ok 8 166 8 rfl h
+  refine ⟨⟨?_, hall⟩, e⟩
+  rcases hk with ⟨-, e1⟩ | ⟨-, e2⟩ | e0
+  · exact Or.inl e1
+  · exact Or.inr e2
+  · rw [e0] at hk0; cases hk0
 
 theorem checkVault_ok {vault auth : AccountView} {s s' : SvmState} {u : Unit}
     (h : checkVault vault auth s = .ok u s') : VaultOk s vault auth ∧ s' = s := by
@@ -512,6 +504,7 @@ structure StakeDone (farm pos user userTok vault mint : AccountView) (progId : P
   farmOk : FarmOk s farm progId
   vaultKey : key s (vault + 8) = key s (farm + 104)
   tokLen : 165 ≤ s.readU64 (userTok + 80)
+  mintOk : Mint2022Ok (fun i => s.mem (mint + 88 + i)) (s.readU64 (mint + 80))
   posAccount : PosAccountOk s pos progId
   userSigned : s.readU8 (user + 1) ≠ 0
   posCase : (s.readU64 (pos + 88) = 0 ∧ s.readU8 (pos + 1) ≠ 0) ∨ PosOk s pos farm user progId
@@ -624,7 +617,7 @@ theorem stake_ok {farm pos user userTok vault mint tokProg : AccountView} {progI
   have hprior1 : a = (prior s pos).1 := by rw [← hprior]
   have hprior2 : mark = (prior s pos).2.1 := by rw [← hprior]
   have hprior3 : rewards = (prior s pos).2.2 := by rw [← hprior]
-  refine ⟨hfarm, hv, htl, hpa, hsu, hcase, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hmv, hf.trans hf2⟩
+  refine ⟨hfarm, hv, htl, htok.2, hpa, hsu, hcase, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hmv, hf.trans hf2⟩
   · rw [hf2.read64 (by addr) (by addr) (by ranges), hf3t.read64 (by addr) (by addr) (by ranges),
       r1 _ (by omega) (by omega) (by omega), rb1.1, hl']
   · rw [hf2.read64 (by addr) (by addr) (by ranges), hf3t.read64 (by addr) (by addr) (by ranges),

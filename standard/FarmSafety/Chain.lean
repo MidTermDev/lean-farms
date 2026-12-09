@@ -119,6 +119,11 @@ def extsAllowed (data : UInt64 → UInt8) (len : UInt64) : Nat → UInt64 → Bo
 entries (a mint has each extension once). A mint of 82 bytes, with no list, is allowed. -/
 def Mint2022Ok (data : UInt64 → UInt8) (len : UInt64) : Prop := extsAllowed data len 8 166 = true
 
+/-- The mint of the token account at `k`, as the chain has it, lists only allowed extensions. An SPL Token mint is
+82 bytes and lists none. -/
+def MintAllowed (c : Key → Account) (k : Key) : Prop :=
+  Mint2022Ok (c ((c k).key 0)).data (c ((c k).key 0)).len
+
 /-- A mint as Token-2022 accepts one, by its layout: 82 bytes, or longer than 165 (and not 355) with bytes 82 to
 165 zero and the account type "mint", 1, at byte 165. -/
 def MintLayout2022 (data : UInt64 → UInt8) (len : UInt64) : Prop :=
@@ -287,16 +292,19 @@ def Step (sem : Sem) (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Cha
 * `fresh`: an account that becomes the program's has all its data zero (the runtime lets an account change owner
   only so);
 * `held`: a token account the program holds, with no delegate and no close authority, stays one, of the same mint
-  and the same token owner, and its balance does not go down (the token program takes from an account, sets a
-  delegate or a close authority, or closes it, only with the signature of its token owner, which only the program
-  can give).
+  and the same token owner (a token program sets a delegate or a close authority on an account, closes it or gives
+  it away only with the signature of its token owner, which only the program can give);
+* `kept`: if besides its mint lists only allowed extensions (`MintAllowed`: every SPL Token mint, and a Token-2022
+  mint on the standard's list), the mint stays so and the balance does not go down. Nothing is assumed of the
+  balance of a Token-2022 account whose mint is outside the list: a permanent delegate, say, could take it.
 
 Lamports may change freely here: anyone can send lamports to any account. -/
 structure Env (pid : Key) (c c' : Chain) : Prop where
   owned : ∀ k, (c k).owner = pid → (c' k).Same (c k)
   fresh : ∀ k, (c k).owner ≠ pid → (c' k).owner = pid → (c' k).Zero
   held : ∀ k, Sealed pid (c k) → Sealed pid (c' k) ∧ tokenMint (c' k) = tokenMint (c k) ∧
-    tokenOwner (c' k) = tokenOwner (c k) ∧ tokenAmount (c k) ≤ tokenAmount (c' k)
+    tokenOwner (c' k) = tokenOwner (c k)
+  kept : ∀ k, Sealed pid (c k) → MintAllowed c k → MintAllowed c' k ∧ tokenAmount (c k) ≤ tokenAmount (c' k)
 
 /-- The chains that can come about: from one on which every account the program owns is still all zero (as before
 its first instruction ever ran), by the program's steps and by anything else. -/

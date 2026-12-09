@@ -1450,7 +1450,7 @@ fn token2022_tests(r: &mut Report, c: &mut Chain, fixtures: &std::path::Path) {
     let before = (c.balance(&good.stake_vault), c.balance(&gu.stake_tok));
     let ix = stake_ix(c, &Accs { tok_prog: TOKEN, ..stake_accs(&good, &gu) }, 10);
     let res = c.send(&[ix], &[&gu.kp]);
-    r.check("token program: SPL Token passed for a Token-2022 token (it skips the mint check): the token program refuses, nothing moves", res.is_err() && (c.balance(&good.stake_vault), c.balance(&gu.stake_tok)) == before, format!("{res:?}"));
+    r.check("token program: SPL Token passed for a Token-2022 token: the token program refuses, nothing moves", res.is_err() && (c.balance(&good.stake_vault), c.balance(&gu.stake_tok)) == before, format!("{res:?}"));
     let ix = exit_ix(c, &Accs { tok_prog: TOKEN, ..stake_accs(&good, &gu) });
     let res = c.send(&[ix], &[&gu.kp]);
     r.check("token program: the same on Exit", res.is_err() && (c.balance(&good.stake_vault), c.balance(&gu.stake_tok)) == before, format!("{res:?}"));
@@ -1461,7 +1461,7 @@ fn token2022_tests(r: &mut Report, c: &mut Chain, fixtures: &std::path::Path) {
     near[31] ^= 1;
     let ix = stake_ix(c, &Accs { tok_prog: Address::from(near), ..stake_accs(&good, &gu) }, 10);
     r.refused("token program: an address one bit from Token-2022's", c.send(&[ix], &[&gu.kp]), "IncorrectProgramId");
-    // a fee mint with SPL Token named as its program: the mint check is skipped, and SPL Token cannot move it
+    // a fee mint with SPL Token named as its program: the mint's extensions are read whichever program is named
     if let Ok(m) = c.mint_ext(4 + 108, &[ext_init(26, &[&fee])]) {
         let kp = c.wallet();
         if let Ok(t) = c.ata_try(&m, &kp.pubkey()) {
@@ -1469,7 +1469,7 @@ fn token2022_tests(r: &mut Report, c: &mut Chain, fixtures: &std::path::Path) {
             let pos = c.fresh(POS_SIZE, &c.prog.clone());
             let ix = stake_ix(c, &Accs { pos: pos.pubkey(), user: kp.pubkey(), user_tok: t, mint: m, tok_prog: TOKEN, pos_signs: true, ..stake_accs(&good, &gu) }, 10);
             let res = c.send(&[ix], &[&kp, &pos]);
-            r.check("token program: a fee mint's tokens offered with SPL Token as the program", res.is_err() && c.balance(&t) == 1_000, format!("{res:?}"));
+            r.check("token program: a fee mint's tokens offered with SPL Token as the program are refused by the farm (error 7)", res.as_ref().err().is_some_and(|e| e.contains(&custom(7))) && c.balance(&t) == 1_000, format!("{res:?}"));
         }
     }
 

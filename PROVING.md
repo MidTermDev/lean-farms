@@ -1,8 +1,13 @@
 # The compiled program: what is proven of it, and what is not
 
-The theorems in `LeanFarms/` are about the Lean source. This file is about `build/lean_farms.so`
-(sha256 `47271d70694f10cd45aadad0b8fdd8e07c9d6c1f57d62c09efd74db59fada996`, 16,568 bytes, 2,029 instructions; the
-program was not changed by this work).
+**This file is about the build before Token-2022 was added**, sha256
+`47271d70694f10cd45aadad0b8fdd8e07c9d6c1f57d62c09efd74db59fada996` (16,568 bytes, 2,029 instructions). The program
+has since changed (every instruction checks the token program and the mint's extensions; a vault may be a
+Token-2022 account): the present `build/lean_farms.so` is another file, `Proof/Built/` does not describe it
+(`make check-built` fails), and `Proof/Farm/` does not build against the present source and standard (v1.3).
+**Nothing below is proven of the present build.** What follows records what was done and how, for doing it again.
+
+The theorems in `LeanFarms/` are about the Lean source.
 
 ## Summary
 

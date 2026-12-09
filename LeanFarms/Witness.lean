@@ -528,7 +528,7 @@ theorem open_s0 : entrypoint Spec.inputStart s0 =
   obtain ⟨e0, e1, e2, e3, e4, e5, e6, e7⟩ := ent
   rw [e0, e1, e2, e3, e4, e5, e6, e7, dptr, dlen]
   exact open_run (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl (by decide +kernel)) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) ⟨Or.inl (by decide +kernel), by decide +kernel⟩ (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel)

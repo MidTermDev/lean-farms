@@ -107,15 +107,14 @@ theorem checkToken_run {tp mint : AccountView} {s : SvmState} (h : TokOk s tp mi
   intro r hr
   unfold checkToken AccountView.keyPtr AccountView.dataLen AccountView.dataPtr at hr
   simp only [ABI.accKeyOffset, ABI.accDataLenOffset, ABI.accDataOffset] at hr
-  rcases h with h1 | ⟨h2, hall⟩
-  · replace hr := bind_run (tokenKind_run_spl h1) hr
-    exact hr.symm
-  · replace hr := bind_run (tokenKind_run_2022 h2) hr
-    rw [if_neg (by decide)] at hr
-    replace hr := bind_run (require_run rfl) hr
-    run1 hr
-    rw [mintExts_run 8 166 8 rfl hall] at hr
-    exact hr.symm
+  obtain ⟨hk, hall⟩ := h
+  obtain ⟨k, hk1, hk2⟩ : ∃ k, tokenKind (tp + 8) s = .ok k s ∧ (k != 0) = true :=
+    hk.elim (fun e => ⟨1, tokenKind_run_spl e, rfl⟩) (fun e => ⟨2, tokenKind_run_2022 e, rfl⟩)
+  replace hr := bind_run hk1 hr
+  replace hr := bind_run (require_run hk2) hr
+  run1 hr
+  rw [mintExts_run 8 166 8 rfl hall] at hr
+  exact hr.symm
 
 theorem checkPos_run {pos farm user : AccountView} {progId : Ptr} {s : SvmState} (h : PosOk s pos farm user progId) :
     checkPos pos farm user progId s = .ok () s := by
@@ -449,12 +448,12 @@ theorem p4 : P4 (ofSource entrypoint) adapter := by
   have mData : ∀ i : UInt64, i < (c₂ (keyAt s (entry s 5))).len →
       (c₂ (keyAt s (entry s 5))).data i = s.mem (entry s 5 + 88 + i) := fun i hi => (hload 5 F5).2.2 i hi
   have hTokOk : TokOk s (entry s 7) (entry s 5) := by
-    rcases hpg with e | e
-    · exact Or.inl (tokenProgram_key_iff.mpr (etok.trans e))
-    · refine Or.inr ⟨token2022_key_iff.mpr (etok.trans e), ?_⟩
-      rcases mCase with ⟨e', -⟩ | ⟨-, -, hall⟩
-      · exact absurd (e'.symm.trans e) idne
-      · rw [← ld_len hload F5]; exact Mint2022Ok.congr mData hall
+    refine ⟨hpg.elim (fun e => Or.inl (tokenProgram_key_iff.mpr (etok.trans e)))
+      (fun e => Or.inr (token2022_key_iff.mpr (etok.trans e))), ?_⟩
+    rw [← ld_len hload F5]
+    rcases mCase with ⟨-, e'⟩ | ⟨-, -, hall⟩
+    · unfold Mint2022Ok extsAllowed; rw [e']; rfl
+    · exact Mint2022Ok.congr mData hall
   have a (e o v : UInt64) (h : 88 + o = v) : e + 88 + o = e + v := by rw [UInt64.add_assoc, h]
   have hFarmOk : FarmOk s (entry s 0) (dataPtr s + dataLen s) := by
     refine ⟨wF, key_eq_iff.mpr ((ld_owner hload F0).symm.trans (hFf2.1.trans hm.program.symm)),

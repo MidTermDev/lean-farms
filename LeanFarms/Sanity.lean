@@ -180,7 +180,7 @@ def leanMem (a : UInt64) : UInt8 :=
 set_option maxRecDepth 8192 in
 /-- The program's own check accepts the real mint under Token-2022: `checkToken` succeeds. -/
 theorem lean_mint_checked : checkToken 0 88 { mem := leanMem } = .ok () { mem := leanMem } :=
-  checkToken_run (Or.inr ⟨by decide, by unfold Mint2022Ok; decide⟩)
+  checkToken_run ⟨Or.inr (by decide), by unfold Mint2022Ok; decide⟩
 
 /-! ## The rounding matters -/
 

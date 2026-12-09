@@ -1,4 +1,4 @@
-# Farm Safety Standard v1.2
+# Farm Safety Standard v1.3
 
 Seven statements about a staking program ("farm") on Solana, written in Lean, that a proof can be checked against.
 They are meant to be read with this threat model: **the project claiming them is a hostile, well-funded attacker,
@@ -8,22 +8,25 @@ and the claim is to be verified, not believed.**
 
 In plain words, a program with P1 to P7 proven of its deployed, frozen bytecode:
 
-* keeps users' stake in SPL Token accounts only it can sign for, returns it only to the staker who signs, and
+* keeps users' stake in token accounts only it can sign for, returns it only to the staker who signs, and
   always has it (P2, P3); cannot stop a staker from taking principal back, whatever happens to rewards (P4);
 * has nobody who can change a farm's terms or reduce what someone else holds or is owed (P1);
 * never owes or pays more reward than was really deposited for it (P5), and credits rewards through one figure
   per farm, in proportion to stake (P7);
-* moves nothing else: no SOL, no Token-2022 token, nothing through any other program (P6).
+* moves nothing else: no SOL, nothing through any other program, and no token whose transfers could move
+  something other than what is asked (P6). Tokens are those of SPL Token and those of Token-2022 whose mint
+  carries only extensions on the standard's allow-list (metadata and groups): no transfer fee, no transfer hook,
+  no permanent delegate, nothing else.
 
 It is **not** a statement that farming there is safe. It says nothing about:
 
 * **price**: what the staked or the reward token is worth;
 * **the tokens**: a mint authority can inflate a token, a freeze authority can freeze a vault or your account
   (then even an exit fails);
-* **anything that is not an SPL Token account**: the slots are about "SPL Token custody only". A program that
-  has P6 holds nothing else, so nothing else is at stake; a program without P6 may hold SOL or Token-2022 tokens
-  that no slot protects;
-* **the chain and the model**: the proofs are about a model of Solana's runtime and of the SPL Token program
+* **anything that is not a token account of those tokens**: the slots are about custody of such tokens only. A
+  program that has P6 holds nothing else, so nothing else is at stake; a program without P6 may hold SOL, or
+  tokens of a Token-2022 mint outside the list, that no slot protects;
+* **the chain and the model**: the proofs are about a model of Solana's runtime and of the two token programs
   (below, "What is assumed"), with no compute limits and no memory faults;
 * **whether rewards come at a fair pace**: P7 fixes how they are shared, not when they are released.
 
@@ -36,7 +39,7 @@ Pin them by hash; a claim is a theorem whose statement is `FarmSafety.Pn <progra
 
 | file | what it holds |
 |---|---|
-| `FarmSafety/Chain.lean` | the model: accounts (owner, lamports, length, data), SPL Token accounts read from their bytes, what one invocation of a program is (`Step`), what everything else may do (`Env`), the chains that can come about (`Reach`), and that a build proven to refine its source takes only its source's steps |
+| `FarmSafety/Chain.lean` | the model: accounts (owner, lamports, length, data), token accounts (of SPL Token and of Token-2022) read from their bytes, the allow-list of Token-2022 mint extensions (`Mint2022Ok`), what one invocation of a program is (`Step`), what everything else may do (`Env`), the chains that can come about (`Reach`), and that a build proven to refine its source takes only its source's steps |
 | `FarmSafety/Standard.lean` | the adapter and the seven slots `P1` … `P7` |
 | `FarmSafety.lean` | imports the two |
 
@@ -55,7 +58,8 @@ of accounts, any signers, at any clock slot. No slot quantifies over "the progra
 lists them, so an instruction nobody mentioned, or an input that behaves differently, is inside every slot.
 
 **The chain is real bytes.** An account is its owner, its lamports, its length and its data bytes. A token balance
-is bytes 64 to 72 of an account owned by the SPL Token program, 165 bytes long, initialized. A token account the
+is bytes 64 to 72 of an initialized account owned by the SPL Token program or by Token-2022, 165 bytes long or
+laid out as Token-2022 lays out an account with extensions (`IsToken`). A token account the
 program *holds* (`Held`) is one whose token owner (bytes 32 to 64) is an address derived from the program's id:
 only the program can sign for it. It is *sealed* (`Sealed`) if it also has no delegate and no close authority:
 then nobody else can take from it, close it or give it away.
@@ -83,8 +87,8 @@ a sealed one stays sealed; (ii) whatever leaves a token account the program hold
 position whose owner signed: that position's claim on that very account goes down by at least as much; (iii)
 whatever the step takes from any other token account arrives, all of it, in a sealed token account the program
 holds, and is either added to the stake of a position of the signer whose farm's stake vault that account is, or is
-the funded amount of a farm that this step opens, in its reward vault. (i) and (ii) are about EVERY SPL token
-account whose token owner is derived from the program, named by the adapter or not, with or without a delegate.
+the funded amount of a farm that this step opens, in its reward vault. (i) and (ii) are about EVERY token
+account, of either token program, whose token owner is derived from the program, named by the adapter or not, with or without a delegate.
 
 **P3, solvency.** On every chain that can come about, for every token account, every slot and every list of
 distinct positions: what those positions claim of that account (their stakes if it is their farm's stake vault, the
@@ -104,11 +108,14 @@ leaves a token account the program holds is either a position's stake (which goe
 farm's stake vault, or a payment that some farm's `paid` goes up by exactly.
 
 **P6, nothing else is moved.** In every step, on any input: no account's lamports change, no account's owner
-changes, no account's data length changes. The model assumes nothing of a call to any program but SPL Token's
-`TransferChecked` (not the System program, not Token-2022, not any other SPL Token instruction): such a call
-could change the lamports of every account it is given writable. So a program that makes one with a writable
-account cannot prove P6, and a program that has P6 moves value in one way only, `TransferChecked` between SPL
-Token accounts. It can hold no SOL that it could ever move, and nothing in Token-2022.
+changes, no account's data length changes. The model assumes nothing of a call to any program but
+`TransferChecked` of SPL Token, and of Token-2022 on a mint whose extensions are all on the allow-list (not the
+System program, not any other instruction of a token program, not a Token-2022 transfer of any other mint): such
+a call could change the lamports of every account it is given writable. So a program that makes one with a
+writable account cannot prove P6, and a program that has P6 moves value in one way only, `TransferChecked`
+between token accounts of mints that move exactly what is asked. It can hold no SOL that it could ever move.
+**A farm that takes a token with a transfer fee, a transfer hook, a permanent delegate or any other extension
+outside the list cannot have P6**, nor can it prove what such a transfer moved for the other slots.
 
 **P7, rewards per staked unit.** (i) What a position is owed is its settled rewards plus its stake times the rise,
 since its mark, of ONE figure of its farm (the reward per staked unit at that slot), over the farm's scale, rounded
@@ -127,7 +134,11 @@ Everything below is a hypothesis of the model (`Machine`, `Env`, `ofBuild`), not
   repeated account as a repeat. The stack is where the loader puts it.
 * **SPL Token's `TransferChecked`** (`TransferCheckedSpec`): when a `TransferChecked` call of the SPL Token program
   succeeds, it made its checks (mint, owner, decimals, balances) and moved exactly the amount between the two
-  balances, changing nothing else. **Nothing is assumed of any other call.**
+  balances, changing nothing else.
+* **Token-2022's `TransferChecked`, for mints on the allow-list** (`TransferChecked2022Spec`): the same, of a
+  call of Token-2022 whose mint account's data lists only allowed extensions (`Mint2022Ok`). **This is an
+  assumption about Token-2022, argued from its source, not proven**; see "The allow-list" below. Nothing is
+  assumed of a Token-2022 transfer of any other mint, **nor of any other call.**
 * **Where that is narrower than the real token program, a claim must be read with care.** SPL Token also (a)
   accepts a transfer signed by the source's *delegate*, (b) accepts a transfer from an account to itself and moves
   nothing, (c) moves lamports for wrapped SOL. A run that makes such a call is not a step of the model, so the
@@ -144,7 +155,9 @@ Everything below is a hypothesis of the model (`Machine`, `Env`, `ofBuild`), not
   is outside the model).
 * **Everything else on the chain** (`Env`): an account the program owns keeps its bytes; an account that becomes
   the program's is all zero; a *sealed* token account the program holds keeps its mint and its owner field, stays
-  sealed, and does not lose tokens. Lamports may change freely (anyone can send lamports to any account). A held
+  sealed (`Env.held`); and if its mint lists only allowed extensions, the mint stays so and the account does not
+  lose tokens (`Env.kept`; of a Token-2022 account whose mint is outside the list nothing is assumed: a permanent
+  delegate could empty it). Lamports may change freely (anyone can send lamports to any account). A held
   account that is not sealed is not protected here: its delegate could empty it. P2 (i) says no step unseals one;
   a farm's own vaults are shown sealed by P5's funding clause and by the claimant's invariant.
 * **The start** (`Reach.init`): before the program's first step, every account it owns is all zero.
@@ -159,15 +172,64 @@ Everything below is a hypothesis of the model (`Machine`, `Env`, `ofBuild`), not
   reaches an exit, with whatever code; (3) on those inputs the build refines its source with failure exits
   included, so that the build's exit code is the source's, which is success. A claim of P4 for bytecode that does
   not come with (2) proven is not a proof of P4.
-* **For P4 only** (`TransferCheckedLive`): the token program does not refuse a transfer that meets its checks
-  (accounts initialized, not frozen, not native, of one mint; enough balance; the authority signing or derived).
+* **For P4 only** (`TransferCheckedLive`): a token program does not refuse a transfer that meets its checks
+  (accounts initialized, not frozen, not native, of one mint and of that program, without extensions that could
+  refuse a transfer: none, or the immutable-owner extension of an associated token account; under Token-2022 a
+  mint laid out as a mint with allowed extensions only; enough balance; the authority signing or derived).
   On a real chain an exit can still fail for reasons the model does not have: the compute budget, a frozen token
   account, a malformed transaction.
+
+## The allow-list
+
+`Mint2022Ok data len` (in `FarmSafety/Chain.lean`, so pinned with the standard): the mint's extension list, read as
+Token-2022 reads it from byte 166 (type, two bytes; length, two bytes; value; until the end of the data or a type
+0), has at most eight entries and every type is one of
+
+| type | extension | why it is allowed |
+|---|---|---|
+| 18 | metadata pointer | names where the token's metadata is; no part in a transfer |
+| 19 | token metadata | name, symbol, address of a description; no part in a transfer |
+| 20 | group pointer | names where a group's record is; no part in a transfer |
+| 21 | token group | a group's size; no part in a transfer |
+| 22 | group member pointer | as 20, for membership |
+| 23 | token group member | which group a mint belongs to; no part in a transfer |
+
+Everything else is outside, known or not. In particular: transfer fee (1: a transfer delivers less than asked),
+mint close authority (3: a mint could be closed and made again with other extensions), confidential transfers
+(4, 16, 24), default account state (6: new accounts frozen), non-transferable (9), interest-bearing (10) and
+scaled UI amounts (25) (they change only what amounts are shown as, but they are not needed and a token that
+shows other amounts than it moves is a way to mislead), permanent delegate (12: someone can take any holder's
+tokens), transfer hook (14: a transfer runs another program), pausable (26), permissioned burn (28), and any
+number not yet assigned. An SPL Token mint is 82 bytes and lists nothing: it is allowed.
+
+What is argued from Token-2022's source (spl-token-2022 8.0.1 and spl-token-2022-interface 3.1.2 were read; the
+program on chain can be upgraded by its maintainers, and a later version is not covered by this argument):
+
+* **A successful transfer of such a mint moves exactly the amount.** `TransferChecked` departs from SPL Token's
+  transfer only where it finds an extension: a fee where the mint has a fee configuration, a call of another
+  program where it has a hook, a refusal where it is paused or non-transferable, the permanent delegate as a
+  second authority. None of 18 to 23 is looked at by a transfer. Extensions of the two *accounts* (required
+  memos, a CPI guard, confidential credits only) can make the transfer fail; they cannot change what a successful
+  one moves.
+* **A mint that is allowed stays allowed.** Every extension but three is set before the mint is initialized and
+  cannot be added later. The three that can (token metadata, token group, token group member, each needing the
+  mint authority) are on the list. A mint can be closed, and its address used again, only if it has the
+  mint-close-authority extension, which is not on the list. This is what `Env.kept` assumes, and it is why the
+  list contains 20 to 23 though nothing needs them today: were they refused, a mint authority could add one to a
+  staked token and so make a farm refuse the mint, exits included.
+* **Nobody but its token owner can change a token account's extensions**, close it, set a delegate on it or take
+  from it (given no delegate, no close authority and a mint without a permanent delegate). This is `Env.held` and
+  `Env.kept`.
+
+As for SPL Token, the assumption is narrower than the program where the program does more (delegates, a transfer
+from an account to itself, wrapped SOL): see below.
 
 ## What the slots do not say
 
 * Nothing about **price**, or about **the tokens themselves** (mint and freeze authorities).
-* Nothing about value a program without P6 keeps outside SPL Token accounts. With P6 there is none it can move.
+* Nothing about value a program without P6 keeps outside the token accounts the standard models. With P6 there is
+  none it can move.
+* Nothing about a later version of Token-2022: the argument for the allow-list is about the source that was read.
 * Nothing about **upgrades**: a slot is about one build. Whether the deployed program is that build and can never
   change is checked on chain, not here.
 * **No liveness but exit's**: P1 to P3 and P5 to P7 say what cannot happen. That a stake or a claim succeeds is not
@@ -188,7 +250,7 @@ Check:
 
 1. **The records are the program's real records.** The tags, lengths and offsets must be those the program's
    positions and farms actually use. An adapter that names a record type nobody uses makes P1, P3, P5 and P7 say
-   nothing (no account is ever a "position"). What limits this: P2 (iii) says every SPL token the program takes
+   nothing (no account is ever a "position"). What limits this: P2 (iii) says every token the program takes
    from anyone is credited to a position *as the adapter defines it* (or funds a farm as it defines it), and P6
    says the program takes nothing else. So a program that takes deposits of any kind cannot be given an adapter
    whose positions do not record them.
@@ -203,7 +265,7 @@ Check:
 5. **The exit is the instruction users would send**, with accounts they can supply, and the reward ranges cover
    the whole reward state: a narrow range makes P4 weaker.
 
-What no adapter can hide: a second vault. P2 (i) and (ii) quantify over every SPL token account whose token owner
+What no adapter can hide: a second vault. P2 (i) and (ii) quantify over every token account, of SPL Token or of Token-2022, whose token owner
 is derived from the program, sealed or not, so from an account the adapter never names nothing leaves in a step
 except against a signer's recorded claim; and by P6 there is no other kind of account the program can move value
 out of.
@@ -249,3 +311,20 @@ Two points a reviewer of a bytecode claim of P4 will meet:
   history of its build. P4 "of the build's runs, over the chains the source reaches" needs only (2) and (3) above,
   but it is not the slot: a build that reaches a chain its source never does (a path the source does not have) is
   outside it. To get from there to the slot takes (1), the refinement of the whole build.
+
+## Changes from v1.2
+
+v1.2 modelled SPL Token only: a farm over a Token-2022 token could have none of the slots.
+
+* `IsToken` (and with it `Held`, `Sealed` and every slot that speaks of token accounts) covers accounts of SPL Token
+  and of Token-2022: 165 bytes, or laid out as Token-2022 lays out an account with extensions.
+* The allow-list `Mint2022Ok` is part of the standard. `Machine` has a second call assumption,
+  `TransferChecked2022Spec`: Token-2022's `TransferChecked` on a mint on the list. P6's reading changes with it:
+  a program with P6 makes no Token-2022 transfer of a mint outside the list.
+* `Env.held` no longer says that a sealed account keeps its balance; `Env.kept` says it of accounts whose mint is
+  on the list (every SPL Token mint is), and that such a mint stays on it. In v1.2 terms this is the same
+  assumption for SPL Token accounts, and no assumption at all about Token-2022 accounts of other mints.
+* P4: `ExitCall` names the vault's own token program, asks that the vault and the receiving account have no
+  extension but immutable owner (`Plain`) and that the mint is an initialized mint of that program, under
+  Token-2022 with allowed extensions only; `TransferCheckedLive` is assumed of both programs.
+* The adapter is unchanged.

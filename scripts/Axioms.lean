@@ -37,6 +37,10 @@ axioms are `propext`, `Classical.choice`, `Quot.sound`; anything else would be p
 #print axioms FarmSafety.P7.of_build
 #print axioms LeanFarms.machine_example
 #print axioms LeanFarms.model_spec
+#print axioms LeanFarms.model_spec2022
+#print axioms LeanFarms.lean_mint_allowed
+#print axioms LeanFarms.fee_mint_refused
+#print axioms LeanFarms.lean_mint_checked
 #print axioms LeanFarms.model_signers
 #print axioms LeanFarms.model_live
 #print axioms LeanFarms.layout_example

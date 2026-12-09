@@ -95,7 +95,10 @@ theorem inv_exit {pid : Key} {sg : Key → Prop} {c c' : Chain} {f p u t v A : K
       refine ⟨by rw [eSv, eRv]; exact If.vaultsNe, by rw [eSv]; exact hs1, by rw [eRv]; exact hr1,
         ⟨A', by rw [eBump]; exact hA, by rw [eSv, hs2]; exact o1, by rw [eRv, hr2]; exact o2⟩,
         by rw [eScale]; exact If.scale, by rw [eStart, eLast]; exact If.start_le,
-        by rw [eLast, eEnd]; exact If.le_end, fun ps hn hps => ?_, fun ps hn hps => ?_⟩
+        by rw [eLast, eEnd]; exact If.le_end, fun ps hn hps => ?_, fun ps hn hps => ?_,
+        by rw [eRv]; exact T.allowed _ If.rvHeld If.rvMint,
+        If.svMint.elim (fun z => Or.inl (by rw [eTot, z]; exact Nat.zero_sub _))
+          (fun m => Or.inr (by rw [eSv]; exact T.allowed _ If.svHeld m))⟩
       · have hps' := fun q hq => posOf q (hps q hq)
         rw [eTot]
         by_cases hin : p ∈ ps
@@ -241,7 +244,10 @@ theorem inv_claim {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
     refine ⟨by rw [eSv, eRv]; exact If.vaultsNe, by rw [eSv]; exact hs1, by rw [eRv]; exact hr1,
       ⟨A', by rw [eBump]; exact hA, by rw [eSv, hs2]; exact o1, by rw [eRv, hr2]; exact o2⟩,
       by rw [eScale]; exact If.scale, by rw [eStart, eLast]; exact hsl1,
-      by rw [eLast, eEnd]; exact hsl2, fun ps hn hps => ?_, fun ps hn hps => ?_⟩
+      by rw [eLast, eEnd]; exact hsl2, fun ps hn hps => ?_, fun ps hn hps => ?_,
+      by rw [eRv]; exact T.allowed _ If.rvHeld If.rvMint,
+      If.svMint.elim (fun z => Or.inl (by rw [eTot]; exact z))
+        (fun m => Or.inr (by rw [eSv]; exact T.allowed _ If.svHeld m))⟩
     · have hps' := fun q hq => posOf q (hps q hq)
       rw [eTot, sum_map_congr (g := fun q => qAmt (c q)) fun q hq => amt' q (hps' q hq).1]
       exact If.staked ps hn hps'
@@ -452,7 +458,9 @@ theorem inv_stake {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
     refine ⟨by rw [eSv, eRv]; exact If.vaultsNe, by rw [eSv]; exact hs1, by rw [eRv]; exact hr1,
       ⟨A', by rw [eBump]; exact hA, by rw [eSv, hs2]; exact o1, by rw [eRv, hr2]; exact o2⟩,
       by rw [eScale]; exact If.scale, by rw [eStart, eLast]; exact hsl1,
-      by rw [eLast, eEnd]; exact hsl2, fun ps hn hps => ?_, fun ps hn hps => ?_⟩
+      by rw [eLast, eEnd]; exact hsl2, fun ps hn hps => ?_, fun ps hn hps => ?_,
+      by rw [eRv]; exact T.allowed _ If.rvHeld If.rvMint,
+      Or.inr (by rw [eSv, ← h.vault]; exact T.allowed _ (h.vault ▸ If.svHeld) (h.mintOk (le72 hv165)))⟩
     · rw [eTot]
       by_cases hin : p ∈ ps
       · have hne : ∀ q ∈ others p ps, q ≠ p := fun q hq => (mem_others.mp hq).2
@@ -577,8 +585,27 @@ theorem touch_open {pid : Key} {c c' : Chain} {f t v A : Key} {amt : Nat} (hf : 
     · subst e4; exact heldW_of_same sv (by simp) hk
     have e1 : k ≠ f := fun e => by rw [e, hf] at l; exact absurd l (by decide)
     exact heldW_of_same (SameExcept.of_same (rest k e1 e3 e4) []) (by simp) hk
-  refine ⟨fun k e1 => ?_, fun k e1 => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fS, pS, fun k hk => ?_, hW,
-    fun k h1 h2 hl => ?_⟩
+  have hH : ∀ k, Sealed pid (c k) → Sealed pid (c' k) ∧ tokenOwner (c' k) = tokenOwner (c k) ∧
+      tokenMint (c' k) = tokenMint (c k) := fun k hk => by
+    by_cases e3 : k = t
+    · subst e3; exact held_of_same st (by simp) hk
+    by_cases e4 : k = v
+    · subst e4; exact held_of_same sv (by simp) hk
+    have e1 : k ≠ f := fun e => nh hf (by decide) (e ▸ hk)
+    exact held_of_same (SameExcept.of_same (rest k e1 e3 e4) []) (by simp) hk
+  have mOk : ∀ M, Mint2022Ok (c M).data (c M).len → Mint2022Ok (c' M).data (c' M).len := fun M h => by
+    by_cases e1 : M = f
+    · subst e1; exact Mint2022Ok.short (by rw [hf']; decide)
+    by_cases e3 : M = t
+    · subst e3; exact allowed_of_same st (by simp) h
+    by_cases e4 : M = v
+    · subst e4; exact allowed_of_same sv (by simp) h
+    exact allowed_of_same (SameExcept.of_same (rest M e1 e3 e4) []) (by simp) h
+  refine ⟨fun k e1 => ?_, fun k e1 => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fS, pS, hH, hW,
+    fun k h1 h2 hl => ?_, fun k hk hm => by
+      unfold MintAllowed at hm ⊢
+      have e : (c' k).key 0 = (c k).key 0 := (hH k hk).2.2
+      rw [e]; exact mOk _ hm⟩
   · by_cases e3 : k = t
     · subst e3; exact ⟨fun h => absurd h (nfT (st.2.1.symm ▸ ht)), fun h => absurd h (nfT ht)⟩
     by_cases e4 : k = v
@@ -595,12 +622,6 @@ theorem touch_open {pid : Key} {c c' : Chain} {f t v A : Key} {amt : Nat} (hf : 
   · have e3 : q ≠ t := fun e => npT ht (e ▸ hq)
     have e4 : q ≠ v := fun e => npT hv (e ▸ hq)
     exact posEq_of_same (rest q hqp e3 e4) ((rest q hqp e3 e4).2.1.trans hq.2.1)
-  · by_cases e3 : k = t
-    · subst e3; exact held_of_same st (by simp) hk
-    by_cases e4 : k = v
-    · subst e4; exact held_of_same sv (by simp) hk
-    have e1 : k ≠ f := fun e => nh hf (by decide) (e ▸ hk)
-    exact held_of_same (SameExcept.of_same (rest k e1 e3 e4) []) (by simp) hk
   · have e1 : k ≠ f := fun e => by rw [e, hf] at hl; exact absurd hl (by decide)
     exact amount_of_same (rest k e1 h1 h2) hl
 
@@ -654,7 +675,8 @@ theorem inv_open {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain} 
       by rw [h.farm'.2.2]; exact hr1,
       ⟨A, h.pda, by rw [h.farm'.2.1, hs2]; exact h.stakeVault.2.2.1, by rw [h.farm'.2.2, hr2]; exact h.rewardVault.2.2.1⟩,
       ?_, by rw [eLast]; exact Nat.le_refl _, by rw [eLast]; exact Nat.le_of_lt h.schedule.2,
-      fun ps hn hps => ?_, fun ps hn hps => ?_⟩
+      fun ps hn hps => ?_, fun ps hn hps => ?_,
+      by rw [h.farm'.2.2]; exact T.allowed v rvHeld (h.mintOk (le72 hv165)), Or.inl z136⟩
     · show 0 < ((c' f).u64 104).toNat
       rw [h.scale']
       exact Nat.div_pos (by omega) fund.1

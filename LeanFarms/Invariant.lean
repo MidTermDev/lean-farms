@@ -90,6 +90,10 @@ structure FarmInv (pid : Key) (c : Chain) (f : Key) : Prop where
   rewards : ∀ ps : List Key, ps.Nodup → (∀ p ∈ ps, PosOf pid c f p) →
     claims (aScale (c f)) (aAcc (c f)) (ps.map fun p => tri (c p)) + aScale (c f) * (aPaid (c f) + aCarry (c f)) ≤
       aScale (c f) * (aRate (c f) * (aLast (c f) - aStart (c f)))
+  /-- The reward vault's mint lists only allowed extensions (Open looked), and so does the stake vault's once
+  anything is staked (Stake looked): what `Env.kept` asks before it lets a balance stand. -/
+  rvMint : MintAllowed c ((c f).key 48)
+  svMint : aTotal (c f) = 0 ∨ MintAllowed c ((c f).key 16)
 
 /-- What holds of every chain that can come about. -/
 structure Inv (pid : Key) (c : Chain) : Prop where
@@ -284,6 +288,13 @@ theorem heldW_of_same {pid : Key} {a b : Account} {rs : List (Nat × Nat)} (h : 
 theorem amount_of_same {a b : Account} (h : a.Same b) (hl : 165 ≤ b.len) : tokenAmount a = tokenAmount b := by
   unfold tokenAmount; rw [(SameExcept.of_same h []).t64 (h.2.1.symm ▸ hl) 64]
 
+/-- An account that is the same but for a balance lists the same extensions. -/
+theorem allowed_of_same {a b : Account} {rs : List (Nat × Nat)} (h : SameExcept a b rs)
+    (hr : ∀ r ∈ rs, r = (64, 8)) (hb : Mint2022Ok b.data b.len) : Mint2022Ok a.data a.len := by
+  rw [h.2.1]
+  refine Mint2022Ok.congr_from (fun i hi hl => ?_) hb
+  exact (h.2.2 i (h.2.1 ▸ hl) (fun r hin => by rw [hr r hin]; exact Or.inr (by omega))).symm
+
 /-! ## Everything else keeps the invariant -/
 
 section
@@ -311,6 +322,11 @@ theorem env_pos (he : Env pid c c') {p : Key} : PosAcc pid (c' p) ↔ PosAcc pid
   · intro h
     exact (posAcc_iff (SameExcept.of_same (he.owned p h.1) [])).mpr h
 
+theorem sum_map_zero {α : Type} (ps : List α) : (ps.map fun _ => 0).sum = 0 := by
+  induction ps with
+  | nil => rfl
+  | cons _ _ ih => simp only [List.map_cons, List.sum_cons, ih]
+
 theorem inv_env (hi : Inv pid c) (he : Env pid c c') : Inv pid c' := by
   have fe : ∀ f, FarmAcc pid (c f) → FarmEq (c' f) (c f) := fun f h =>
     farmEq_of_same (he.owned f h.1) ((he.owned f h.1).2.1.trans h.2.1)
@@ -326,12 +342,15 @@ theorem inv_env (hi : Inv pid c) (he : Env pid c c') : Inv pid c' := by
     have I := hi.farm f hf'
     have E := fe f hf'
     obtain ⟨A, hA, o1, o2⟩ := I.auth
-    obtain ⟨hs1, -, hs3, -⟩ := he.held _ I.svHeld
-    obtain ⟨hr1, -, hr3, -⟩ := he.held _ I.rvHeld
+    obtain ⟨hs1, -, hs3⟩ := he.held _ I.svHeld
+    obtain ⟨hr1, -, hr3⟩ := he.held _ I.rvHeld
     refine ⟨by rw [E.sv, E.rv]; exact I.vaultsNe, by rw [E.sv]; exact hs1, by rw [E.rv]; exact hr1,
       ⟨A, by rw [E.bump]; exact hA, by rw [E.sv, hs3]; exact o1, by rw [E.rv, hr3]; exact o2⟩,
       by rw [E.scale]; exact I.scale, by rw [E.start, E.last]; exact I.start_le,
-      by rw [E.last, E.end_]; exact I.le_end, fun ps hn hps => ?_, fun ps hn hps => ?_⟩
+      by rw [E.last, E.end_]; exact I.le_end, fun ps hn hps => ?_, fun ps hn hps => ?_,
+      by rw [E.rv]; exact (he.kept _ I.rvHeld I.rvMint).1,
+      I.svMint.elim (fun z => Or.inl (by rw [E.total]; exact z))
+        (fun m => Or.inr (by rw [E.sv]; exact (he.kept _ I.svHeld m).1))⟩
     · rw [E.total, sum_map_congr (g := fun p => qAmt (c p)) fun q hq => (pe q (posOf f q (hps q hq)).1).amt]
       exact I.staked ps hn fun q hq => posOf f q (hps q hq)
     · rw [E.scale, E.acc, E.paid, E.carry, E.rate, E.last, E.start,
@@ -353,15 +372,32 @@ theorem inv_env (hi : Inv pid c) (he : Env pid c c') : Inv pid c' := by
     have e2 : (fs.map fun f => aFunded (c' f) - aPaid (c' f)).sum = (fs.map fun f => aFunded (c f) - aPaid (c f)).sum :=
       sum_map_congr fun f hf => by rw [(fe f (h2' f hf).1).funded, (fe f (h2' f hf).1).paid]
     rw [e1, e2]
-    -- the balance does not go down: `v` is a vault of some farm, or both lists are empty
-    rcases ps with _ | ⟨p, ps'⟩
-    · rcases fs with _ | ⟨f, fs'⟩
-      · exact Nat.zero_le _
-      · obtain ⟨a, b⟩ := h2' f (List.mem_cons_self ..)
-        have := (he.held v (b ▸ (hi.farm f a).rvHeld)).2.2.2
+    -- the balance does not go down where the vault's mint is allowed; where it is not, nothing is claimed of it
+    by_cases hk : MintAllowed c v
+    · rcases ps with _ | ⟨p, ps'⟩
+      · rcases fs with _ | ⟨f, fs'⟩
+        · exact Nat.zero_le _
+        · obtain ⟨a, b⟩ := h2' f (List.mem_cons_self ..)
+          have := (he.kept v (b ▸ (hi.farm f a).rvHeld) hk).2
+          omega
+      · obtain ⟨a, b⟩ := h1' p (List.mem_cons_self ..)
+        have := (he.kept v (b ▸ (hi.farm _ (hi.posFarm p a)).svHeld) hk).2
         omega
-    · obtain ⟨a, b⟩ := h1' p (List.mem_cons_self ..)
-      have := (he.held v (b ▸ (hi.farm _ (hi.posFarm p a)).svHeld)).2.2.2
+    · have z1 : (ps.map fun p => qAmt (c p)).sum = 0 := by
+        rw [sum_map_congr (g := fun _ => 0) fun q hq => ?_]
+        · exact sum_map_zero ps
+        · obtain ⟨a, b⟩ := h1' q hq
+          have If := hi.farm _ (hi.posFarm q a)
+          have z : aTotal (c ((c q).key 8)) = 0 := If.svMint.resolve_right (fun m => hk (b ▸ m))
+          have := If.staked [q] (List.nodup_cons.mpr ⟨by simp, List.nodup_nil⟩) (fun r hr => by
+            rw [List.mem_singleton.mp hr]; exact ⟨a, rfl⟩)
+          simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at this
+          omega
+      have z2 : (fs.map fun f => aFunded (c f) - aPaid (c f)).sum = 0 := by
+        rcases fs with _ | ⟨f, fs'⟩
+        · rfl
+        · obtain ⟨a, b⟩ := h2' f (List.mem_cons_self ..)
+          exact absurd (b ▸ (hi.farm f a).rvMint) hk
       omega
 
 end
@@ -380,6 +416,7 @@ structure Touch (pid : Key) (c c' : Chain) (f p t v : Key) : Prop where
   held : ∀ k, Sealed pid (c k) → Sealed pid (c' k) ∧ tokenOwner (c' k) = tokenOwner (c k) ∧ tokenMint (c' k) = tokenMint (c k)
   heldW : ∀ k, Held pid (c k) → Held pid (c' k) ∧ tokenMint (c' k) = tokenMint (c k)
   amount : ∀ k, k ≠ t → k ≠ v → 165 ≤ (c k).len → tokenAmount (c' k) = tokenAmount (c k)
+  allowed : ∀ k, Sealed pid (c k) → MintAllowed c k → MintAllowed c' k
 
 theorem touch_of {pid : Key} {c c' : Chain} {f p t v A : Key} {amt : Nat} {rsF : List (Nat × Nat)}
     (hf : (c f).len = 152) (hf' : SameExcept (c' f) (c f) rsF)
@@ -411,8 +448,31 @@ theorem touch_of {pid : Key} {c c' : Chain} {f p t v A : Key} {amt : Nat} {rsF :
     have e1 : k ≠ f := fun e => by rw [e, hf] at l; exact absurd l (by decide)
     have e2 : k ≠ p := fun e => by rw [e, hp] at l; exact absurd l (by decide)
     exact heldW_of_same (SameExcept.of_same (rest k e1 e2 e3 e4) []) (by simp) hk
-  refine ⟨fun k e1 => ?_, fun k hk => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fS, pS, fun k hk => ?_, hW,
-    fun k h1 h2 hl => ?_⟩
+  have hH : ∀ k, Sealed pid (c k) → Sealed pid (c' k) ∧ tokenOwner (c' k) = tokenOwner (c k) ∧
+      tokenMint (c' k) = tokenMint (c k) := fun k hk => by
+    by_cases e3 : k = t
+    · subst e3; exact held_of_same st (by simp) hk
+    by_cases e4 : k = v
+    · subst e4; exact held_of_same sv (by simp) hk
+    have e1 : k ≠ f := fun e => nh hf (by decide) (e ▸ hk)
+    have e2 : k ≠ p := fun e => nh hp (by decide) (e ▸ hk)
+    exact held_of_same (SameExcept.of_same (rest k e1 e2 e3 e4) []) (by simp) hk
+  -- an account's extension list is not changed: records are too short to hold one, a balance is not part of one
+  have mOk : ∀ M, Mint2022Ok (c M).data (c M).len → Mint2022Ok (c' M).data (c' M).len := fun M h => by
+    by_cases e1 : M = f
+    · subst e1; exact Mint2022Ok.short (by rw [hf'.2.1, hf]; decide)
+    by_cases e2 : M = p
+    · subst e2; exact Mint2022Ok.short (by rw [hp']; decide)
+    by_cases e3 : M = t
+    · subst e3; exact allowed_of_same st (by simp) h
+    by_cases e4 : M = v
+    · subst e4; exact allowed_of_same sv (by simp) h
+    exact allowed_of_same (SameExcept.of_same (rest M e1 e2 e3 e4) []) (by simp) h
+  refine ⟨fun k e1 => ?_, fun k hk => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fS, pS, hH, hW,
+    fun k h1 h2 hl => ?_, fun k hk hm => by
+      unfold MintAllowed at hm ⊢
+      have e : (c' k).key 0 = (c k).key 0 := (hH k hk).2.2
+      rw [e]; exact mOk _ hm⟩
   · by_cases e2 : k = p
     · subst e2; exact ⟨fun h => absurd h (nf hp' (by decide)), fun h => absurd h (nf hp (by decide))⟩
     by_cases e3 : k = t
@@ -435,13 +495,6 @@ theorem touch_of {pid : Key} {c c' : Chain} {f p t v A : Key} {amt : Nat} {rsF :
     have e3 : q ≠ t := fun e => npT ht (e ▸ hq)
     have e4 : q ≠ v := fun e => npT hv (e ▸ hq)
     exact posEq_of_same (rest q e1 hqp e3 e4) ((rest q e1 hqp e3 e4).2.1.trans hq.2.1)
-  · by_cases e3 : k = t
-    · subst e3; exact held_of_same st (by simp) hk
-    by_cases e4 : k = v
-    · subst e4; exact held_of_same sv (by simp) hk
-    have e1 : k ≠ f := fun e => nh hf (by decide) (e ▸ hk)
-    have e2 : k ≠ p := fun e => nh hp (by decide) (e ▸ hk)
-    exact held_of_same (SameExcept.of_same (rest k e1 e2 e3 e4) []) (by simp) hk
   · have e1 : k ≠ f := fun e => by rw [e, hf] at hl; exact absurd hl (by decide)
     have e2 : k ≠ p := fun e => by rw [e, hp] at hl; exact absurd hl (by decide)
     exact amount_of_same (rest k e1 e2 h1 h2) hl
@@ -471,7 +524,10 @@ theorem farmInv_other (T : Touch pid c c' f p t v) (hpf : ∀ g, g ≠ f → ¬ 
   refine ⟨by rw [E.sv, E.rv]; exact I.vaultsNe, by rw [E.sv]; exact hs1, by rw [E.rv]; exact hr1,
     ⟨A, by rw [E.bump]; exact hA, by rw [E.sv, hs2]; exact o1, by rw [E.rv, hr2]; exact o2⟩,
     by rw [E.scale]; exact I.scale, by rw [E.start, E.last]; exact I.start_le,
-    by rw [E.last, E.end_]; exact I.le_end, fun ps hn hps => ?_, fun ps hn hps => ?_⟩
+    by rw [E.last, E.end_]; exact I.le_end, fun ps hn hps => ?_, fun ps hn hps => ?_,
+    by rw [E.rv]; exact T.allowed _ I.rvHeld I.rvMint,
+    I.svMint.elim (fun z => Or.inl (by rw [E.total]; exact z))
+      (fun m => Or.inr (by rw [E.sv]; exact T.allowed _ I.svHeld m))⟩
   · rw [E.total, sum_map_congr (g := fun q => qAmt (c q)) fun q hq => (posOf q (hps q hq)).2.amt]
     exact I.staked ps hn fun q hq => (posOf q (hps q hq)).1
   · rw [E.scale, E.acc, E.paid, E.carry, E.rate, E.last, E.start,

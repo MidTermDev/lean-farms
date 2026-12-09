@@ -22,15 +22,16 @@ theorem u16At_view (s : SvmState) (d o : UInt64) : u16At (fun i => s.mem (d + i)
 theorem u16_toUInt64_le (x : UInt16) : x.toUInt64.toNat ≤ 65535 := by
   have := x.toNat_lt; simp only [UInt16.toNat_toUInt64]; omega
 
-/-- The allow-list reads only the bytes below the length. -/
-theorem extsAllowed_congr {d d' : UInt64 → UInt8} {len : UInt64} (h : ∀ i : UInt64, i < len → d i = d' i) :
-    ∀ (n : Nat) (off : UInt64), off.toNat + n * 65539 < 2 ^ 63 →
+/-- The allow-list reads only the bytes from where it starts to the length. -/
+theorem extsAllowed_congr_from {d d' : UInt64 → UInt8} {len : UInt64} {lo : Nat}
+    (h : ∀ i : UInt64, lo ≤ i.toNat → i < len → d i = d' i) :
+    ∀ (n : Nat) (off : UInt64), lo ≤ off.toNat → off.toNat + n * 65539 < 2 ^ 63 →
       extsAllowed d len n off = extsAllowed d' len n off := by
   intro n
   induction n with
-  | zero => intro off _; rfl
+  | zero => intro off _ _; rfl
   | succ n ih =>
-    intro off hb
+    intro off hlo hb
     unfold extsAllowed
     by_cases hlt : len < off + 4
     · simp only [hlt, ite_true]
@@ -38,7 +39,7 @@ theorem extsAllowed_congr {d d' : UInt64 → UInt8} {len : UInt64} (h : ∀ i : 
       have hle : off.toNat + 4 ≤ len.toNat := by
         have := (Nat.not_lt.mp (fun hh => hlt (UInt64.lt_iff_toNat_lt.mpr hh))); omega
       have b : ∀ k : UInt64, k.toNat < 4 → d (off + k) = d' (off + k) := fun k hk =>
-        h _ (UInt64.lt_iff_toNat_lt.mpr (by rw [UInt64.toNat_add]; omega))
+        h _ (by rw [UInt64.toNat_add]; omega) (UInt64.lt_iff_toNat_lt.mpr (by rw [UInt64.toNat_add]; omega))
       have u0 : u16At d off = u16At d' off := by
         unfold u16At SvmState.readU16
         have b0 := b 0 (by decide); rw [UInt64.add_zero] at b0
@@ -48,7 +49,25 @@ theorem extsAllowed_congr {d d' : UInt64 → UInt8} {len : UInt64} (h : ∀ i : 
         have b3 := b 3 (by decide)
         simp only [UInt64.add_assoc, UInt64.reduceAdd, b 2 (by decide), b3]
       have hl := u16_toUInt64_le (u16At d' (off + 2))
-      rw [u0, u2, ih _ (by rw [UInt64.toNat_add, e4]; omega)]
+      rw [u0, u2, ih _ (by rw [UInt64.toNat_add, e4]; omega) (by rw [UInt64.toNat_add, e4]; omega)]
+
+/-- The allow-list reads only the bytes below the length. -/
+theorem extsAllowed_congr {d d' : UInt64 → UInt8} {len : UInt64} (h : ∀ i : UInt64, i < len → d i = d' i) :
+    ∀ (n : Nat) (off : UInt64), off.toNat + n * 65539 < 2 ^ 63 →
+      extsAllowed d len n off = extsAllowed d' len n off :=
+  fun n off hb => extsAllowed_congr_from (lo := 0) (fun i _ hi => h i hi) n off (Nat.zero_le _) hb
+
+/-- An account shorter than 170 bytes lists no extension: it is allowed. -/
+theorem Mint2022Ok.short {d : UInt64 → UInt8} {len : UInt64} (h : len.toNat < 170) : Mint2022Ok d len := by
+  unfold Mint2022Ok extsAllowed
+  have : len < 166 + 4 := UInt64.lt_iff_toNat_lt.mpr h
+  simp only [this, ite_true]
+
+/-- The allow-list reads only the bytes from 166 on. -/
+theorem Mint2022Ok.congr_from {d d' : UInt64 → UInt8} {len : UInt64}
+    (h : ∀ i : UInt64, 166 ≤ i.toNat → i < len → d i = d' i) (hp : Mint2022Ok d len) : Mint2022Ok d' len := by
+  unfold Mint2022Ok at hp ⊢
+  rw [← extsAllowed_congr_from h 8 166 (by decide) (by decide)]; exact hp
 
 theorem Mint2022Ok.congr {d d' : UInt64 → UInt8} {len : UInt64} (h : ∀ i : UInt64, i < len → d i = d' i)
     (hp : Mint2022Ok d len) : Mint2022Ok d' len := by
@@ -81,11 +100,11 @@ theorem Plain.le {p : Prop} {d : UInt64 → UInt8} {len : UInt64} (hp : Plain p 
     165 ≤ len.toNat ∧ len.toNat ≤ 170 := by
   rcases hp with e | ⟨-, e, -⟩ <;> rw [e] <;> decide
 
-/-- The token program at `tp` and the mint a transfer names: SPL Token with any mint, or Token-2022 with a mint
-whose extensions are all allowed. What `checkToken` establishes. -/
+/-- The token program at `tp` and the mint a transfer names: SPL Token or Token-2022, and a mint whose extensions
+are all allowed (an SPL Token mint lists none). What `checkToken` establishes. -/
 def TokOk (s : SvmState) (tp mint : AccountView) : Prop :=
-  key s (tp + 8) = tokenProgramKey ∨
-  (key s (tp + 8) = token2022Key ∧ Mint2022Ok (fun i => s.mem (mint + 88 + i)) (s.readU64 (mint + 80)))
+  (key s (tp + 8) = tokenProgramKey ∨ key s (tp + 8) = token2022Key) ∧
+  Mint2022Ok (fun i => s.mem (mint + 88 + i)) (s.readU64 (mint + 80))
 
 /-- What a successful `TransferChecked` of `amt` from `src` to `dst` checked and did, in terms of the state `s`
 the instruction began in: both are token accounts of the mint, the source's owner is `auth`, the source held
@@ -157,7 +176,7 @@ theorem tokOk_at_call (hf : Frame s t s.stackSp ws) (hsp' : t.stackSp.toNat ≤ 
     (cdata : ∀ w ∈ ws, mint.toNat + 88 + (s.readU64 (mint + 80)).toNat ≤ w.1.toNat ∨ w.1.toNat + w.2 ≤ mint.toNat)
     (hok : TokOk s tp mint) :
     (key t (tp + 8) = tokenProgramKey ∨ key t (tp + 8) = token2022Key) ∧
-    (key t (tp + 8) = token2022Key → ∀ m : Mem, (∀ x : UInt64, t.stackSp.toNat ≤ x.toNat → m x = t.mem x) →
+    (∀ m : Mem, (∀ x : UInt64, t.stackSp.toNat ≤ x.toNat → m x = t.mem x) →
       Mint2022Ok (fun i => m (mint + 88 + i)) (t.readU64 (mint + 80))) := by
   obtain ⟨ht1, ht2⟩ := htp; obtain ⟨hm1, hm2⟩ := hmint
   have et : (tp + 8).toNat = tp.toNat + 8 := by addr
@@ -165,9 +184,8 @@ theorem tokOk_at_call (hf : Frame s t s.stackSp ws) (hsp' : t.stackSp.toNat ≤ 
   have ek : key t (tp + 8) = key s (tp + 8) := hf.key (by omega) (by omega) (ctp.sub (by omega) (by omega))
   have el : t.readU64 (mint + 80) = s.readU64 (mint + 80) := hf.read64 (by omega) (by omega) (cmint.sub (by omega) (by omega))
   rw [ek, el]
-  have ne : tokenProgramKey ≠ token2022Key := by decide
-  refine ⟨hok.elim Or.inl (fun h => Or.inr h.1), fun h2 m hm => ?_⟩
-  obtain ⟨-, hall⟩ := hok.resolve_left (fun h1 => ne (h1.symm.trans h2))
+  refine ⟨hok.1, fun m hm => ?_⟩
+  have hall := hok.2
   unfold Mint2022Ok at hall ⊢
   rw [← hall]
   refine extsAllowed_congr (fun i hi => ?_) 8 166 (by decide)
@@ -185,7 +203,7 @@ theorem TokOk.frame (hf : Frame s t s.stackSp ws) (hsp' : t.stackSp.toNat ≤ s.
     (cdata : ∀ w ∈ ws, mint.toNat + 88 + (s.readU64 (mint + 80)).toNat ≤ w.1.toNat ∨ w.1.toNat + w.2 ≤ mint.toNat)
     (hok : TokOk s tp mint) : TokOk t tp mint := by
   obtain ⟨hk, hP⟩ := tokOk_at_call hf hsp' htp hmint ctp cmint hlen cdata hok
-  exact hk.elim Or.inl (fun h2 => Or.inr ⟨h2, hP h2 t.mem (fun _ _ => rfl)⟩)
+  exact ⟨hk, hP t.mem (fun _ _ => rfl)⟩
 
 /-- `tokenTransferChecked`, after `checkToken`, made in a state `t` that differs from `s` by stack taken and the
 ranges `ws` stored. -/
@@ -218,7 +236,7 @@ theorem transfer_frame
     · exact tokenTransferChecked_ok (P := fun _ _ _ => True) hsp (htp.mono hsp') (hsrc.mono hsp')
         (hmint.mono hsp') (hdst.mono hsp') (hauth.mono hsp') (hh ▸ hT) hk hap' hmax' (fun _ _ => trivial) h
     · exact tokenTransferChecked_ok hsp (htp.mono hsp') (hsrc.mono hsp') (hmint.mono hsp') (hdst.mono hsp')
-        (hauth.mono hsp') (hh ▸ hT2) hk hap' hmax' (hP2 hk) h
+        (hauth.mono hsp') (hh ▸ hT2) hk hap' hmax' hP2 h
   obtain ⟨hmv, hsp2, hh2⟩ := key
   refine ⟨moved_back hf hsrc hmint hdst hauth csrc cmint cdst cauth hmv,
     (frame_of_moved hmv hs2 hd2).weaken hsp' (fun _ hw => hw), ?_, hh2.trans hh⟩
@@ -268,7 +286,7 @@ theorem transferSigned_frame {tag : UInt32} {keySeed : Ptr} {bump : UInt8}
         (hmint.mono hsp') (hdst.mono hsp') (hauth.mono hsp') (hks.mono hsp') (hh ▸ hT) hk hap' hmax'
         (fun _ _ => trivial) h
     · exact tokenTransferCheckedSigned_ok hsp (htp.mono hsp') (hsrc.mono hsp') (hmint.mono hsp')
-        (hdst.mono hsp') (hauth.mono hsp') (hks.mono hsp') (hh ▸ hT2) hk hap' hmax' (hP2 hk) h
+        (hdst.mono hsp') (hauth.mono hsp') (hks.mono hsp') (hh ▸ hT2) hk hap' hmax' hP2 h
   obtain ⟨hmv, hpda, hsp2, hh2⟩ := key
   refine ⟨moved_back hf hsrc hmint hdst hauth csrc cmint cdst cauth hmv,
     (frame_of_moved hmv hs2 hd2).weaken hsp' (fun _ hw => hw), fun cs pid hA hns => ?_, ?_, hh2.trans hh⟩
