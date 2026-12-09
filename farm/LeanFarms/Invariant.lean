@@ -78,8 +78,8 @@ theorem posMagic_ne : posMagic ≠ 0 := by decide
 /-- What holds of a farm. -/
 structure FarmInv (pid : Key) (c : Chain) (f : Key) : Prop where
   vaultsNe : (c f).key 16 ≠ (c f).key 48
-  svHeld : Held pid (c ((c f).key 16))
-  rvHeld : Held pid (c ((c f).key 48))
+  svHeld : Sealed pid (c ((c f).key 16))
+  rvHeld : Sealed pid (c ((c f).key 48))
   auth : ∃ A : Key, createProgramAddress [tagBytes tagAuth, f, ⟨#[(c f).u8 8]⟩] pid = some A ∧
     tokenOwner (c ((c f).key 16)) = A ∧ tokenOwner (c ((c f).key 48)) = A
   scale : 0 < aScale (c f)
@@ -224,8 +224,8 @@ theorem PosEq.tri {a b : Account} (h : PosEq a b) : tri a = tri b := by
 
 /-- A token account that is the same: held as before, with the same owner, mint and balance. -/
 theorem held_of_same {pid : Key} {a b : Account} {rs : List (Nat × Nat)} (h : SameExcept a b rs)
-    (hr : ∀ r ∈ rs, r = (64, 8)) (hb : Held pid b) :
-    Held pid a ∧ tokenOwner a = tokenOwner b ∧ tokenMint a = tokenMint b := by
+    (hr : ∀ r ∈ rs, r = (64, 8)) (hb : Sealed pid b) :
+    Sealed pid a ∧ tokenOwner a = tokenOwner b ∧ tokenMint a = tokenMint b := by
   obtain ⟨⟨ho, hl, hs⟩, hp, hd, hc⟩ := hb
   have hl' : a.len = 165 := h.2.1.trans hl
   have r : ∀ (o : UInt64) (n : Nat), (o.toNat + n ≤ 64 ∨ 72 ≤ o.toNat) → ∀ r ∈ rs, o.toNat + n ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat :=
@@ -236,6 +236,18 @@ theorem held_of_same {pid : Key} {a b : Account} {rs : List (Nat × Nat)} (h : S
   · rw [h.f8 hl' 108 (by decide) (r _ _ (by decide))]; exact hs
   · rw [h.f32 hl' 72 (by decide) (r _ _ (by decide))]; exact hd
   · rw [h.f32 hl' 129 (by decide) (r _ _ (by decide))]; exact hc
+
+/-- The same for any token account the program holds, with or without a delegate. -/
+theorem heldW_of_same {pid : Key} {a b : Account} {rs : List (Nat × Nat)} (h : SameExcept a b rs)
+    (hr : ∀ r ∈ rs, r = (64, 8)) (hb : Held pid b) : Held pid a ∧ tokenMint a = tokenMint b := by
+  obtain ⟨⟨ho, hl, hs⟩, hp⟩ := hb
+  have hl' : a.len = 165 := h.2.1.trans hl
+  have r : ∀ (o : UInt64) (n : Nat), (o.toNat + n ≤ 64 ∨ 72 ≤ o.toNat) → ∀ r ∈ rs, o.toNat + n ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat :=
+    fun o n hh r' hin => by rw [hr r' hin]; exact hh
+  have e1 : tokenOwner a = tokenOwner b := h.fkey hl' 32 (by decide) (r _ _ (by decide))
+  have e2 : tokenMint a = tokenMint b := h.fkey hl' 0 (by decide) (r _ _ (by decide))
+  refine ⟨⟨⟨h.1.trans ho, hl', ?_⟩, e1 ▸ hp⟩, e2⟩
+  rw [h.f8 hl' 108 (by decide) (r _ _ (by decide))]; exact hs
 
 theorem amount_of_same {a b : Account} (h : a.Same b) (hl : b.len = 165) : tokenAmount a = tokenAmount b := by
   unfold tokenAmount; rw [(SameExcept.of_same h []).f64 (h.2.1.trans hl) 64]
@@ -333,7 +345,8 @@ structure Touch (pid : Key) (c c' : Chain) (f p t v : Key) : Prop where
   posEq : ∀ q, PosAcc pid (c q) → q ≠ p → PosEq (c' q) (c q)
   farmSame : ∀ g, FarmAcc pid (c g) → g ≠ f → (c' g).Same (c g)
   posSame : ∀ q, PosAcc pid (c q) → q ≠ p → (c' q).Same (c q)
-  held : ∀ k, Held pid (c k) → Held pid (c' k) ∧ tokenOwner (c' k) = tokenOwner (c k) ∧ tokenMint (c' k) = tokenMint (c k)
+  held : ∀ k, Sealed pid (c k) → Sealed pid (c' k) ∧ tokenOwner (c' k) = tokenOwner (c k) ∧ tokenMint (c' k) = tokenMint (c k)
+  heldW : ∀ k, Held pid (c k) → Held pid (c' k) ∧ tokenMint (c' k) = tokenMint (c k)
   amount : ∀ k, k ≠ t → k ≠ v → (c k).len = 165 → tokenAmount (c' k) = tokenAmount (c k)
 
 theorem touch_of {pid : Key} {c c' : Chain} {f p t v A : Key} {amt : Nat} {rsF : List (Nat × Nat)}
@@ -345,14 +358,23 @@ theorem touch_of {pid : Key} {c c' : Chain} {f p t v A : Key} {amt : Nat} {rsF :
   have sv : SameExcept (c' v) (c v) [(64, 8)] := mv.elim (fun m => m.dst) (fun m => m.src)
   have nf : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 152 → ¬ FarmAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
   have np : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 96 → ¬ PosAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
-  have nh : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 165 → ¬ Held pid a := fun h1 h2 h => h2 (h1 ▸ h.1.2.1)
+  have nh : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 165 → ¬ Sealed pid a := fun h1 h2 h => h2 (h1 ▸ h.1.2.1)
   have fS : ∀ g, FarmAcc pid (c g) → g ≠ f → (c' g).Same (c g) := fun g hg hgf =>
     rest g hgf (fun e => nf hp (by decide) (e ▸ hg)) (fun e => nf ht (by decide) (e ▸ hg))
       (fun e => nf hv (by decide) (e ▸ hg))
   have pS : ∀ q, PosAcc pid (c q) → q ≠ p → (c' q).Same (c q) := fun q hq hqp =>
     rest q (fun e => np hf (by decide) (e ▸ hq)) hqp (fun e => np ht (by decide) (e ▸ hq))
       (fun e => np hv (by decide) (e ▸ hq))
-  refine ⟨fun k e1 => ?_, fun k hk => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fS, pS, fun k hk => ?_,
+  have hW : ∀ k, Held pid (c k) → Held pid (c' k) ∧ tokenMint (c' k) = tokenMint (c k) := fun k hk => by
+    have l : (c k).len = 165 := hk.1.2.1
+    by_cases e3 : k = t
+    · subst e3; exact heldW_of_same st (by simp) hk
+    by_cases e4 : k = v
+    · subst e4; exact heldW_of_same sv (by simp) hk
+    have e1 : k ≠ f := fun e => by rw [e, hf] at l; exact absurd l (by decide)
+    have e2 : k ≠ p := fun e => by rw [e, hp] at l; exact absurd l (by decide)
+    exact heldW_of_same (SameExcept.of_same (rest k e1 e2 e3 e4) []) (by simp) hk
+  refine ⟨fun k e1 => ?_, fun k hk => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fS, pS, fun k hk => ?_, hW,
     fun k h1 h2 hl => ?_⟩
   · by_cases e2 : k = p
     · subst e2; exact ⟨fun h => absurd h (nf hp' (by decide)), fun h => absurd h (nf hp (by decide))⟩

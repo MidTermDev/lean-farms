@@ -1,13 +1,15 @@
 import FarmSafety.Chain
 
 /-!
-# Farm Safety Standard v1: the slots
+# Farm Safety Standard v1.1: the slots
 
 Each slot `Pn sem A` is a statement about a whole program `sem` (`ofBuild` of a build's instruction words, or
 `ofSource` of a Lean source) and an adapter `A`. Every slot speaks of EVERY step of the program: any instruction
-data, any accounts, any signers, from any chain that can come about (`Reach`). And the slots about custody speak
-of EVERY token account the program holds (`Held`: an SPL Token account whose token owner is an address derived
-from the program), whether or not the adapter names it.
+data, any accounts, any signers, from any chain that can come about (`Reach`). The slots about custody speak of
+EVERY token account the program holds (`Held`: an SPL Token account whose token owner is an address derived from
+the program), whether or not the adapter names it. `P6` says the program moves nothing else: no step changes
+the lamports, the owner or the length of any account. `P7` says how rewards reach positions: through one figure
+per farm, in proportion to stake.
 
 The adapter says only where the program's records keep what the slots read: which accounts are farms and
 positions (owned by the program, with a tag and a length), where a position keeps its farm, its owner and its
@@ -41,6 +43,12 @@ structure Adapter where
   /-- The reward a farm was funded with, and what it has paid out, from its record. -/
   funded : Account → Nat
   paid : Account → Nat
+  /-- How `owed` is made up (P7): a position's settled rewards and its mark, from its record; a farm's reward per
+  staked unit at a clock slot and the scale that figure is in, from its record. -/
+  settled : Account → Nat
+  mark : Account → Nat
+  perUnit : Account → UInt64 → Nat
+  scale : Account → Nat
   /-- The instruction that returns a position's whole stake: its data, and which of its accounts (by index; the
   first `exitCount` are used) are the farm, the position, the position's owner, the token account the stake goes to,
   the stake vault, the stake mint, the vault's authority and the token program. -/
@@ -102,21 +110,23 @@ def P1 (sem : Sem) (A : Adapter) : Prop :=
 
 /-- **P2, custody.** In every step of the program:
 
-* every token account the program holds stays one it holds, of the same mint (no step gives one away, sets a
-  delegate or a close authority on it, or closes it);
+* every token account the program holds stays one it holds, of the same mint, and one without delegate and close
+  authority (`Sealed`) stays without (no step gives one away, sets a delegate or a close authority on it, or
+  closes it);
 * whatever leaves a token account the program holds leaves against the claim of a position whose owner signed
   the step: that position's claim on that account goes down by at least as much;
-* whatever the step takes from any other token account arrives, all of it, in a token account the program holds,
-  and either is added to the stake of a position of the signer whose farm's stake vault that account is, or is
+* whatever the step takes from any other token account arrives, all of it, in a sealed token account the program
+  holds, and either is added to the stake of a position of the signer whose farm's stake vault that account is, or is
   the funded amount of a farm this step opens whose reward vault that account is. -/
 def P2 (sem : Sem) (A : Adapter) : Prop :=
   ∀ (pid : Key) (c c' : Chain) (sg : Key → Prop) (slot : UInt64), Reach sem pid c → Step sem pid sg slot c c' →
-    (∀ v, Held pid (c v) → Held pid (c' v) ∧ tokenMint (c' v) = tokenMint (c v)) ∧
+    (∀ v, Held pid (c v) → Held pid (c' v) ∧ tokenMint (c' v) = tokenMint (c v) ∧
+      (Sealed pid (c v) → Sealed pid (c' v))) ∧
     (∀ v, Held pid (c v) → tokenAmount (c' v) < tokenAmount (c v) →
       ∃ p, IsPos A pid c p ∧ sg (ownerOf A c p) ∧
         (tokenAmount (c v) - tokenAmount (c' v)) + claimOn A c' slot v p ≤ claimOn A c slot v p) ∧
     (∀ t, IsToken (c t) → ¬ Held pid (c t) → tokenAmount (c' t) < tokenAmount (c t) →
-      ∃ v, Held pid (c' v) ∧ tokenAmount (c' v) = tokenAmount (c v) + (tokenAmount (c t) - tokenAmount (c' t)) ∧
+      ∃ v, Sealed pid (c' v) ∧ tokenAmount (c' v) = tokenAmount (c v) + (tokenAmount (c t) - tokenAmount (c' t)) ∧
         ((∃ p, IsPos A pid c' p ∧ sg (ownerOf A c' p) ∧ stakeVault A c' (farmOf A c' p) = v ∧
             (IsPos A pid c p → stakeOf A c' p = stakeOf A c p + (tokenAmount (c t) - tokenAmount (c' t))) ∧
             (¬ IsPos A pid c p → stakeOf A c' p = tokenAmount (c t) - tokenAmount (c' t))) ∨
@@ -135,8 +145,8 @@ def P3 (sem : Sem) (A : Adapter) : Prop :=
 * On every chain that can come about, for every farm, every clock slot and every list of distinct positions of
   that farm: what the farm has paid plus what those positions are owed at that slot is at most what it was funded
   with.
-* The funding is real: the step that makes an account a farm leaves its `paid` at 0, its reward vault held by the
-  program, and that vault's balance up by exactly its funded amount.
+* The funding is real: the step that makes an account a farm leaves its `paid` at 0, its reward vault a sealed
+  token account the program holds, and that vault's balance up by exactly its funded amount.
 * The count is honest: `paid` never goes down, and whatever leaves a token account the program holds is either
   the stake of a position (which goes down by exactly that) leaving its farm's stake vault, or a payment from a
   farm's reward vault that its `paid` goes up by exactly. -/
@@ -147,7 +157,7 @@ def P5 (sem : Sem) (A : Adapter) : Prop :=
       A.paid (c f) + (ps.map (owedTo A c slot)).sum ≤ A.funded (c f)) ∧
     (∀ (c c' : Chain) (sg : Key → Prop) (slot : UInt64), Reach sem pid c → Step sem pid sg slot c c' →
       (∀ f, ¬ IsFarm A pid c f → IsFarm A pid c' f →
-        A.paid (c' f) = 0 ∧ Held pid (c' (rewardVault A c' f)) ∧
+        A.paid (c' f) = 0 ∧ Sealed pid (c' (rewardVault A c' f)) ∧
         tokenAmount (c' (rewardVault A c' f)) = tokenAmount (c (rewardVault A c' f)) + A.funded (c' f)) ∧
       (∀ f, IsFarm A pid c f → A.paid (c f) ≤ A.paid (c' f)) ∧
       (∀ v, Held pid (c v) → tokenAmount (c' v) < tokenAmount (c v) →
@@ -156,6 +166,41 @@ def P5 (sem : Sem) (A : Adapter) : Prop :=
               stakeOf A c p = stakeOf A c' p + (tokenAmount (c v) - tokenAmount (c' v))) ∨
            (rewardVault A c (farmOf A c p) = v ∧
               A.paid (c' (farmOf A c p)) = A.paid (c (farmOf A c p)) + (tokenAmount (c v) - tokenAmount (c' v))))))
+
+/-- **P6, nothing else is moved.** In every step of the program, on any input: no account's lamports change, no
+account's owner changes, and no account's data length changes.
+
+The model assumes nothing of a call to any program but SPL Token's `TransferChecked` (not of the System program,
+not of Token-2022, not of any other instruction of SPL Token): such a call may change the lamports of every
+account it is given writable. So a program that makes one with a writable account cannot have this slot, and a
+program that has it moves value in one way only: `TransferChecked` between SPL Token accounts. It holds no SOL it
+can move, and nothing in Token-2022. -/
+def P6 (sem : Sem) (_A : Adapter) : Prop :=
+  ∀ (pid : Key) (c c' : Chain) (sg : Key → Prop) (slot : UInt64), Reach sem pid c → Step sem pid sg slot c c' →
+    ∀ k, (c' k).lamports = (c k).lamports ∧ (c' k).owner = (c k).owner ∧ (c' k).len = (c k).len
+
+/-- **P7, rewards per staked unit.**
+
+* The form: what a position is owed is its settled rewards plus its stake times the rise, since its mark, of ONE
+  figure of its farm (the reward per staked unit at that slot), divided by the farm's scale and rounded down. Every
+  position of a farm is measured against the same figure: rewards accrue to stakes in proportion, each rounded in
+  the vault's favour.
+* In every step, a position that was there before either keeps its farm, its stake, its mark and its settled
+  rewards, or is owed at that slot no more than before. So no step rewrites a position's record in its favour.
+* A position that a step brings into being is owed nothing at that slot.
+
+With P1 (nobody's record is rewritten against them) and P3 (no stake without tokens behind it), this leaves one
+way for rewards to reach a position: through the farm's one figure, in proportion to stake. How fast that figure
+rises, and when, is bounded by P5 and otherwise not fixed by this slot. -/
+def P7 (sem : Sem) (A : Adapter) : Prop :=
+  (∀ (f p : Account) (slot : UInt64),
+    A.owed f p slot = A.settled p + (p.u64 A.posAmountAt).toNat * (A.perUnit f slot - A.mark p) / A.scale f) ∧
+  ∀ (pid : Key) (c c' : Chain) (sg : Key → Prop) (slot : UInt64), Reach sem pid c → Step sem pid sg slot c c' →
+    (∀ p, IsPos A pid c p → IsPos A pid c' p →
+      (farmOf A c' p = farmOf A c p ∧ stakeOf A c' p = stakeOf A c p ∧ A.mark (c' p) = A.mark (c p) ∧
+        A.settled (c' p) = A.settled (c p)) ∨
+      owedTo A c' slot p ≤ owedTo A c slot p) ∧
+    (∀ p, ¬ IsPos A pid c p → IsPos A pid c' p → owedTo A c' slot p = 0)
 
 /-! ## P4 -/
 
@@ -239,6 +284,12 @@ theorem P3.of_build (h : P3 (ofSource src) A) : P3 (ofBuild p) A :=
 theorem P5.of_build (h : P5 (ofSource src) A) : P5 (ofBuild p) A :=
   fun pid => ⟨fun c hr => (h pid).1 c (hr.of_build href hne),
     fun c c' sg slot hr hs => (h pid).2 c c' sg slot (hr.of_build href hne) (hs.of_build href hne)⟩
+
+theorem P6.of_build (h : P6 (ofSource src) A) : P6 (ofBuild p) A :=
+  fun pid c c' sg slot hr hs => h pid c c' sg slot (hr.of_build href hne) (hs.of_build href hne)
+
+theorem P7.of_build (h : P7 (ofSource src) A) : P7 (ofBuild p) A :=
+  ⟨h.1, fun pid c c' sg slot hr hs => h.2 pid c c' sg slot (hr.of_build href hne) (hs.of_build href hne)⟩
 
 end
 

@@ -5,9 +5,9 @@ cannot do. It is meant as the first entry of the Lean Farms directory: a protoco
 
 * `LeanFarms/Program.lean`: the program (about 300 lines). It compiles to sBPF with
   [lean-svm](https://github.com/aeyakovenko/lean-svm) through [lean-solana-kit](https://github.com/MidTermDev/lean-solana-kit).
-* `standard/`: the Farm Safety Standard v1, five statements (P1 to P5) any farm can be checked against, and
+* `standard/`: the Farm Safety Standard v1.1, seven statements (P1 to P7) any farm can be checked against, and
   `standard/README.md`, which says what they mean, what they assume and what they do not cover.
-* `LeanFarms/*.lean`: the proofs that this farm's source meets all five.
+* `LeanFarms/*.lean`: the proofs that this farm's source meets all seven.
 * `tests/`: the program run in LiteSVM against the real SPL Token program.
 
 ## The farm
@@ -72,6 +72,8 @@ Of the **source** (`LeanFarms.entrypoint`), by Lean's kernel, on Lean's three st
 | `p3` | `Safety` | `FarmSafety.P3`: every token account holds at least what positions claim of it, stakes and rewards |
 | `p5` | `Safety` | `FarmSafety.P5`: a farm never pays or owes more than it was funded with, and the funding is a real deposit |
 | `p4` | `Exit` | `FarmSafety.P4`: an Exit signed by the position's owner succeeds and returns the whole stake, whatever the reward state holds |
+| `p6` | `Safety` | `FarmSafety.P6`: no step changes any account's lamports, owner or data length: the farm moves SPL tokens and nothing else |
+| `p7` | `Safety` | `FarmSafety.P7`: a position is owed its settled rewards plus its stake times the rise of the farm's one per-unit figure, rounded down; no step rewrites a position's record in its favour |
 
 `standard/README.md` lists what these assume: the model of the runtime's input, SPL Token's `TransferChecked` as
 the kit specifies it, the signer rule, what other programs can do to the program's accounts, and for P4 that the
@@ -81,7 +83,10 @@ token program does not refuse a valid transfer.
 
 * **The compiled program.** The theorems are about the Lean source. That `build/lean_farms.so` does what the
   source says is tested (`make test`), not proven: the kit's automatic prover (`make prove`) does not cope with a
-  program of this size (see `PROVING.md`). So today the farm's slots are proven at source level only.
+  program of this size (see `PROVING.md`). So today the farm's slots are proven at source level only. And P4
+  cannot be carried to a build at all by a refinement (it asks that a run exists).
 * That the source never fails with exit code 0 (needed to carry the slots to a build once it is proven).
 * That Stake, Claim and Open succeed when they should: only Exit's success is proven.
+* When rewards are released is fixed by this program (a rate per slot between two slots) but by no slot of the
+  standard: P7 fixes the shares, not the pace.
 * Anything about the tokens' prices or their mints' authorities, compute limits, or memory faults.
