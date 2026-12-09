@@ -14,7 +14,7 @@ variable {pid : Key} {c : Chain}
 /-- A token account that positions or farms name as their vault is one the program holds. -/
 theorem vault_held (hi : Inv pid c) {v : Key} {ps fs : List Key}
     (h1 : ∀ p ∈ ps, IsPosRec pid c p ∧ (c ((c p).key 8)).key 16 = v)
-    (h2 : ∀ f ∈ fs, IsFarm adapter pid c f ∧ (c f).key 48 = v) : (ps = [] ∧ fs = []) ∨ Held pid (c v) := by
+    (h2 : ∀ f ∈ fs, IsFarm adapter pid c f ∧ (c f).key 48 = v) : (ps = [] ∧ fs = []) ∨ Sealed pid (c v) := by
   rcases ps with _ | ⟨p, ps'⟩
   · rcases fs with _ | ⟨f, fs'⟩
     · exact Or.inl ⟨rfl, rfl⟩
@@ -391,7 +391,7 @@ theorem inv_stake {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
   have posOf : ∀ q, q ≠ p → PosOf pid c' f q → PosOf pid c f q := fun q hq ⟨h1, h2⟩ =>
     ⟨(T.posAcc q hq).mp h1, (key8 q ((T.posAcc q hq).mp h1) hq) ▸ h2⟩
   have pv : (c f).key 16 = v := h.vault.symm
-  have tNotHeld : ¬ Held pid (c t) := fun hh =>
+  have tNotHeld : ¬ Sealed pid (c t) := fun hh =>
     h.userKey ((h.move.owner (by rw [h.tokLen]; decide)) ▸ hh.2.1)
   -- the position before: nothing, or a position of this farm
   have prior : (priorOf (c p) = (0, 0, 0) ∧ ¬ PosAcc pid (c p)) ∨ (priorOf (c p) = tri (c p) ∧ PosOf pid c f p) := by
@@ -547,7 +547,7 @@ theorem inv_stake {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
 /-! ## Open -/
 
 /-- A vault under an address the program derives is a token account the program holds. -/
-theorem held_of_vault {pid : Key} {a : Account} {A : Key} (h : IsVault a A) (hA : IsPda pid A) : Held pid a := by
+theorem held_of_vault {pid : Key} {a : Account} {A : Key} (h : IsVault a A) (hA : IsPda pid A) : Sealed pid a := by
   obtain ⟨ho, hl, hk, hd, hs, -, hc⟩ := h
   exact ⟨⟨ho, hl, by rw [hs]; decide⟩, hk ▸ hA, hd, hc⟩
 
@@ -558,12 +558,20 @@ theorem touch_open {pid : Key} {c c' : Chain} {f t v A : Key} {amt : Nat} (hf : 
   have sv := mv.dst
   have nf : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 152 → ¬ FarmAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
   have np : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 96 → ¬ PosAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
-  have nh : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 165 → ¬ Held pid a := fun h1 h2 h => h2 (h1 ▸ h.1.2.1)
+  have nh : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 165 → ¬ Sealed pid a := fun h1 h2 h => h2 (h1 ▸ h.1.2.1)
   have fS : ∀ g, FarmAcc pid (c g) → g ≠ f → (c' g).Same (c g) := fun g hg hgf =>
     rest g hgf (fun e => nf ht (by decide) (e ▸ hg)) (fun e => nf hv (by decide) (e ▸ hg))
   have pS : ∀ q, PosAcc pid (c q) → q ≠ f → (c' q).Same (c q) := fun q hq hqp =>
     rest q hqp (fun e => np ht (by decide) (e ▸ hq)) (fun e => np hv (by decide) (e ▸ hq))
-  refine ⟨fun k e1 => ?_, fun k e1 => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fS, pS, fun k hk => ?_,
+  have hW : ∀ k, Held pid (c k) → Held pid (c' k) ∧ tokenMint (c' k) = tokenMint (c k) := fun k hk => by
+    have l : (c k).len = 165 := hk.1.2.1
+    by_cases e3 : k = t
+    · subst e3; exact heldW_of_same st (by simp) hk
+    by_cases e4 : k = v
+    · subst e4; exact heldW_of_same sv (by simp) hk
+    have e1 : k ≠ f := fun e => by rw [e, hf] at l; exact absurd l (by decide)
+    exact heldW_of_same (SameExcept.of_same (rest k e1 e3 e4) []) (by simp) hk
+  refine ⟨fun k e1 => ?_, fun k e1 => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fS, pS, fun k hk => ?_, hW,
     fun k h1 h2 hl => ?_⟩
   · by_cases e3 : k = t
     · subst e3; exact ⟨fun h => absurd h (nf (st.2.1.trans ht) (by decide)), fun h => absurd h (nf ht (by decide))⟩
@@ -605,7 +613,7 @@ theorem inv_open {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain} 
     · exact T.posAcc k e
   have pne : ∀ q, PosAcc pid (c q) → q ≠ f := fun q hq e => np h.wasNew.2.1 (e ▸ hq)
   have gne : ∀ g, FarmAcc pid (c g) → g ≠ f := fun g hg e => notF (e ▸ hg)
-  have tNotHeld : ¬ Held pid (c t) := fun hh =>
+  have tNotHeld : ¬ Sealed pid (c t) := fun hh =>
     h.funder.2 ((h.move.owner (by rw [h.tokLen]; decide)) ▸ hh.2.1)
   -- positions and their farms are as before
   have posC : ∀ q, PosAcc pid (c' q) → PosAcc pid (c q) ∧ (c' q).key 8 = (c q).key 8 ∧ qAmt (c' q) = qAmt (c q) ∧
@@ -617,8 +625,8 @@ theorem inv_open {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain} 
     rw [e.farm, (T.farmEq _ hg (gne _ hg)).sv]
   -- the new farm
   have svSame : (c' sv).Same (c sv) := h.rest sv (fun e => h.keys.2.2.2.1 e.symm) h.keys.2.2.2.2 h.keys.1
-  have svHeld : Held pid (c sv) := held_of_vault h.stakeVault hpda
-  have rvHeld : Held pid (c v) := held_of_vault h.rewardVault hpda
+  have svHeld : Sealed pid (c sv) := held_of_vault h.stakeVault hpda
+  have rvHeld : Sealed pid (c v) := held_of_vault h.rewardVault hpda
   have fund := h.budget
   have eFund : aFunded (c' f) = adapter.funded (c' f) := rfl
   have If' : FarmInv pid c' f := by

@@ -608,7 +608,7 @@ inductive FarmStep (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chain
 /-- Every step of the program, whatever its input, is an Open, a Stake, a Claim or an Exit. -/
 theorem lift {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
     (h : Step (ofSource entrypoint) pid sg slot c c') : FarmStep pid sg slot c c' := by
-  obtain ⟨s, s', hm, hsg, rfl, hload, hrun, hstore⟩ := h
+  obtain ⟨s, s', hm, hsg, rfl, hload, hrun, hstore, -⟩ := h
   obtain ⟨a0, a1, a2, a3, a4, a5, a6, a7, ix, progId, hparse, hout⟩ := entrypoint_ok hm.token hrun
   obtain ⟨hF, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hix, -, rfl⟩ := parse8_entries hparse
   rcases hout (layout_of_machine hm hF) with ⟨-, -, hd⟩ | ⟨-, -, hd⟩ | ⟨-, -, hd⟩ | ⟨-, -, hd⟩

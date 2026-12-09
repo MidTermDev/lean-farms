@@ -139,35 +139,40 @@ section
 variable {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
 
 theorem exit_touch {f p u t v A : Key} (hi : Inv pid c) (h : ExitStep pid sg c c' f p u t v A) :
-    Touch pid c c' f p t v ∧ Held pid (c v) := by
-  have hv : Held pid (c v) := by rw [h.vault]; exact (hi.farm f h.farm).svHeld
+    Touch pid c c' f p t v ∧ Sealed pid (c v) := by
+  have hv : Sealed pid (c v) := by rw [h.vault]; exact (hi.farm f h.farm).svHeld
   exact ⟨touch_of h.farm.2.1 h.farm' h.pos.2.1 (h.pos'.2.1.trans h.pos.2.1) h.tokLen hv.1.2.1 (Or.inr h.move) h.rest, hv⟩
 
 theorem claim_touch {f p u t v A : Key} (hi : Inv pid c) (h : ClaimStep pid sg slot c c' f p u t v A) :
-    Touch pid c c' f p t v ∧ Held pid (c v) := by
-  have hv : Held pid (c v) := by rw [h.vault]; exact (hi.farm f h.farm).rvHeld
+    Touch pid c c' f p t v ∧ Sealed pid (c v) := by
+  have hv : Sealed pid (c v) := by rw [h.vault]; exact (hi.farm f h.farm).rvHeld
   exact ⟨touch_of h.farm.2.1 h.farm' h.pos.2.1 (h.pos'.2.1.trans h.pos.2.1) h.tokLen hv.1.2.1 (Or.inr h.move) h.rest, hv⟩
 
 theorem stake_touch {f p u t v : Key} {amt : Nat} (hi : Inv pid c) (h : StakeStep pid sg slot c c' f p u t v amt) :
-    Touch pid c c' f p t v ∧ Held pid (c v) ∧ ¬ Held pid (c t) := by
-  have hv : Held pid (c v) := by rw [h.vault]; exact (hi.farm f h.farm).svHeld
+    Touch pid c c' f p t v ∧ Sealed pid (c v) ∧ ¬ Held pid (c t) := by
+  have hv : Sealed pid (c v) := by rw [h.vault]; exact (hi.farm f h.farm).svHeld
   exact ⟨touch_of h.farm.2.1 h.farm' h.posAcc.2 h.pos'.1.2.1 h.tokLen hv.1.2.1 (Or.inl h.move) h.rest, hv,
-    fun hh => h.userKey ((h.move.owner (by rw [h.tokLen]; decide)) ▸ hh.2.1)⟩
+    fun hh => h.userKey ((h.move.owner (by rw [h.tokLen]; decide)) ▸ hh.2)⟩
 
 theorem open_touch {f u t v sv A : Key} (h : OpenStep pid sg slot c c' f u t v sv A) :
-    Touch pid c c' f f t v ∧ Held pid (c v) ∧ ¬ Held pid (c t) := by
-  have hv : Held pid (c v) := held_of_vault h.rewardVault ⟨_, h.pda⟩
+    Touch pid c c' f f t v ∧ Sealed pid (c v) ∧ ¬ Held pid (c t) := by
+  have hv : Sealed pid (c v) := held_of_vault h.rewardVault ⟨_, h.pda⟩
   exact ⟨touch_open h.wasNew.2.1 h.farm'.1.2.1 h.tokLen hv.1.2.1 h.move h.rest, hv,
-    fun hh => h.funder.2 ((h.move.owner (by rw [h.tokLen]; decide)) ▸ hh.2.1)⟩
+    fun hh => h.funder.2 ((h.move.owner (by rw [h.tokLen]; decide)) ▸ hh.2)⟩
 
-/-- A token account the program holds stays one, in every step. -/
+/-- A token account the program holds stays one, in every step; and one without delegate and close authority
+stays without. -/
 theorem step_held (hi : Inv pid c) (h : FarmStep pid sg slot c c') {k : Key} (hk : Held pid (c k)) :
-    Held pid (c' k) ∧ tokenMint (c' k) = tokenMint (c k) := by
+    Held pid (c' k) ∧ tokenMint (c' k) = tokenMint (c k) ∧ (Sealed pid (c k) → Sealed pid (c' k)) := by
   cases h with
-  | openFarm h => exact ⟨((open_touch h).1.held k hk).1, ((open_touch h).1.held k hk).2.2⟩
-  | stake h => exact ⟨((stake_touch hi h).1.held k hk).1, ((stake_touch hi h).1.held k hk).2.2⟩
-  | claim h => exact ⟨((claim_touch hi h).1.held k hk).1, ((claim_touch hi h).1.held k hk).2.2⟩
-  | exit h => exact ⟨((exit_touch hi h).1.held k hk).1, ((exit_touch hi h).1.held k hk).2.2⟩
+  | openFarm h => exact ⟨((open_touch h).1.heldW k hk).1, ((open_touch h).1.heldW k hk).2,
+      fun hs => ((open_touch h).1.held k hs).1⟩
+  | stake h => exact ⟨((stake_touch hi h).1.heldW k hk).1, ((stake_touch hi h).1.heldW k hk).2,
+      fun hs => ((stake_touch hi h).1.held k hs).1⟩
+  | claim h => exact ⟨((claim_touch hi h).1.heldW k hk).1, ((claim_touch hi h).1.heldW k hk).2,
+      fun hs => ((claim_touch hi h).1.held k hs).1⟩
+  | exit h => exact ⟨((exit_touch hi h).1.heldW k hk).1, ((exit_touch hi h).1.heldW k hk).2,
+      fun hs => ((exit_touch hi h).1.held k hs).1⟩
 
 /-- A token account the program holds loses tokens only as the vault of an Exit or of a Claim. -/
 theorem held_decrease (hi : Inv pid c) (h : FarmStep pid sg slot c c') {v0 : Key} (hh : Held pid (c v0))
@@ -215,26 +220,26 @@ theorem other_decrease (hi : Inv pid c) (h : FarmStep pid sg slot c c') {t0 : Ke
     by_cases e1 : t0 = t
     · exact Or.inr ⟨f, u, v, sv, A, e1 ▸ h⟩
     by_cases e2 : t0 = v
-    · exact absurd (e2 ▸ hv) hn
+    · exact absurd (e2 ▸ hv.held) hn
     · have := T.amount t0 e1 e2 l165; omega
   | @stake f p u t v amt h =>
     obtain ⟨T, hv, -⟩ := stake_touch hi h
     by_cases e1 : t0 = t
     · exact Or.inl ⟨f, p, u, v, amt, e1 ▸ h⟩
     by_cases e2 : t0 = v
-    · exact absurd (e2 ▸ hv) hn
+    · exact absurd (e2 ▸ hv.held) hn
     · have := T.amount t0 e1 e2 l165; omega
   | @claim f p u t v A h =>
     obtain ⟨T, hv⟩ := claim_touch hi h
     by_cases e2 : t0 = v
-    · exact absurd (e2 ▸ hv) hn
+    · exact absurd (e2 ▸ hv.held) hn
     by_cases e1 : t0 = t
     · have := h.move.gave (by rw [← e1, l165]; decide); rw [← e1] at this; omega
     · have := T.amount t0 e1 e2 l165; omega
   | @exit f p u t v A h =>
     obtain ⟨T, hv⟩ := exit_touch hi h
     by_cases e2 : t0 = v
-    · exact absurd (e2 ▸ hv) hn
+    · exact absurd (e2 ▸ hv.held) hn
     by_cases e1 : t0 = t
     · have := h.move.gave (by rw [← e1, l165]; decide); rw [← e1] at this; omega
     · have := T.amount t0 e1 e2 l165; omega
@@ -574,5 +579,66 @@ theorem p1 : P1 (ofSource entrypoint) adapter := by
     rcases step_acc hi hstep hqF ⟨hqP, rfl⟩ hns with h0 | hle
     · rw [h0]; unfold earnedSpec; simp
     · exact earnedSpec_mono _ _ _ hle
+
+/-! ## P6 -/
+
+/-- A written range lies in the data of an account in full, or in the room the runtime leaves after it. -/
+def InData (s : SvmState) (w : UInt64 × Nat) : Prop :=
+  ∃ j off, Full s j ∧ w.1 = entry s j + off ∧ 88 ≤ off.toNat ∧ off.toNat + w.2 ≤ 10336
+
+/-- A run that wrote only into accounts' data left every account's lamports, owner and data length as they were. -/
+theorem header_same {s s' : SvmState} {sp : UInt64} {ws : List (UInt64 × Nat)} (hl : Spec.InputLaidOut s)
+    (hsp : sp.toNat ≤ 0x400000000) (hf : Frame s s' sp ws) (hw : ∀ w ∈ ws, InData s w) {i : Nat} (hi : Full s i) :
+    s'.readU64 (entry s i + 72) = s.readU64 (entry s i + 72) ∧
+    bytesAt s'.mem (entry s i + 40) 32 = bytesAt s.mem (entry s i + 40) 32 ∧
+    s'.readU64 (entry s i + 80) = s.readU64 (entry s i + 80) := by
+  obtain ⟨r1, r2⟩ := entry_region hl (Nat.le_of_lt hi.1)
+  have out : ∀ (p : UInt64) (n : Nat), (entry s i).toNat + 40 ≤ p.toNat → p.toNat + n ≤ (entry s i).toNat + 88 →
+      ∀ w ∈ ws, p.toNat + n ≤ w.1.toNat ∨ w.1.toNat + w.2 ≤ p.toNat := fun p n h1 h2 w hin => by
+    obtain ⟨j, off, hj, hw1, ho1, ho2⟩ := hw w hin
+    obtain ⟨q1, q2⟩ := entry_region hl (Nat.le_of_lt hj.1)
+    have e : w.1.toNat = (entry s j).toNat + off.toNat := by rw [hw1, UInt64.toNat_add]; omega
+    rcases Nat.lt_trichotomy i j with h | h | h
+    · have := entry_apart hl h (Nat.le_of_lt hj.1) hi; omega
+    · subst h; omega
+    · have := entry_apart hl h (Nat.le_of_lt hi.1) hj; omega
+  have e40 : (entry s i + 40).toNat = (entry s i).toNat + 40 := by addr
+  have e72 : (entry s i + 72).toNat = (entry s i).toNat + 72 := by addr
+  have e80 : (entry s i + 80).toNat = (entry s i).toNat + 80 := by addr
+  exact ⟨hf.read64 (by omega) (by omega) (out _ _ (by omega) (by omega)),
+    hf.bytesAt (by omega) (by omega) (out _ _ (by omega) (by omega)),
+    hf.read64 (by omega) (by omega) (out _ _ (by omega) (by omega))⟩
+
+theorem inData_mk {s : SvmState} {j : Nat} (hj : Full s j) (off : UInt64) (n : Nat) (h1 : 88 ≤ off.toNat)
+    (h2 : off.toNat + n ≤ 10336) : InData s (entry s j + off, n) := ⟨j, off, hj, rfl, h1, h2⟩
+
+set_option hygiene false in
+/-- Every written range of an instruction is in an account's data (`hF`: the first eight accounts are in full). -/
+macro "indata" : tactic => `(tactic| (
+  simp only [List.forall_mem_cons, List.not_mem_nil, false_imp_iff, implies_true, and_true]
+  repeat' apply And.intro
+  all_goals exact inData_mk (hF _ (by decide)) _ _ (by decide) (by decide)))
+
+/-- **P6, nothing else is moved.** No step of the farm changes any account's lamports, owner or data length. -/
+theorem p6 : P6 (ofSource entrypoint) adapter := by
+  intro pid c c' sg slot _ hs k
+  obtain ⟨s, s', hm, -, -, hload, hrun, hstore, hlam⟩ := hs
+  obtain ⟨a0, a1, a2, a3, a4, a5, a6, a7, ix, progId, hparse, hout⟩ := entrypoint_ok hm.token hrun
+  obtain ⟨hF, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, -, -, rfl⟩ := parse8_entries hparse
+  have hl := hm.laid
+  have hsp : s.stackSp.toNat ≤ 0x400000000 := by rw [hm.stack]; decide
+  have fr : ∃ ws, Frame s s' s.stackSp ws ∧ ∀ w ∈ ws, InData s w := by
+    rcases hout (layout_of_machine hm hF) with ⟨-, -, hd⟩ | ⟨-, -, hd⟩ | ⟨-, -, hd⟩ | ⟨-, -, hd⟩
+    · exact ⟨_, hd.frame, by indata⟩
+    · exact ⟨_, hd.frame, by indata⟩
+    · exact ⟨_, hd.frame, by indata⟩
+    · exact ⟨_, hd.frame, by indata⟩
+  obtain ⟨ws, hf, hw⟩ := fr
+  by_cases hk : ∃ i, Full s i ∧ keyAt s (entry s i) = k
+  · obtain ⟨i, hi, rfl⟩ := hk
+    obtain ⟨h72, h40, h80⟩ := header_same hl hsp hf hw hi
+    exact ⟨by rw [(hlam i hi).2, (hlam i hi).1, h72], by rw [st_owner hstore hi, ld_owner hload hi, h40],
+      by rw [st_len hstore hi, ld_len hload hi, h80]⟩
+  · rw [hstore.2 k (fun i hi e => hk ⟨i, hi, e⟩)]; exact ⟨rfl, rfl, rfl⟩
 
 end LeanFarms
