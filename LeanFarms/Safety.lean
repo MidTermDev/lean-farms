@@ -289,7 +289,7 @@ theorem p2 : P2 (ofSource entrypoint) adapter := by
           (if (c' ((c' p).key 8)).key 48 = v then adapter.owed (c' ((c' p).key 8)) (c' p) slot else 0)) ≤
         (if (c ((c p).key 8)).key 16 = v then ((c p).u64 72).toNat else 0) +
           (if (c ((c p).key 8)).key 48 = v then adapter.owed (c ((c p).key 8)) (c p) slot else 0)
-      rw [if_pos c1, if_neg c2, if_pos d1, if_neg d2, z, bal']
+      simp only [c1, c2, d1, d2, ↓reduceIte, z, bal']
       omega
     · -- a Claim: what the position is owed leaves its reward vault
       have If := hi.farm f h.farm
@@ -307,14 +307,15 @@ theorem p2 : P2 (ofSource entrypoint) adapter := by
         have e1 : qRew (c' p) = 0 := by unfold qRew; rw [h.rewards']; rfl
         have e2 : qMark (c' p) = (sched (c f) slot).2.1 := h.mark'
         rw [e1, e2, earnedSpec_self]
-      obtain ⟨-, bal'⟩ := h.move.took (by rw [hv.1.2.1]; decide)
+      obtain ⟨hle, bal'⟩ := h.move.took (by rw [hv.1.2.1]; decide)
       refine ⟨p, isPos_iff.mpr ⟨h.pos, by rw [h.posFarm]; exact h.farm⟩, by
         show sg ((c p).key 40); rw [h.posOwner]; exact h.signed, ?_⟩
       show _ + ((if (c' ((c' p).key 8)).key 16 = v then ((c' p).u64 72).toNat else 0) +
           (if (c' ((c' p).key 8)).key 48 = v then adapter.owed (c' ((c' p).key 8)) (c' p) slot else 0)) ≤
         (if (c ((c p).key 8)).key 16 = v then ((c p).u64 72).toNat else 0) +
           (if (c ((c p).key 8)).key 48 = v then adapter.owed (c ((c p).key 8)) (c p) slot else 0)
-      rw [if_neg c1, if_pos c2, if_neg d1, if_pos d2, o', bal', h.posFarm]
+      simp only [c1, c2, d1, d2, ↓reduceIte, o', bal']
+      rw [h.posFarm]
       omega
   · rcases other_decrease hi hstep ht hn hlt with ⟨f, p, u, v, amt, h⟩ | ⟨f, u, v, sv, A, h⟩
     · -- a Stake: what leaves the user's account arrives in the stake vault and is added to the position
@@ -344,5 +345,234 @@ theorem p2 : P2 (ofSource entrypoint) adapter := by
       have notF : ¬ FarmAcc pid (c f) := fun hf => farmMagic_ne (hf.2.2.symm.trans h.wasNew.2.2)
       exact ⟨v, (T.held v hv).1, by rw [gave, bal']; omega,
         Or.inr ⟨f, notF, h.farm'.1, h.farm'.2.2, by rw [bal']; omega⟩⟩
+
+/-! ## P5 -/
+
+section
+variable {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
+
+/-- What a step leaves of every farm: the same account but for bytes from 112 on (its state). -/
+theorem step_farm (hi : Inv pid c) (h : FarmStep pid sg slot c c') {g : Key} (hg : FarmAcc pid (c g)) :
+    ∃ rs, SameExcept (c' g) (c g) rs ∧ ∀ r ∈ rs, 112 ≤ r.1 := by
+  have same : ∀ {f p t v : Key}, Touch pid c c' f p t v → g ≠ f → ∃ rs, SameExcept (c' g) (c g) rs ∧ ∀ r ∈ rs, 112 ≤ r.1 :=
+    fun T hne => ⟨[], SameExcept.of_same (T.farmSame g hg hne) [], fun _ hr => (List.not_mem_nil hr).elim⟩
+  cases h with
+  | @openFarm f u t v sv A h =>
+    exact same (open_touch h).1 (fun e => farmMagic_ne ((e ▸ hg).2.2.symm.trans h.wasNew.2.2))
+  | @stake f p u t v amt h =>
+    by_cases e : g = f
+    · rw [e]; exact ⟨_, h.farm', by decide⟩
+    · exact same (stake_touch hi h).1 e
+  | @claim f p u t v A h =>
+    by_cases e : g = f
+    · rw [e]; exact ⟨_, h.farm', by decide⟩
+    · exact same (claim_touch hi h).1 e
+  | @exit f p u t v A h =>
+    by_cases e : g = f
+    · rw [e]; exact ⟨_, h.farm', by decide⟩
+    · exact same (exit_touch hi h).1 e
+
+/-- So a farm stays a farm with the same vaults, budget and parameters. -/
+theorem farm_frozen {a b : Account} {rs : List (Nat × Nat)} (h : SameExcept a b rs) (hrs : ∀ r ∈ rs, 112 ≤ r.1)
+    (hb : FarmAcc pid b) :
+    FarmAcc pid a ∧ a.key 16 = b.key 16 ∧ a.key 48 = b.key 48 ∧ adapter.funded a = adapter.funded b ∧
+    (∀ r ∈ adapter.params, ∀ i : UInt64, i < r.2 → a.data (r.1 + i) = b.data (r.1 + i)) ∧
+    a.u8 8 = b.u8 8 ∧ aScale a = aScale b ∧ aRate a = aRate b ∧ aEnd a = aEnd b := by
+  have la : a.len = 152 := h.2.1.trans hb.2.1
+  have r : ∀ (o : UInt64) (n : Nat), o.toNat + n ≤ 112 → ∀ r ∈ rs, o.toNat + n ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat :=
+    fun o n ho r' hr => Or.inl (Nat.le_trans ho (hrs r' hr))
+  have e80 := h.f64 la 80 (by decide) (r _ _ (by decide))
+  have e88 := h.f64 la 88 (by decide) (r _ _ (by decide))
+  have e96 := h.f64 la 96 (by decide) (r _ _ (by decide))
+  have e104 := h.f64 la 104 (by decide) (r _ _ (by decide))
+  refine ⟨(farmAcc_iff h (r _ _ (by decide))).mpr hb, h.fkey la 16 (by decide) (r _ _ (by decide)),
+    h.fkey la 48 (by decide) (r _ _ (by decide)), ?_, fun r' hr' i hi => ?_, h.f8 la 8 (by decide) (r _ _ (by decide)),
+    ?_, ?_, ?_⟩
+  · show (a.u64 80).toNat * ((a.u64 96).toNat - (a.u64 88).toNat) = (b.u64 80).toNat * ((b.u64 96).toNat - (b.u64 88).toNat)
+    rw [e80, e88, e96]
+  · have e : r' = (8, 104) := List.mem_singleton.mp hr'
+    subst e
+    show a.data (8 + i) = b.data (8 + i)
+    have hi' : i.toNat < 104 := UInt64.lt_iff_toNat_lt.mp hi
+    have e8 : ((8 : UInt64) + i).toNat = 8 + i.toNat := by rw [UInt64.toNat_add]; simp; omega
+    exact h.2.2 _ (UInt64.lt_iff_toNat_lt.mpr (by rw [la, e8]; simp; omega)) fun r'' hr'' => by
+      have := hrs r'' hr''; omega
+  · unfold aScale; rw [e104]
+  · unfold aRate; rw [e80]
+  · unfold aEnd; rw [e96]
+
+end
+
+/-- **P5, rewards bounded by what was funded.** -/
+theorem p5 : P5 (ofSource entrypoint) adapter := by
+  intro pid
+  refine ⟨fun c hr f slot ps hf hn hps => ?_, fun c c' sg slot hr hs => ?_⟩
+  · have I := (inv_reach hr).farm f hf
+    have hL : ∀ p ∈ ps, PosOf pid c f p := fun p hp => ⟨(isPos_iff.mp (hps p hp).1).1, (hps p hp).2⟩
+    have e : (ps.map (owedTo adapter c slot)).sum = (ps.map fun p => adapter.owed (c f) (c p) slot).sum :=
+      sum_map_congr fun p hp => by
+        show adapter.owed (c ((c p).key 8)) (c p) slot = _
+        rw [(hL p hp).2]
+    rw [e]
+    exact owed_sum_le I slot hn hL
+  · have hi := inv_reach hr
+    have hstep := lift hs
+    refine ⟨fun f0 hn0 hf0 => ?_, fun f0 hf0 => ?_, fun v hv hlt => ?_⟩
+    · -- only an Open makes a farm
+      have old : ∀ {f p t v : Key}, Touch pid c c' f p t v → FarmAcc pid (c' f) → FarmAcc pid (c f) → False :=
+        @fun f _ _ _ T h1 h2 => by
+          by_cases e : f0 = f
+          · exact hn0 (e ▸ h2)
+          · exact hn0 ((T.farmAcc f0 e).mp hf0)
+      cases hstep with
+      | @openFarm f u t v sv A h =>
+        obtain ⟨T, hv, -⟩ := open_touch h
+        by_cases e : f0 = f
+        · rw [e]
+          have z : adapter.paid (c' f) = 0 := by show ((c' f).u64 144).toNat = 0; rw [h.zero'.2.2.2]; rfl
+          have rv : rewardVault adapter c' f = v := h.farm'.2.2
+          rw [rv]
+          exact ⟨z, (T.held v hv).1, h.move.gave (by rw [hv.1.2.1]; decide)⟩
+        · exact absurd ((T.farmAcc f0 e).mp hf0) hn0
+      | @stake f p u t v amt h => exact (old (stake_touch hi h).1 ((farmAcc_iff h.farm').mpr h.farm) h.farm).elim
+      | @claim f p u t v A h => exact (old (claim_touch hi h).1 ((farmAcc_iff h.farm').mpr h.farm) h.farm).elim
+      | @exit f p u t v A h => exact (old (exit_touch hi h).1 ((farmAcc_iff h.farm').mpr h.farm) h.farm).elim
+    · -- `paid` never goes down
+      show aPaid (c f0) ≤ aPaid (c' f0)
+      have same : ∀ {f p t v : Key}, Touch pid c c' f p t v → f0 ≠ f → aPaid (c f0) ≤ aPaid (c' f0) :=
+        fun T hne => Nat.le_of_eq (T.farmEq f0 hf0 hne).paid.symm
+      cases hstep with
+      | @openFarm f u t v sv A h =>
+        exact same (open_touch h).1 (fun e => farmMagic_ne ((e ▸ hf0).2.2.symm.trans h.wasNew.2.2))
+      | @stake f p u t v amt h =>
+        by_cases e : f0 = f
+        · rw [e]; unfold aPaid; rw [h.farm'.f64 (h.farm'.2.1.trans h.farm.2.1) 144]; exact Nat.le_refl _
+        · exact same (stake_touch hi h).1 e
+      | @claim f p u t v A h =>
+        by_cases e : f0 = f
+        · rw [e]; have : aPaid (c' f) = aPaid (c f) + adapter.owed (c f) (c p) slot := h.paid'; omega
+        · exact same (claim_touch hi h).1 e
+      | @exit f p u t v A h =>
+        by_cases e : f0 = f
+        · rw [e]; unfold aPaid; rw [h.farm'.f64 (h.farm'.2.1.trans h.farm.2.1) 144]; exact Nat.le_refl _
+        · exact same (exit_touch hi h).1 e
+    · rcases held_decrease hi hstep hv hlt with ⟨f, p, u, t, A, h⟩ | ⟨f, p, u, t, A, h⟩
+      · obtain ⟨hle, bal'⟩ := h.move.took (by rw [hv.1.2.1]; decide)
+        have z : ((c' p).u64 72).toNat = 0 := by rw [h.amount']; rfl
+        refine ⟨p, isPos_iff.mpr ⟨h.pos, by rw [h.posFarm]; exact h.farm⟩, Or.inl ⟨?_, ?_⟩⟩
+        · show (c ((c p).key 8)).key 16 = v
+          rw [h.posFarm]; exact h.vault.symm
+        · show ((c p).u64 72).toNat = ((c' p).u64 72).toNat + _
+          rw [z, bal']; omega
+      · obtain ⟨hle, bal'⟩ := h.move.took (by rw [hv.1.2.1]; decide)
+        refine ⟨p, isPos_iff.mpr ⟨h.pos, by rw [h.posFarm]; exact h.farm⟩, Or.inr ⟨?_, ?_⟩⟩
+        · show (c ((c p).key 8)).key 48 = v
+          rw [h.posFarm]; exact h.vault.symm
+        · show ((c' ((c p).key 8)).u64 144).toNat = ((c ((c p).key 8)).u64 144).toNat + _
+          rw [h.posFarm, h.paid', bal']; omega
+
+/-! ## P1 -/
+
+section
+variable {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
+
+/-- A position whose owner did not sign is the same account after the step. -/
+theorem step_pos (hi : Inv pid c) (h : FarmStep pid sg slot c c') {q : Key} (hq : PosAcc pid (c q))
+    (hns : ¬ sg ((c q).key 40)) : (c' q).Same (c q) := by
+  cases h with
+  | @openFarm f u t v sv A h =>
+    exact (open_touch h).1.posSame q hq (fun e => by
+      have := hq.2.1; rw [e, h.wasNew.2.1] at this; exact absurd this (by decide))
+  | @stake f p u t v amt h =>
+    refine (stake_touch hi h).1.posSame q hq (fun e => ?_)
+    rcases h.posCase with h0 | ⟨-, -, ho⟩
+    · exact posMagic_ne ((e ▸ hq).2.2.symm.trans h0)
+    · exact hns (by rw [e, ho]; exact h.signed)
+  | @claim f p u t v A h =>
+    exact (claim_touch hi h).1.posSame q hq (fun e => hns (by rw [e, h.posOwner]; exact h.signed))
+  | @exit f p u t v A h =>
+    exact (exit_touch hi h).1.posSame q hq (fun e => hns (by rw [e, h.posOwner]; exact h.signed))
+
+/-- For a position whose owner did not sign, its farm's `acc` at the step's slot is no lower after the step (or
+the position has no stake). -/
+theorem step_acc (hi : Inv pid c) (h : FarmStep pid sg slot c c') {g q : Key} (hg : FarmAcc pid (c g))
+    (hq : PosOf pid c g q) (hns : ¬ sg ((c q).key 40)) :
+    qAmt (c q) = 0 ∨ (sched (c g) slot).2.1 ≤ (sched (c' g) slot).2.1 := by
+  have same : ∀ {f p t v : Key}, Touch pid c c' f p t v → g ≠ f →
+      qAmt (c q) = 0 ∨ (sched (c g) slot).2.1 ≤ (sched (c' g) slot).2.1 :=
+    fun T hne => Or.inr (Nat.le_of_eq (by rw [sched_congr (T.farmEq g hg hne) slot]))
+  cases h with
+  | @openFarm f u t v sv A h =>
+    exact same (open_touch h).1 (fun e => farmMagic_ne ((e ▸ hg).2.2.symm.trans h.wasNew.2.2))
+  | @stake f p u t v amt h =>
+    by_cases e : g = f
+    · rw [e]
+      have eEnd : aEnd (c' f) = aEnd (c f) := by
+        unfold aEnd; rw [h.farm'.f64 (h.farm'.2.1.trans h.farm.2.1) 96]
+      exact Or.inr (Nat.le_of_eq (sched_idem slot eEnd h.last' h.acc').symm)
+    · exact same (stake_touch hi h).1 e
+  | @claim f p u t v A h =>
+    by_cases e : g = f
+    · rw [e]
+      have eEnd : aEnd (c' f) = aEnd (c f) := by
+        unfold aEnd; rw [h.farm'.f64 (h.farm'.2.1.trans h.farm.2.1) 96]
+      exact Or.inr (Nat.le_of_eq (sched_idem slot eEnd h.last' h.acc').symm)
+    · exact same (claim_touch hi h).1 e
+  | @exit f p u t v A h =>
+    by_cases e : g = f
+    · rw [e] at hq ⊢
+      have lf' : (c' f).len = 152 := h.farm'.2.1.trans h.farm.2.1
+      have If := hi.farm f h.farm
+      have hqp : q ≠ p := fun e => hns (by rw [e, h.posOwner]; exact h.signed)
+      have eTot : aTotal (c' f) = aTotal (c f) - qAmt (c p) := h.total'
+      have hle : qAmt (c p) ≤ aTotal (c f) := h.le
+      by_cases h0 : 0 < aTotal (c' f)
+      · refine Or.inr ?_
+        show (accrueSpec (aRate (c f)) (aEnd (c f)) (aScale (c f)) (aLast (c f)) (aAcc (c f)) (aCarry (c f))
+            (aTotal (c f)) slot.toNat).2.1 ≤
+          (accrueSpec (aRate (c' f)) (aEnd (c' f)) (aScale (c' f)) (aLast (c' f)) (aAcc (c' f)) (aCarry (c' f))
+            (aTotal (c' f)) slot.toNat).2.1
+        have e1 : aRate (c' f) = aRate (c f) := by unfold aRate; rw [h.farm'.f64 lf' 80]
+        have e2 : aEnd (c' f) = aEnd (c f) := by unfold aEnd; rw [h.farm'.f64 lf' 96]
+        have e3 : aScale (c' f) = aScale (c f) := by unfold aScale; rw [h.farm'.f64 lf' 104]
+        have e4 : aLast (c' f) = aLast (c f) := by unfold aLast; rw [h.farm'.f64 lf' 112]
+        have e5 : aAcc (c' f) = aAcc (c f) := by unfold aAcc; rw [h.farm'.f64 lf' 120]
+        have e6 : aCarry (c' f) = aCarry (c f) := by unfold aCarry; rw [h.farm'.f64 lf' 128]
+        rw [e1, e2, e3, e4, e5, e6]
+        exact accrueSpec_acc_mono h0 (by omega)
+      · refine Or.inl ?_
+        have := If.staked [q, p] (List.nodup_cons.mpr ⟨by simpa using hqp, List.nodup_cons.mpr ⟨by simp, List.nodup_nil⟩⟩)
+          (fun k hk => by
+            rcases List.mem_cons.mp hk with rfl | hk'
+            · exact hq
+            · rw [List.mem_singleton.mp hk']; exact ⟨h.pos, h.posFarm⟩)
+        simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil] at this
+        omega
+    · exact same (exit_touch hi h).1 e
+
+end
+
+/-- **P1, no admin path.** -/
+theorem p1 : P1 (ofSource entrypoint) adapter := by
+  intro pid c c' sg slot hr hs
+  have hi := inv_reach hr
+  have hstep := lift hs
+  refine ⟨fun f0 hf0 => ?_, fun q hq hns => ?_⟩
+  · obtain ⟨rs, hse, hrs⟩ := step_farm hi hstep hf0
+    obtain ⟨a, b, d, e, g, -⟩ := farm_frozen hse hrs hf0
+    exact ⟨a, b, d, e, g⟩
+  · obtain ⟨hqP, hqF⟩ := isPos_iff.mp hq
+    have hS := step_pos hi hstep hqP hns
+    have E := posEq_of_same hS (hS.2.1.trans hqP.2.1)
+    obtain ⟨rs, hse, hrs⟩ := step_farm hi hstep hqF
+    obtain ⟨hF', -, -, -, -, -, eScale, -, -⟩ := farm_frozen hse hrs hqF
+    have hP' : PosAcc pid (c' q) := (posAcc_iff (SameExcept.of_same hS [])).mpr hqP
+    refine ⟨isPos_iff.mpr ⟨hP', by rw [E.farm]; exact hF'⟩, E.farm, E.owner, E.amt, ?_⟩
+    show adapter.owed (c ((c q).key 8)) (c q) slot ≤ adapter.owed (c' ((c' q).key 8)) (c' q) slot
+    rw [E.farm, owed_def, owed_def, E.rew, E.amt, E.mark, eScale]
+    refine Nat.add_le_add_left ?_ _
+    rcases step_acc hi hstep hqF ⟨hqP, rfl⟩ hns with h0 | hle
+    · rw [h0]; unfold earnedSpec; simp
+    · exact earnedSpec_mono _ _ _ hle
 
 end LeanFarms
