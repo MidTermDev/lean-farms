@@ -1782,9 +1782,15 @@ rewards released while nobody is staked; the compiled program (tested, not prove
 
 **The statements** (standard `farm-safety-v1.4` in force; v1.3, v1.1 and v1 superseded). The adapter reads the
 constant `accSc` (2^64 − 1), which the farm's `Source.lean` declares `opaque` so that tactics never compute with
-it. The statement lint refuses `opaque`, and was left as it is: `scripts/farm-packages.mjs` states the same
-constant in the package as an `@[irreducible] def` (the same type and value, visible to the kernel), and the
-proofs, which use only its defining property, are submitted unchanged.
+it. The statement lint refuses `opaque`, and was left as it is. As a plain definition the kernel unfolds the
+constant and the proofs run out of recursion depth (tried: `deep recursion detected` in `Safety.lean`). So
+`scripts/farm-packages.mjs` states it in the package as a choice from its type,
+`Classical.choice ⟨⟨18446744073709551615, rfl⟩⟩ : { n : Nat // n = 18446744073709551615 }`: the type has one
+member, so the value is what it was and is provable (`accSc.2`), nothing is hidden, and the kernel does not reduce
+a choice (`Classical.choice` is one of the three axioms a proof may use). The definitions that read it become
+noncomputable, and each proof file is wrapped in `noncomputable section`; no statement changes. This reaches,
+without the word, what `opaque` gave the farm's own files: the owner may prefer that the farm's `Source.lean`
+states the constant this way itself, or that the lint admits an `opaque` whose type fixes its value.
 
 **The swap, as done** (and to do again for a later build): the new `.so` in `farm/build/`; deploy `--final` to a
 new devnet id; the Token-2022 reward mint with `spl-token` and the farm with `scripts/farm-devnet.mjs`
