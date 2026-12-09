@@ -234,15 +234,17 @@ export function createDirectory(ctx) {
         build: subject === "bytecode" || (subject === "source" && build) ? buildVerdict(f?.code, build) ?? "stale" : null, proven_at: r.at ?? null,
         // the instantiation: its hash as the checker signed it (standard statements), and the files the sponsor wrote
         adapter: slot && typeof pf.adapter === "string" && /^[0-9a-f]{64}$/.test(pf.adapter) ? pf.adapter : null, files: statementFiles(st) };
-      properties.push({ ...prop, counts: propertyCounts(prop) });
+      // a statement of a superseded standard stays in the record log and on the page, folded; it is no evidence
+      // for the row (it counts for nothing: the standard in force replaced what it says)
+      properties.push({ ...prop, counts: !old && propertyCounts(prop) });
     }
     // the builds statement packages pin for this program (proven or not), against the chain
     const pinned = new Map();
     for (const b of bounties) { const st = ctx.statements.get(b.statement_hash), d = buildOf(st); if (d && !pinned.has(st.buildHash)) pinned.set(st.buildHash, buildVerdict(f?.code, d)); }
-    const proven = properties.filter((x) => x.subject === "bytecode");
+    const proven = properties.filter((x) => x.subject === "bytecode" && !x.superseded);
     const build_match = proven.length ? (proven.every((x) => x.build === "match") ? "match" : "stale")
       : [...pinned.values()].includes("match") ? "match" : pinned.size ? "differs" : "none";
-    const t = tierOf({ frozen: f?.program === false ? "unknown" : f?.frozen ?? "unknown", properties }, slotNames);
+    const t = tierOf({ frozen: f?.program === false ? "unknown" : f?.frozen ?? "unknown", properties: properties.filter((x) => !x.superseded) }, slotNames);
     // what the code depends on from outside (§9.9): the programs its build names, the mints named for it
     const calls = (f?.scan?.names || []).map((a) => {
       const own = facts.get(keyOf(p.cluster, a)), x = own && programs.has(keyOf(p.cluster, a)) ? own : aux.get(`program:${p.cluster}:${a}`);
@@ -265,7 +267,7 @@ export function createDirectory(ctx) {
       build_match, builds: [...pinned].map(([build_hash, verdict]) => ({ build_hash, verdict })),
       depends: f ? { cpi: f.scan ? f.scan.cpi : null, calls, mints: named } : null, warnings, adapter: t.adapter, adapters_differ: t.adapters_differ,
       tier: t.tier, tier_rank: t.rank, slots: Object.fromEntries(slotNames.map((n) => [n, t.slots[n] ? { level: t.slots[n], ...(({ statement_hash, record, bounty }) => ({ statement_hash, record, bounty }))(properties.find((x) => x.counts && x.slot === n && x.subject === t.slots[n])) } : null])),
-      counts: { ...t.counts, properties: properties.length }, open_bounties: open.length, escrow: { sol: sum("sol"), lean: sum("lean") },
+      counts: { ...t.counts, properties: properties.filter((x) => !x.superseded).length, superseded: properties.filter((x) => x.superseded).length }, open_bounties: open.length, escrow: { sol: sum("sol"), lean: sum("lean") },
       properties, bounties: bounties.map((b) => ({ address: b.address, state: b.state, kind: b.kind, reward: b.reward, title: b.statement?.title ?? null, subject: b.statement?.subject ?? null, expiry: b.expiry })),
     };
   }

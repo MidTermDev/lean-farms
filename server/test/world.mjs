@@ -165,7 +165,7 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000), { farm = fal
   const w = newWorld(), market = addr("market"), config = addr("config"), treasury = addr("treasury"), tconfig = addr("tconfig");
   const leanMint = addr("lean-mint"), leanAcct = addr("treasury-lean"), admin = addr("admin"), tadmin = addr("treasury-admin");
   const ck = checker(), pk = await packages();
-  const farmProgram = addr("farm-program"), farmSlots = farm ? ["P1", "P2", "P3", "P4", "P5"] : [];
+  const farmProgram = addr("farm-program"), farmSlots = farm ? ["P1", "P2", "P3", "P4", "P5", "P6", "P7"] : [];
   for (const n of farmSlots) { const gz = pkgTar(farmPackage(n, farmProgram)), p = await checkPackage(readTar(gunzipSync(gz))); pk[`farm${n}`] = { gz, statementHash: p.statementHash, buildHash: p.buildHash, meta: p.meta }; }
   const delay = 172800, grace = 604800, rentB = M.BOUNTY_RENT;
   setAccount(w, config, { owner: market, lamports: M.rent(M.CONFIG_SIZE), data: encodeConfig({ admin, checker: ck.key.publicKey, feeVault: tconfig, leanMint, delay, grace }) });

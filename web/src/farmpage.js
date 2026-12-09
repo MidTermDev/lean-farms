@@ -183,9 +183,9 @@ export function farmPage(x) {
             <div><span>Total staked</span><b class="num">${fmt(f.total, sd)}</b></div>
             <div><span>Reward vault</span><b class="num">${fmt(rv.amount, rd)} ${acct(f.rewardVault, "account")}</b></div>
             <div><span>Stake vault</span><b class="num">${fmt(sv.amount, sd)} ${acct(f.stakeVault, "account")}</b></div>
-            <div><span>Vault authority (only the program signs for it)</span><b>${acct(cur.authority)}</b></div>
+            <div><span>Vault authority</span><b>${acct(cur.authority)}</b></div>
             <div><span>Farm account</span><b>${acct(address)}</b></div></div>
-          <p class="note">The clock is the slot: the times are estimates at ${clock.pace.toFixed(2)} s a slot. Nothing above can be changed by anyone; there is no owner. <a href="#p/${esc(prog())}/devnet">What is proven about the program</a>.</p></div>
+          <p class="note">The clock is the slot: the times are estimates at ${clock.pace.toFixed(2)} s a slot. Only the program can sign for the vault authority. Nothing above can be changed by anyone; there is no owner. <a href="#p/${esc(prog())}/devnet">What is proven about the program</a>.</p></div>
         <div class="card panel"><h3><span class="tag">before using it</span>What the program does and does not do</h3>${KNOW}</div></div>
         <div class="side"><div class="card panel"><h3><span class="tag">you</span>Your position</h3>${posHtml}</div></div></div>`;
     tick();

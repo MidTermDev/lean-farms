@@ -442,7 +442,7 @@ try {
     rpc.server.close();
   }
   // ---- tiers ----
-  const SL = ["P1", "P2", "P3", "P4", "P5"];
+  const SL = ["P1", "P2", "P3", "P4", "P5"], SL7 = [...SL, "P6", "P7"];
   const pr = (slot, o = {}) => ({ slot, subject: "bytecode", flags: [], build: "match", adapter: slot ? "a".repeat(64) : null, ...o });
   const all5 = SL.map((s) => pr(s)), tier = (frozen, properties) => PG.tierOf({ frozen, properties }, SL);
   check("tier: frozen with all five slots proven of the bytecode on chain is pure", tier("frozen", all5).tier === "pure" && tier("frozen", all5).rank === 1 && tier("frozen", [...all5, pr(null)]).tier === "pure");
@@ -531,7 +531,7 @@ try {
   try {
     await seed(h);
     const farm = h.farmProgram, amm = addr("amm-program"), counter = addr("counter-program");
-    check("directory: empty at first, with the standard's five slots named", (await rows()).length === 0 && Object.keys((await api(h, "/api/programs")).json.standard.slots).join() === "P1,P2,P3,P4,P5" && (await api(h, `/api/programs/${farm}`)).status === 404);
+    check("directory: empty at first, with the standard's seven slots named", (await rows()).length === 0 && Object.keys((await api(h, "/api/programs")).json.standard.slots).join() === "P1,P2,P3,P4,P5,P6,P7" && (await api(h, `/api/programs/${farm}`)).status === 404);
     // validation
     check("listing: not JSON, no address, a bad address, an unknown cluster are refused (400), another content type 415", (await post("{")).status === 400 && (await post({ cluster: "devnet" })).status === 400 && (await post({ address: "xyz", cluster: "devnet" })).status === 400
       && (await post({ address: farm, cluster: "testnet" })).status === 400 && (await post([farm])).status === 400 && (await api(h, "/api/programs", { method: "POST", headers: { "Content-Type": "text/plain" }, body: "{}" })).status === 415);
@@ -555,7 +555,7 @@ try {
     check("facts: upgradeable, with the authority's address", Ad.facts.frozen === "upgradeable" && Ad.facts.authority === addr("amm-upgrade-authority") && Am.facts.frozen === "upgradeable" && Am.facts.authority === addr("mainnet-authority") && Am.facts.last_deploy_slot === 380_000_000);
     check("facts: loader v2 is frozen; a closed program is closed", Old.facts.frozen === "frozen" && Old.facts.loader === "v2" && Cl.facts.frozen === "closed" && Cl.facts.code_sha256 === null);
     // properties and tiers
-    check("tier: the frozen farm with P1..P5 proven of its bytecode is pure, first in the list", list[0].address === farm && F.tier === "pure" && F.build_match === "match" && SL.every((s) => F.slots[s]?.level === "bytecode") && F.counts.properties === 5);
+    check("tier: the frozen farm with P1..P7 proven of its bytecode is pure, first in the list", list[0].address === farm && F.tier === "pure" && F.build_match === "match" && SL7.every((s) => F.slots[s]?.level === "bytecode") && F.counts.properties === 7);
     check("tier: the devnet AMM (one custom bytecode property, upgradeable) is proven but upgradeable; the counter (frozen, nothing proven, its pinned build on chain) is listed, unproven",
       Ad.tier === "proven_upgradeable" && Ad.build_match === "match" && Ad.counts.bytecode === 1 && Ad.counts.slots === 0 && Cn.tier === "listed" && Cn.build_match === "match" && Cn.facts.frozen === "frozen" && Cn.counts.properties === 0);
     check("tier: the mainnet program at the devnet AMM's address has none of its proofs or bounties (records are the market's cluster's)", Am.tier === "listed" && Am.counts.properties === 0 && Am.open_bounties === 0 && Am.build_match === "none" && Am.records_here === false);
@@ -564,12 +564,12 @@ try {
     check("hostile: a famous name and a description that claims proofs change no tier and no fact (the row is its address; its texts are returned apart)", hl.status === 200 && hl.json.already === true && Cl.tier === "listed" && Am.name === "Lean AMM" && Am.tier === "listed" && Am.counts.properties === 0
       && (await post({ address: addr("old-program"), cluster: "mainnet-beta", name: "Jupiter", tier: "pure", slots: { P1: "bytecode" }, facts: { frozen: "frozen" } })).json.program.tier === "listed");
     check("order: pure, then proven but upgradeable, then the unproven ones", list.map((r) => r.tier).join() === "pure,proven_upgradeable,listed,listed,listed,listed");
-    check("bounties: open bounties and their escrow by program (the farm's five, 0.5 SOL each; the counter's one)", F.open_bounties === 5 && F.escrow.sol === "2500000000" && Cn.open_bounties === 1 && Cn.escrow.sol === "3000000000" && Ad.open_bounties === 0);
+    check("bounties: open bounties and their escrow by program (the farm's seven, 0.5 SOL each; the counter's one)", F.open_bounties === 7 && F.escrow.sol === "3500000000" && Cn.open_bounties === 1 && Cn.escrow.sol === "3000000000" && Ad.open_bounties === 0);
     const fd = await one(farm);
     const p3 = fd.program.properties.find((p) => p.slot === "P3");
     const rec = (await api(h, `/api/verdicts/${p3.record}`)).json, pfr = (await api(h, `/api/verdicts/${p3.preflight}`)).json;
-    check("program page: each property with its slot, level, the standard's title and its signed records (the accepted check and the preflight)", fd.program.properties.length === 5 && p3.standard === "farm-safety-v1" && p3.title === "Solvency" && p3.subject === "bytecode" && p3.build === "match" && p3.counts === true
-      && rec.signed === true && rec.result === "accepted" && rec.bounty === h.B.farmP3 && pfr.kind === "preflight" && JSON.parse(pfr.record).slot === "P3" && fd.program.bounties.length === 5 && p3.sponsor_title === "Reference farm: P3");
+    check("program page: each property with its slot, level, the standard's title and its signed records (the accepted check and the preflight)", fd.program.properties.length === 7 && p3.standard === "farm-safety-v1" && p3.title === "Solvency" && p3.subject === "bytecode" && p3.build === "match" && p3.counts === true
+      && rec.signed === true && rec.result === "accepted" && rec.bounty === h.B.farmP3 && pfr.kind === "preflight" && JSON.parse(pfr.record).slot === "P3" && fd.program.bounties.length === 7 && p3.sponsor_title === "Reference farm: P3");
     check("adapter: the pure row names its one adapter, and each property carries the adapter's hash and the sponsor's files in full (not the standard's own)", F.adapter === FARM_ADAPTER && fd.program.adapter === FARM_ADAPTER && p3.adapter === FARM_ADAPTER
       && p3.files.map((x) => x.path).join() === "Bounty.lean,Bounty/Adapter.lean" && /stakeVault := 3/.test(p3.files[1].text) && p3.files[1].sha256.length === 64);
     // what the frozen farm depends on, read from the chain
@@ -592,7 +592,7 @@ try {
     {
       const w2 = await buildWorld(undefined, { farm: true }); void w2;
       const prop = (await one(counter)).program;
-      check("standard: a program with no accepted record has no slot", SL.every((s) => prop.slots[s] === null));
+      check("standard: a program with no accepted record has no slot", SL7.every((s) => prop.slots[s] === null));
     }
     // stale: the AMM is upgraded on devnet
     const before = (await one(amm, "devnet")).program.facts;
@@ -640,23 +640,23 @@ try {
   let port = 18420;
   for (const [hostile, want, why] of [["adapter", "frozen_partly", "P5 proven with another adapter than P1..P4"], ["trivial", "frozen_partly", "P4's statement flagged TRIVIAL by the preflight"],
     ["standard", "frozen_partly", "P3's record tagged with another standard"], ["model", "frozen_partly", "P2 proven at model level only"],
-    ["source", "frozen_partly", "all five slots proven of the Lean source, the pinned build on chain"], ["nolevel", "frozen_partly", "P1's tag carries no level"],
-    ["superseded", "frozen_partly", "all five are source-level statements of a superseded standard"]]) {
+    ["source", "frozen_partly", "all seven slots proven of the Lean source, the pinned build on chain"], ["nolevel", "frozen_partly", "P1's tag carries no level"],
+    ["superseded", "listed", "all seven are source-level statements of a superseded standard: kept on the page, no evidence for the row"]]) {
     const x = await boot({ port: port++, farm: true, hostile, env: denv });
     try {
       await seed(x);
       const r = await api(x, "/api/programs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address: x.farmProgram, cluster: "devnet", name: "Reference farm" }) });
       const p = r.json?.program;
       check(`hostile: ${why}: the frozen farm is not pure (${want})`, r.status === 200 && p.tier === want && p.adapter === null && p.facts.frozen === "frozen" && p.build_match === "match"
-        && (hostile !== "adapter" || (p.adapters_differ === true && p.warnings.includes("slots_with_different_adapters") && p.counts.slots_bytecode === 5))
+        && (hostile !== "adapter" || (p.adapters_differ === true && p.warnings.includes("slots_with_different_adapters") && p.counts.slots_bytecode === 7))
         && (hostile !== "trivial" || (p.slots.P4 === null && p.properties.find((q) => q.slot === "P4").counts === false))
         && (hostile !== "standard" || (p.slots.P3 === null && p.properties.some((q) => q.slot === null && q.sponsor_title === "Reference farm: P3")))
-        && (hostile !== "model" || (p.slots.P2.level === "model" && p.counts.slots_bytecode === 4))
-        && (hostile !== "source" || (Object.values(p.slots).every((v) => v.level === "source") && p.counts.slots_bytecode === 0 && p.counts.slots_source === 5 && p.counts.slots === 5 && p.counts.bytecode === 0
+        && (hostile !== "model" || (p.slots.P2.level === "model" && p.counts.slots_bytecode === 6))
+        && (hostile !== "source" || (Object.values(p.slots).every((v) => v.level === "source") && p.counts.slots_bytecode === 0 && p.counts.slots_source === 7 && p.counts.slots === 7 && p.counts.bytecode === 0
           && p.properties.every((q) => q.subject === "source" && q.build === "match" && q.counts === true)))
-        && (hostile !== "superseded" || (Object.values(p.slots).every((v) => v === null) && p.counts.slots === 0 && p.counts.bytecode === 0 && p.counts.source === 5
-          && p.properties.every((q) => q.slot === null && q.subject === "source" && q.superseded?.standard === "farm-safety-v0" && /superseded/.test(q.title))))
-        && (hostile !== "nolevel" || (p.slots.P1 === null && p.counts.slots_bytecode === 4 && p.properties.some((q) => q.slot === null && q.sponsor_title === "Reference farm: P1"))), JSON.stringify([p?.tier, p?.slots, p?.warnings]));
+        && (hostile !== "superseded" || (Object.values(p.slots).every((v) => v === null) && p.counts.slots === 0 && p.counts.bytecode === 0 && p.counts.source === 0 && p.counts.properties === 0 && p.counts.superseded === 7
+          && p.properties.length === 7 && p.properties.every((q) => q.slot === null && q.counts === false && q.subject === "source" && q.superseded?.standard === "farm-safety-v0" && /superseded/.test(q.title))))
+        && (hostile !== "nolevel" || (p.slots.P1 === null && p.counts.slots_bytecode === 6 && p.properties.some((q) => q.slot === null && q.sponsor_title === "Reference farm: P1"))), JSON.stringify([p?.tier, p?.slots, p?.warnings]));
     } finally { x.child.kill(); x.rpc.server.close(); }
   }
 }

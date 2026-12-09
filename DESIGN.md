@@ -1375,8 +1375,8 @@ page says so.
 
 v1 (five slots, 2026-12-09) was superseded the same day after a red-team review. It stays in
 `checker/standards.json` as a second entry marked `superseded_by`: the checker still recognises its statements
-(two were preflighted and proven before the change), the directory shows them under its name as statements of a
-superseded standard, and they fill no slot (`server/programs.mjs`: only the first entry of the file, the standard
+(two were preflighted and proven before the change), the directory keeps them on the program's page, folded under "Statements of a
+superseded standard", and they fill no slot and count for nothing in the row (`server/programs.mjs`: only the first entry of the file, the standard
 in force, has slots; run.mjs "hostile: all five are source-level statements of a superseded standard"). A
 badge must mean the standard's statement and not a statement named after it, so preflight tags a record
 `"standard": "farm-safety-v1.1", "slot": "P3"` only when both of these hold:
@@ -1662,7 +1662,11 @@ sandbox's limits. The signer treats "one kernel accepts, the other does not answ
 tries again, so the bounty stays open and the slot stays empty. The sandbox and the rule that both kernels must
 accept were left as they are. What it would take: a proof of P4 whose terms nanoda can walk (the depth comes from
 the exit's liveness proof, `farm/LeanFarms/Exit.lean` and `LiveSigned.lean`), or a nanoda that does not recurse
-that deep. Until then the row shows six source-level slots and P4 open. (That job showed a fault of the queue: a job whose
+that deep. The proof was then restructured in `farm/` (each step of the exit's run is named, so the terms are shallow; the
+statement is unchanged) and submitted again to the same bounty as index 1; the checker accepted it, and the row
+shows seven source-level slots. Index 0, the proof nanoda cannot finish, is still unresolved (an error is no
+verdict), so by the Award rule (the lowest accepted index, once every lower one is resolved) that bounty is not
+awarded: its slot is filled by the signed check record, and its escrow goes back to the sponsor at expiry. (That job showed a fault of the queue: a job whose
 lease runs out without a result was handed out again every 20 minutes for ever, keeping the one sandbox busy. The
 backend now doubles the wait each time, `takeJobs`; no verdict rule changed.) The two v1 statements proven before v1.1
 replaced v1 are shown on the program's page as statements of a superseded standard.

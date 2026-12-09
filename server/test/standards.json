@@ -30,6 +30,16 @@
     "const": "FarmSafety.P5",
     "title": "Rewards bounded",
     "text": "Rewards bounded."
+   },
+   "P6": {
+    "const": "FarmSafety.P6",
+    "title": "Nothing else is moved",
+    "text": "Nothing else is moved."
+   },
+   "P7": {
+    "const": "FarmSafety.P7",
+    "title": "Rewards per staked unit",
+    "text": "Rewards per staked unit."
    }
   }
  },
@@ -61,6 +71,16 @@
    "P5": {
     "const": "FarmSafety.P5",
     "title": "Old slot 5",
+    "text": ""
+   },
+   "P6": {
+    "const": "FarmSafety.P6",
+    "title": "Old slot 6",
+    "text": ""
+   },
+   "P7": {
+    "const": "FarmSafety.P7",
+    "title": "Old slot 7",
     "text": ""
    }
   }

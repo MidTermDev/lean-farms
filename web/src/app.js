@@ -767,6 +767,7 @@ function renderProgram() {
   const { program: p, also, standard } = curProg.data, f = p.facts, c = p.cluster;
   const [fc, fw, ft] = frozenFact(f), [bc, bw, bt] = buildFact(p);
   const counted = p.properties.filter((x) => x.counts).length;
+  const current = p.properties.filter((x) => !x.superseded), old = p.properties.filter((x) => x.superseded);
   const slotNames = Object.keys(standard?.slots || {});
   const slotsOpen = slotNames.filter((n) => !p.slots[n]);
   const propRow = (x) => {
@@ -780,7 +781,7 @@ function renderProgram() {
         ${x.subject === "source" ? `<p><b>Source level.</b> This is proven of the program's Lean source, not of the deployed bytes: it does not count towards the top tier. ${x.build_hash ? `Its package pins build <code>${shortHash(x.build_hash)}</code>, which ${x.build === "match" ? "is the code on chain" : "is not the code on chain (so it does not count)"}; that this build does what the source says is not part of the proof.` : "Its package pins no build."}</p>` : ""}
         ${x.build === "stale" && x.subject !== "source" ? `<p class="bad">Stale: this was proven of build <code>${shortHash(x.build_hash)}</code>, and the code on chain is not that build. It does not count.</p>` : ""}
         ${bad.length ? `<p class="bad">The preflight flagged this statement (${esc(bad.join(", "))}). It does not count.</p>` : ""}</div>
-      <div class="side2">${kindChip(x.subject)}${x.build === "stale" ? '<span class="stale">stale</span>' : x.counts ? '<span class="pill accepted">proven</span>' : '<span class="pill">not counted</span>'}<small class="note">${x.proven_at ? date(x.proven_at) : ""}</small></div></div>`;
+      <div class="side2">${kindChip(x.subject)}${x.superseded ? '<span class="pill">superseded</span>' : x.build === "stale" ? '<span class="stale">stale</span>' : x.counts ? '<span class="pill accepted">proven</span>' : '<span class="pill">not counted</span>'}<small class="note">${x.proven_at ? date(x.proven_at) : ""}</small></div></div>`;
   };
   // the adapter: what the protocol told the standard (which account is the vault, how a position is read)
   const stdProps = p.properties.filter((x) => x.slot && x.adapter);
@@ -850,8 +851,9 @@ function renderProgram() {
         <div class="readat">From the checker's signed record log${p.counts.stale ? ` · ${p.counts.stale} stale` : ""}</div></div>
     </div>
     <div class="sec"><h2>Proven properties</h2><div class="card panel">
-      ${p.properties.length ? p.properties.map(propRow).join("") : `<p class="note">Nothing has been proven of this program through the checker${p.records_here ? "" : ` (it checks ${esc(clusterName(C.cluster))} statements for now)`}. Proofs made elsewhere are not shown: only the checker's signed records count here.</p>`}
+      ${current.length ? current.map(propRow).join("") : `<p class="note">Nothing has been proven of this program through the checker${p.records_here ? "" : ` (it checks ${esc(clusterName(C.cluster))} statements for now)`}. Proofs made elsewhere are not shown: only the checker's signed records count here.</p>`}
       ${missing ? `<h3 style="margin-top:8px"><span class="tag">standard</span>Slots not proven</h3>${missing}` : ""}
+      ${old.length ? `<details class="more" style="margin-top:8px"><summary style="color:var(--ink);font-size:16px">Statements of a superseded standard <small style="color:var(--ink-3);font-weight:400">${old.length}, kept for the record: they count for nothing here</small></summary>${old.map(propRow).join("")}</details>` : ""}
       <p class="note">What a proof assumes (the sBPF model, the token specification, the runtime's behaviour at a call) and what it does not cover (price risk, among others): <a href="#assumptions">how to read this</a>.</p>
     </div></div>
     ${adapterHtml}
