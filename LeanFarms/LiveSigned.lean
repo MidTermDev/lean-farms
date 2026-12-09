@@ -57,7 +57,7 @@ theorem transferSigned_runs {tp source mint dest pda : AccountView} {amt : UInt6
     rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp; omega))]; simp; omega
   have hbR : (t.stackSp - 104).toNat + 4096 < 2 ^ 64 := by obtain ⟨h1, h2⟩ := htp; omega
   generalize t.stackSp - 104 = b at h hbN hbR
-  repeat (replace h := bind_run rfl h)
+  repeat (run1 h)
   obtain ⟨S1, hS1, h⟩ : ∃ S1 : SvmState, S1 = _ ∧ cpiExecTC tp b amt dec (b + 88) S1 = r := ⟨_, rfl, h⟩
   have fact (a : UInt64) (ha : AboveStack t.stackSp a) (c : UInt64) (hc : c.toNat ≤ 2 ^ 20) :
       b.toNat + 104 ≤ (a + c).toNat ∧ (a + c).toNat + 8 < 2 ^ 64 := by
