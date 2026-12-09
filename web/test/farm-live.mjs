@@ -71,7 +71,7 @@ async function open(width, theme) {
     addEventListener("securitypolicyviolation", (e) => console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`));
   }, [theme, ME, [...me.publicKey.toBytes()]]);
   const tab = await ctx.newPage();
-  tab.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
+  tab.on("pageerror", (e) => problems.push(`page error: ${e.message} ${(e.stack || "").split("\n").slice(1, 4).join(" < ")}`));
   tab.on("console", (m) => { if (m.type() === "error") problems.push(`console: ${m.text().slice(0, 300)}`); });
   tab.on("dialog", (d) => { tab.lastDialog = d.message(); d.accept(); });
   return tab;

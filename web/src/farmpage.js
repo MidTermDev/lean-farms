@@ -193,20 +193,19 @@ export function farmPage(x) {
     }
     const f = a ? F.decodeFarm(a.data) : null;
     if (!f) { cur = { address, cluster: cluster || null, missing: true }; return; }
-    K = c;
-    await readClock();
-    const [sva, rva] = await accounts([f.stakeVault, f.rewardVault]);
+    await readClock(c); // (every read below names the farm's cluster: the page shown may have changed meanwhile)
+    const [sva, rva] = await accounts([f.stakeVault, f.rewardVault], c);
     const sv = sva && F.decodeTokenAccount(sva.data), rv = rva && F.decodeTokenAccount(rva.data);
-    const [sm, rm] = await accounts([sv.mint, rv.mint]);
-    const next = { address, cluster: c, f, sv, rv, stakeMint: mintOf(sv.mint, sm), rewardMint: mintOf(rv.mint, rm), authority: F.authorityOf(address, f.bump, prog()), positions: [], balances: null, faucet: null, wallet: me(), scanError: null };
+    const [sm, rm] = await accounts([sv.mint, rv.mint], c);
+    const next = { address, cluster: c, f, sv, rv, stakeMint: mintOf(sv.mint, sm), rewardMint: mintOf(rv.mint, rm), authority: F.authorityOf(address, f.bump, prog(c)), positions: [], balances: null, faucet: null, wallet: me(), scanError: null };
     if (me()) {
       const w = me(), sAta = F.ata(w, sv.mint, next.stakeMint.tokenProgram), rAta = F.ata(w, rv.mint, next.rewardMint.tokenProgram);
-      const [pos, [sa, ra], sol] = await Promise.all([getJson(`/api/farms/positions?owner=${w}&cluster=${c}`).catch(() => ({ positions: [], error: "the backend did not answer the scan for positions" })), accounts([sAta, rAta]), rawRpc("getBalance", [w, { commitment: "confirmed" }])]);
+      const [pos, [sa, ra], sol] = await Promise.all([getJson(`/api/farms/positions?owner=${w}&cluster=${c}`).catch(() => ({ positions: [], error: "the backend did not answer the scan for positions" })), accounts([sAta, rAta], c), rawRpc("getBalance", [w, { commitment: "confirmed" }], c)]);
       // the wallet's positions: what the backend's scan of the program finds, and the ones this browser remembers
       // having created (read by address: a public node may refuse the scan, and then these are what there is)
       const found = new Map(pos.positions.map((q) => [q.address, b64(q.data)]));
       const kept = store.get(posKey(c, w)).filter((k) => M.isKey(k) && !found.has(k));
-      if (kept.length) (await accounts(kept).catch(() => [])).forEach((acc, i) => { if (acc && acc.owner === prog()) found.set(kept[i], acc.data); });
+      if (kept.length) (await accounts(kept, c).catch(() => [])).forEach((acc, i) => { if (acc && acc.owner === prog(c)) found.set(kept[i], acc.data); });
       next.positions = [...found].map(([k, d]) => ({ address: k, p: F.decodePosition(d) })).filter((q) => q.p && q.p.farm === address && q.p.owner === w).sort((p, q) => Number(q.p.amount - p.p.amount));
       next.scanError = pos.error || null;
       next.balances = { stake: tokOf(sa, next.stakeMint)?.amount ?? null, reward: tokOf(ra, next.rewardMint)?.amount ?? null, sol: BigInt(sol.value), stakeAta: sAta, rewardAta: rAta };
@@ -274,7 +273,9 @@ export function farmPage(x) {
     if (!w) { $("fConnect").onclick = askWallet; return; }
     const say = (cls, text) => { $("fMsg").innerHTML = text ? `<div class="msg ${cls}">${esc(text)}</div>` : ""; };
     const base = { program: prog(), farm: address, user: w, authority: cur.authority };
-    const c = K, after = async () => { await x.sleep(2500); await loadFarm(address, c); renderFarm(address, c); };
+    // after a transaction: read again and show, unless the visitor has gone to another page meanwhile
+    const here = () => location.hash.startsWith(`#farm/${address}`);
+    const c = K, after = async () => { await x.sleep(2500); if (!here()) return; await loadFarm(address, c); if (here()) renderFarm(address, c); else cur = null; };
     const sTok = { tokenProgram: sm.tokenProgram }, rTok = { tokenProgram: rm.tokenProgram };
     $("fMax").onclick = () => { $("fAmount").value = fmt(bal?.stake ?? 0n, sd, sd).replace(/,/g, ""); };
     $("fStake").onclick = (e) => runButton(e.target, async () => {
@@ -348,6 +349,7 @@ export function farmPage(x) {
   function renderOpen(cluster) {
     if (!clusters().length) { $("farm").innerHTML = noProgram(); return; }
     K = cluster || clusters()[0].cluster;
+    open.cluster = K;
     const d = cfgOf(K) || {}, kinds = takes2022() ? "SPL Token or Token-2022" : "SPL Token";
     $("farm").innerHTML = `${head(`Open a farm${clusters().length > 1 ? ` on ${clusterName(K)}` : ""}`, "#farm", "Farms on the reference program")}
       <div class="twocol"><div class="card panel">
@@ -387,11 +389,14 @@ export function farmPage(x) {
   };
   async function checkOpen() {
     if (!$("oStake")) return null;
+    K = open.cluster;
     // Only the newest check writes to the page: an older one, slower to hear from the chain, would put back what it read before.
     const seq = (open.seq = (open.seq || 0) + 1), put = (id) => (seq === open.seq && $(id)) || {};
     const sk = $("oStake").value.trim(), rk = $("oReward").value.trim();
     const got = async (k) => (M.isKey(k) ? mintOf(k, (await accounts([k]))[0]) : null);
     try { [open.stake, open.reward] = await Promise.all([got(sk), got(rk)]); await readClock(); } catch (e) { put("oSum").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; return null; }
+    if (seq !== open.seq || !$("oTotal")) return null; // (a newer check is on its way, or the form is gone)
+    K = open.cluster;
     put("oStakeMsg").innerHTML = sk ? (open.stake ? mintLine(open.stake) : `<div class="msg bad">Not an address.</div>`) : "";
     put("oRewardMsg").innerHTML = rk ? (open.reward ? mintLine(open.reward) : `<div class="msg bad">Not an address.</div>`) : "";
     const takes = (m) => m?.program === "spl" || (m?.program === "2022" && takes2022());
@@ -430,6 +435,7 @@ export function farmPage(x) {
     const w = me();
     if (!w) { askWallet(); return; }
     const plan = await checkOpen();
+    K = open.cluster;
     if (!plan) return say("bad", "Fill in the two mints, the rate, the start and the length first.");
     if (plan.have != null && plan.have < plan.budget) return say("bad", "This wallet does not hold the budget.");
     if (!$("oOk").checked) return say("bad", "Tick the box: the budget cannot be taken back.");
@@ -438,7 +444,7 @@ export function farmPage(x) {
     if (risky.length && !confirm(`A token of this farm is a Token-2022 mint with: ${risky.join(", ")}. Through these someone other than the holder can take, block or shrink what a vault holds.\n\nOpen the farm anyway?`)) return;
     if (!isTest() && !confirm(`This is mainnet. ${fmt(plan.budget, rm.decimals)} ${tokenName(rm.address)} will leave your wallet now and can never be withdrawn by anyone, including you.\n\nOpen the farm?`)) return;
     if ((sm.freezeAuthority || rm.freezeAuthority) && !confirm(`${sm.freezeAuthority ? "The stake token" : "The reward token"} has a freeze authority. It can freeze the farm's vault at any time; stakers could then not exit, and no one could undo it.\n\nOpen the farm anyway?`)) return;
-    await readClock();
+    await readClock(open.cluster); K = open.cluster;
     const farm = Keypair.generate(), sv = Keypair.generate(), rv = Keypair.generate(), k = (p) => p.publicKey.toBase58();
     const [auth, bump] = F.authority(k(farm), prog()), start = slotNow() + plan.from, end = start + plan.len;
     const c = K, vault = (p, m) => [F.createAccount({ from: w, to: k(p), space: F.TOKEN_ACCOUNT_SIZE, owner: m.tokenProgram }), F.initializeAccount({ account: k(p), mint: m.address, owner: auth, tokenProgram: m.tokenProgram })];
@@ -458,12 +464,14 @@ export function farmPage(x) {
     const r = parseRoute(arg, clusters());
     if (r.view === "bad") { $("farm").innerHTML = `${head("Not a farm", "#farm", "Farms on the reference program", "", null)}<div class="empty-state">That is not a farm's address${String(arg).includes("/") ? " on a cluster the reference farm is on" : ""}.</div>`; return; }
     if (r.view === "open") { if (!$("oStake") || force === "nav") renderOpen(r.cluster); return; }
-    if (r.view === "list") { if (!list) renderList(); if (!list || force) { await loadList(); } renderList(); return; }
+    // what was read is shown only if the visitor is still on the page it was read for
+    const still = () => location.hash.slice(1).replace(/^farm\/?/, "") === (arg || "");
+    if (r.view === "list") { if (!list) renderList(); if (!list || force) { await loadList(); } if (still()) renderList(); return; }
     if (!cur || cur.address !== r.address) { cur = null; renderFarm(r.address, r.cluster); }
     // while a form of the farm's page has the visitor's attention, a timed refresh leaves it alone
     if (force === true && cur && !cur.missing && (document.activeElement?.id === "fAmount" || $("fAmount")?.value)) { await readClock(cur.cluster).catch(() => {}); return; }
     if (!cur || force || cur.wallet !== me()) await loadFarm(r.address, r.cluster);
-    renderFarm(r.address, r.cluster);
+    if (still()) renderFarm(r.address, r.cluster);
   }
   return { show, explainError: (code) => F.FARM_ERRORS[code] || null, clusters };
 }
