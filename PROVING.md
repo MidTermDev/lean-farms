@@ -27,7 +27,7 @@ machine is shared.
 
 So for this build:
 
-* **proven at source level**: P1, P2, P3, P4, P5 (`LeanFarms.p1` … `p5`);
+* **proven at source level**: P1 to P7 (`LeanFarms.p1` … `p7`);
 * **proven at bytecode level**: nothing;
 * **tested**: the build, in LiteSVM against the real SPL Token program (`make test`).
 
@@ -37,7 +37,8 @@ So for this build:
    instead of re-stepped at every exit) and a cheaper check of a decoded build. The program is already split into
    small `@[noinline]` handlers for that.
 2. `∀ s c s', LeanFarms.entrypoint input s = .err c s' → c ≠ 0` (the source never fails with code 0), which
-   `FarmSafety.P1.of_build` … `P5.of_build` ask for besides the refinement. It is true by inspection (every
+   `FarmSafety.Pn.of_build` (n = 1, 2, 3, 5, 6, 7) ask for besides the refinement. It is true by inspection (every
    failure is a `require` with a constant error or a failed call's own nonzero code) and not yet proven.
-3. With 1 and 2, P1, P2, P3 and P5 hold of the build by `FarmSafety.Pn.of_build`. P4 does not follow: it asks
-   that a run exists, and a refinement that speaks of runs that finish cannot give that.
+3. With 1 and 2, P1, P2, P3, P5, P6 and P7 hold of the build by `FarmSafety.Pn.of_build`. P4 does not follow:
+   there is no `P4.of_build`. It asks that a run exists, and a refinement that speaks of runs that finish cannot
+   give that.

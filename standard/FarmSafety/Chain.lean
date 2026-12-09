@@ -4,13 +4,12 @@ import Spec.Layout
 import Spec.Cpi
 
 /-!
-# Farm Safety Standard v1: the chain, and what a step is
+# Farm Safety Standard v1.1: the chain, and what a step is
 
 The slots of the standard (`FarmSafety.Standard`) are statements about every sequence of things that can happen to
 the accounts of a chain. This file says what those things are.
 
-* A `Chain` gives every address an account: its owner, its data length, its data bytes. Lamports are not modelled:
-  the standard speaks of SPL tokens only.
+* A `Chain` gives every address an account: its owner, its lamports, its data length, its data bytes.
 * `Step sem pid …`: one successful invocation of the program under test, with ANY instruction data, ANY list of
   accounts and ANY set of signers. The program is given as `sem`, what a run of it does to a machine: `ofBuild` for
   a build's instruction words, `ofSource` for a Lean source. The machine is one the runtime could have set up
@@ -29,12 +28,13 @@ open LeanSVM Kit
 /-- An address: 32 bytes. -/
 abbrev Key := ByteArray
 
-/-- An account's owner, its data length, and its data (byte `i` for `i` below the length; the bytes past the
-length mean nothing). -/
+/-- An account's owner, its lamports, its data length, and its data (byte `i` for `i` below the length; the bytes
+past the length mean nothing). -/
 structure Account where
   owner : Key
   len : UInt64
   data : UInt64 → UInt8
+  lamports : UInt64 := 0
 
 namespace Account
 
@@ -44,7 +44,7 @@ def u64 (a : Account) (o : UInt64) : UInt64 := ({ mem := a.data } : SvmState).re
 /-- The 32 bytes at offset `o`, as an address. -/
 def key (a : Account) (o : UInt64) : Key := bytesAt a.data o 32
 
-/-- The same account: owner, length, and every byte below the length. -/
+/-- The same account but perhaps for its lamports: owner, length, and every byte below the length. -/
 def Same (a b : Account) : Prop := a.owner = b.owner ∧ a.len = b.len ∧ ∀ i : UInt64, i < a.len → a.data i = b.data i
 
 /-- All data bytes zero. -/
@@ -70,9 +70,15 @@ def tokenAmount (a : Account) : Nat := (a.u64 64).toNat
 /-- `k` is an address derived from the program `pid` by some seeds: no key pair signs for it, only `pid` can. -/
 def IsPda (pid k : Key) : Prop := ∃ seeds : List ByteArray, createProgramAddress seeds pid = some k
 
-/-- A token account the program holds: its token owner is an address derived from the program, and it has no
-delegate and no close authority. Nobody but the program can take from it, close it or give it away. -/
-def Held (pid : Key) (a : Account) : Prop := IsToken a ∧ IsPda pid (tokenOwner a) ∧ a.u32 72 = 0 ∧ a.u32 129 = 0
+/-- A token account the program holds: its token owner is an address derived from the program. Only the program
+can sign for it. -/
+def Held (pid : Key) (a : Account) : Prop := IsToken a ∧ IsPda pid (tokenOwner a)
+
+/-- A token account the program holds that has no delegate and no close authority: nobody but the program can
+take from it, close it or give it away. -/
+def Sealed (pid : Key) (a : Account) : Prop := IsToken a ∧ IsPda pid (tokenOwner a) ∧ a.u32 72 = 0 ∧ a.u32 129 = 0
+
+theorem Sealed.held {pid : Key} {a : Account} (h : Sealed pid a) : Held pid a := ⟨h.1, h.2.1⟩
 
 /-! ## The input of an invocation, as the runtime lays it out -/
 
@@ -86,7 +92,7 @@ def Full (s : SvmState) (i : Nat) : Prop := i < count s ∧ s.readU8 (entry s i)
 def keyAt (s : SvmState) (a : UInt64) : Key := bytesAt s.mem (a + 8) 32
 /-- The account whose entry is at `a`, as the memory shows it. -/
 def view (s : SvmState) (a : UInt64) : Account :=
-  ⟨bytesAt s.mem (a + 40) 32, s.readU64 (a + 80), fun i => s.mem (a + 88 + i)⟩
+  ⟨bytesAt s.mem (a + 40) 32, s.readU64 (a + 80), fun i => s.mem (a + 88 + i), s.readU64 (a + 72)⟩
 /-- `k` signed: an account in full with that address has its signer flag set. -/
 def Signed (s : SvmState) (k : Key) : Prop := ∃ i, Full s i ∧ s.readU8 (entry s i + 1) ≠ 0 ∧ keyAt s (entry s i) = k
 /-- Where the instruction data begins, and its length. -/
@@ -178,23 +184,32 @@ def Stores (c : Chain) (s s' : SvmState) (c' : Chain) : Prop :=
     (c' (keyAt s (entry s i))).Same (view s' (entry s i))) ∧
   (∀ k, (∀ i, Full s i → keyAt s (entry s i) ≠ k) → c' k = c k)
 
+/-- The lamports of the input's accounts: as the chain has them before, and as the run left them after. -/
+def Lamports (c : Chain) (s s' : SvmState) (c' : Chain) : Prop :=
+  ∀ i, Full s i → (c (keyAt s (entry s i))).lamports = s.readU64 (entry s i + 72) ∧
+    (c' (keyAt s (entry s i))).lamports = s'.readU64 (entry s i + 72)
+
 /-- One successful invocation of the program, signed by exactly the addresses `sg`, at clock slot `slot`, taking
 the chain from `c` to `c'`. Any instruction data, any accounts. -/
 def Step (sem : Sem) (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chain) : Prop :=
-  ∃ s s', Machine s pid ∧ (∀ k, sg k ↔ Signed s k) ∧ s.slot = slot ∧ Loads c s ∧ sem s s' ∧ Stores c s s' c'
+  ∃ s s', Machine s pid ∧ (∀ k, sg k ↔ Signed s k) ∧ s.slot = slot ∧ Loads c s ∧ sem s s' ∧ Stores c s s' c' ∧
+    Lamports c s s' c'
 
 /-- What everything else may do between two invocations of the program `pid`:
 
 * `owned`: an account the program owns keeps its owner, its length and its data (only the owner writes them);
 * `fresh`: an account that becomes the program's has all its data zero (the runtime lets an account change owner
   only so);
-* `held`: a token account the program holds stays one, of the same mint and the same token owner, and its balance
-  does not go down (the token program takes from an account, sets a delegate or a close authority, or closes it,
-  only with the signature of its token owner, which only the program can give). -/
+* `held`: a token account the program holds, with no delegate and no close authority, stays one, of the same mint
+  and the same token owner, and its balance does not go down (the token program takes from an account, sets a
+  delegate or a close authority, or closes it, only with the signature of its token owner, which only the program
+  can give).
+
+Lamports may change freely here: anyone can send lamports to any account. -/
 structure Env (pid : Key) (c c' : Chain) : Prop where
   owned : ∀ k, (c k).owner = pid → (c' k).Same (c k)
   fresh : ∀ k, (c k).owner ≠ pid → (c' k).owner = pid → (c' k).Zero
-  held : ∀ k, Held pid (c k) → Held pid (c' k) ∧ tokenMint (c' k) = tokenMint (c k) ∧
+  held : ∀ k, Sealed pid (c k) → Sealed pid (c' k) ∧ tokenMint (c' k) = tokenMint (c k) ∧
     tokenOwner (c' k) = tokenOwner (c k) ∧ tokenAmount (c k) ≤ tokenAmount (c' k)
 
 /-- The chains that can come about: from one on which every account the program owns is still all zero (as before
@@ -217,7 +232,7 @@ theorem Step.of_build {p : Spec.Prog} {src : Ptr → SolanaM Unit}
     (hne : ∀ s c s', src Spec.inputStart s = .err c s' → c ≠ 0)
     {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
     (h : Step (ofBuild p) pid sg slot c c') : Step (ofSource src) pid sg slot c c' := by
-  obtain ⟨s, s', hm, hsg, hslot, hl, ⟨hld, hsees, fuel, hrun⟩, hst⟩ := h
+  obtain ⟨s, s', hm, hsg, hslot, hl, ⟨hld, hsees, fuel, hrun⟩, hst, hlam⟩ := h
   obtain ⟨hcode, hmem⟩ := href s s' fuel 0 hld ⟨hm.laid, hsees⟩ hrun
   cases hsrc : src Spec.inputStart s with
   | err code t =>
@@ -225,7 +240,16 @@ theorem Step.of_build {p : Spec.Prog} {src : Ptr → SolanaM Unit}
     exact absurd hcode (hne s code t hsrc)
   | ok u t =>
     simp only [SolanaM.runEntry, hsrc] at hmem
-    refine ⟨s, t, hm, hsg, hslot, hl, hsrc, ?_, hst.2⟩
+    have reg : ∀ i, Full s i → 0x400000000 ≤ (entry s i).toNat ∧ (entry s i).toNat + 2 ^ 24 < 2 ^ 64 :=
+      fun i hi => (hm.laid.2 i (Nat.le_of_lt hi.1)).1
+    refine ⟨s, t, hm, hsg, hslot, hl, hsrc, ⟨?st, hst.2⟩, fun i hi => ⟨(hlam i hi).1, ?lam⟩⟩
+    case lam =>
+      rw [(hlam i hi).2]
+      obtain ⟨hlo, hhi⟩ := reg i hi
+      exact (readU64_congr fun k hk => hmem _ (UInt64.le_iff_toNat_le.mpr (by
+        have := UInt64.lt_iff_toNat_lt.mp hk
+        show (0x400000000 : UInt64).toNat ≤ _
+        rw [UInt64.toNat_add, UInt64.toNat_add]; simp at this ⊢; omega))).symm
     intro i hi
     obtain ⟨hmax, h1, h2, h3⟩ := hst.1 i hi
     have hreg := (hm.laid.2 i (Nat.le_of_lt hi.1)).1

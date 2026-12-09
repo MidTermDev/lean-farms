@@ -320,7 +320,7 @@ theorem p4 : P4 (ofSource entrypoint) adapter := by
   have eBump : (c₂ (keyAt s (entry s 0))).u8 8 = (c (keyAt s (entry s 0))).u8 8 := Ef.f8 lf2 8
   have k16 : (c (keyAt s (entry s 0))).key 16 = keyAt s (entry s 4) := (Ef.fkey lf2 16).symm.trans ev
   have If := hi.farm _ hFc
-  have vHeld : Held pid (c (keyAt s (entry s 4))) := k16 ▸ If.svHeld
+  have vHeld : Sealed pid (c (keyAt s (entry s 4))) := k16 ▸ If.svHeld
   have eV : c₂ (keyAt s (entry s 4)) = c (keyAt s (entry s 4)) := by
     obtain ⟨-, -, hno⟩ := hsame (keyAt s (entry s 4))
     exact hno (fun hf => by have := hf.2.1; rw [vHeld.1.2.1] at this; exact absurd this (by decide))

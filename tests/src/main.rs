@@ -1030,9 +1030,119 @@ fn main() {
     rounding(&mut r, &mut c);
     exit_despite_rewards(&mut r, &mut c);
     many_users(&mut r, &mut c);
+    redteam(&mut r, &mut c);
     let steps = std::env::var("STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(6000);
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     random_run(&mut r, &mut c, steps, seed);
     println!("\n{} passed, {} failed", r.passed, r.failed);
     std::process::exit(if r.failed == 0 { 0 } else { 1 });
+}
+
+// ================================================================ RED TEAM
+// Independent adversarial tests: attempts to steal principal, over-claim, or lock funds,
+// against build/lean_farms.so in LiteSVM with the real SPL Token program.
+
+/// SPL Token Approve (tag 4): set `delegate` on `source`, authorised by `owner` (must sign).
+fn spl_approve(source: Address, delegate: Address, owner: Address, amount: u64) -> Instruction {
+    let mut d = vec![4u8];
+    d.extend_from_slice(&amount.to_le_bytes());
+    Instruction { program_id: TOKEN, accounts: vec![meta(source, false, true), meta(delegate, false, false), meta(owner, true, false)], data: d }
+}
+/// SPL Token Transfer (tag 3): move `amount` from `source` to `dest` on `authority` (a delegate here).
+fn spl_transfer(source: Address, dest: Address, authority: Address, amount: u64) -> Instruction {
+    let mut d = vec![3u8];
+    d.extend_from_slice(&amount.to_le_bytes());
+    Instruction { program_id: TOKEN, accounts: vec![meta(source, false, true), meta(dest, false, true), meta(authority, true, false)], data: d }
+}
+
+fn redteam(r: &mut Report, c: &mut Chain) {
+    println!("\n==== RED TEAM ====");
+    let now = 2_000u64;
+    c.set_slot(now);
+    let sm = c.mint(6);
+    let rm = c.mint(6);
+
+    // A funded farm with a real staker, Alice (1_000 staked).
+    let f = make_farm(c, &sm, &rm, P);
+    let alice = make_user(c, &f, 5_000);
+    stake(c, &f, &alice, 1_000).expect("alice stakes");
+    let vault0 = c.balance(&f.stake_vault);
+    r.eq("redteam: stake vault holds alice's 1000", vault0, 1_000);
+
+    // 1) Owner substitution: Mallory tries to Exit Alice's position into Mallory's account.
+    let mallory = make_user(c, &f, 0);
+    let steal = Accs { pos: alice.pos.pubkey(), user: mallory.kp.pubkey(), user_tok: mallory.stake_tok, ..stake_accs(&f, &mallory) };
+    let res = c.send(&[exit_ix(c, &steal)], &[&mallory.kp]);
+    r.check("redteam: Mallory cannot Exit Alice's position (wrong owner)",
+        res.is_err() && c.balance(&f.stake_vault) == vault0 && c.balance(&mallory.stake_tok) == 0, format!("{res:?}"));
+
+    // 2) Claim pointed at the STAKE vault to pull principal as 'reward'.
+    let mut a = reward_accs(&f, &alice);
+    a.vault = f.stake_vault;        // lie: pass the stake vault where the reward vault goes
+    let res = c.send(&[claim_ix(c, &a)], &[&alice.kp]);
+    r.check("redteam: Claim with the stake vault as reward vault is refused (wrong vault)",
+        res.is_err() && c.balance(&f.stake_vault) == vault0, format!("{res:?}"));
+
+    // 3) Cross-farm position: a second farm, same mints; use Alice's farm-1 position on farm 2.
+    let f2 = make_farm(c, &sm, &rm, P);
+    let bob = make_user(c, &f2, 2_000);
+    stake(c, &f2, &bob, 2_000).expect("bob stakes farm2");
+    let v2 = c.balance(&f2.stake_vault);
+    let cross = Accs { pos: alice.pos.pubkey(), ..stake_accs(&f2, &alice) }; // alice's farm-1 pos on farm 2
+    let res = c.send(&[exit_ix(c, &cross)], &[&alice.kp]);
+    r.check("redteam: a farm-1 position cannot Exit against farm 2 (wrong farm)",
+        res.is_err() && c.balance(&f2.stake_vault) == v2, format!("{res:?}"));
+
+    // 4) Double Exit: the second Exit must move 0 and must not over-drain the vault.
+    let before = c.balance(&f.stake_vault);
+    let a_tok0 = c.balance(&alice.stake_tok);
+    exit(c, &f, &alice).expect("alice exits once");
+    let after1 = c.balance(&f.stake_vault);
+    r.eq("redteam: first Exit returns alice's 1000", (after1, c.balance(&alice.stake_tok)), (before - 1_000, a_tok0 + 1_000));
+    let res = exit(c, &f, &alice);
+    r.check("redteam: a second Exit moves nothing (stake already 0)",
+        res.is_ok() && c.balance(&f.stake_vault) == after1 && c.u64_at(&alice.pos.pubkey(), 72) == 0, format!("{res:?}"));
+
+    // 5) Env.held: nobody but the program's PDA can set a delegate on a vault after Open.
+    //    Mallory tries Approve on farm2's stake vault, lying that she is its owner.
+    let res = c.send(&[spl_approve(f2.stake_vault, mallory.kp.pubkey(), mallory.kp.pubkey(), u64::MAX)], &[&mallory.kp]);
+    let deleg_opt = c.u64_at(&f2.stake_vault, 72); // COption<delegate> tag at 72 stays 0
+    r.check("redteam: an outsider cannot Approve a delegate on a PDA-owned vault",
+        res.is_err() && deleg_opt == 0, format!("{res:?} delegate-tag={deleg_opt}"));
+    // and even if a delegate existed, draining the vault needs that delegate to sign; none does.
+    let res = c.send(&[spl_transfer(f2.stake_vault, mallory.stake_tok, mallory.kp.pubkey(), v2)], &[&mallory.kp]);
+    r.check("redteam: an outsider cannot Transfer out of a PDA-owned vault",
+        res.is_err() && c.balance(&f2.stake_vault) == v2, format!("{res:?}"));
+
+    // 6) More than 8 accounts: an extra attacker account appended to Exit must be inert.
+    let cp = make_user(c, &f2, 0);
+    let mut ix = exit_ix(c, &stake_accs(&f2, &bob));
+    ix.accounts.push(meta(cp.stake_tok, false, true)); // 9th account
+    let res = c.send(&[ix], &[&bob.kp]);
+    r.check("redteam: a 9th account on Exit changes nothing (bob still gets exactly his stake)",
+        res.is_ok() && c.balance(&cp.stake_tok) == 0 && c.u64_at(&bob.pos.pubkey(), 72) == 0, format!("{res:?}"));
+
+    // 7) Forged farm: a program-owned account with the farm magic written directly (never Open'd),
+    //    pointed at a reward vault the attacker set up under the matching PDA. Claim must only ever
+    //    move that attacker's own tokens, never another farm's vault.
+    let forged = c.fresh(FARM_SIZE, &c.prog.clone());
+    let (fauth, fbump) = authority(c, &forged.pubkey());
+    let fvault = c.token_account(&rm, &fauth);     // a reward vault under the forged farm's PDA
+    c.mint_to(&rm, &fvault, 10_000);               // the attacker's own tokens
+    // lay out a plausible farm record: magic, bump, vaults, a schedule that owes a lot now
+    c.set_u64(&forged.pubkey(), 0, FARM_MAGIC);
+    c.set_bytes(&forged.pubkey(), 8, &[fbump]);
+    c.set_bytes(&forged.pubkey(), 16, f2.stake_vault.as_ref()); // claim stake-vault pointer = another farm's vault!
+    c.set_bytes(&forged.pubkey(), 48, fvault.as_ref());
+    for (o, v) in [(80u64, 1u64), (88, 0u64), (96, 1_000_000u64), (104, 1u64), (112, 0u64), (120, u64::MAX), (128, 0u64), (136, 0u64), (144, 0u64)] {
+        c.set_u64(&forged.pubkey(), o as usize, v);
+    }
+    // the attacker opens a position on the forged farm and claims; the reward vault is the attacker's own.
+    let v2_before = c.balance(&f2.stake_vault);
+    let ff = Farm { key: forged.pubkey(), auth: fauth, bump: fbump, stake_mint: sm, reward_mint: rm, stake_vault: f2.stake_vault, reward_vault: fvault, p: P };
+    let m2 = make_user(c, &ff, 0);
+    // claim against the forged farm: vault must equal the farm's recorded reward vault (fvault), not f2's.
+    let res = claim(c, &ff, &m2);
+    r.check("redteam: a forged farm's Claim cannot touch another farm's vault",
+        c.balance(&f2.stake_vault) == v2_before, format!("f2 vault stayed; claim={res:?}"));
 }
