@@ -559,7 +559,12 @@ theorem touch_open {pid : Key} {c c' : Chain} {f t v A : Key} {amt : Nat} (hf : 
   have nf : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 152 → ¬ FarmAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
   have np : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 96 → ¬ PosAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
   have nh : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 165 → ¬ Held pid a := fun h1 h2 h => h2 (h1 ▸ h.1.2.1)
-  refine ⟨fun k e1 => ?_, fun k e1 => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fun k hk => ?_, fun k h1 h2 hl => ?_⟩
+  have fS : ∀ g, FarmAcc pid (c g) → g ≠ f → (c' g).Same (c g) := fun g hg hgf =>
+    rest g hgf (fun e => nf ht (by decide) (e ▸ hg)) (fun e => nf hv (by decide) (e ▸ hg))
+  have pS : ∀ q, PosAcc pid (c q) → q ≠ f → (c' q).Same (c q) := fun q hq hqp =>
+    rest q hqp (fun e => np ht (by decide) (e ▸ hq)) (fun e => np hv (by decide) (e ▸ hq))
+  refine ⟨fun k e1 => ?_, fun k e1 => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fS, pS, fun k hk => ?_,
+    fun k h1 h2 hl => ?_⟩
   · by_cases e3 : k = t
     · subst e3; exact ⟨fun h => absurd h (nf (st.2.1.trans ht) (by decide)), fun h => absurd h (nf ht (by decide))⟩
     by_cases e4 : k = v

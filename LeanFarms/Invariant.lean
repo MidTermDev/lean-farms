@@ -331,6 +331,8 @@ structure Touch (pid : Key) (c c' : Chain) (f p t v : Key) : Prop where
   posAcc : ∀ k, k ≠ p → (PosAcc pid (c' k) ↔ PosAcc pid (c k))
   farmEq : ∀ g, FarmAcc pid (c g) → g ≠ f → FarmEq (c' g) (c g)
   posEq : ∀ q, PosAcc pid (c q) → q ≠ p → PosEq (c' q) (c q)
+  farmSame : ∀ g, FarmAcc pid (c g) → g ≠ f → (c' g).Same (c g)
+  posSame : ∀ q, PosAcc pid (c q) → q ≠ p → (c' q).Same (c q)
   held : ∀ k, Held pid (c k) → Held pid (c' k) ∧ tokenOwner (c' k) = tokenOwner (c k) ∧ tokenMint (c' k) = tokenMint (c k)
   amount : ∀ k, k ≠ t → k ≠ v → (c k).len = 165 → tokenAmount (c' k) = tokenAmount (c k)
 
@@ -344,7 +346,14 @@ theorem touch_of {pid : Key} {c c' : Chain} {f p t v A : Key} {amt : Nat} {rsF :
   have nf : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 152 → ¬ FarmAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
   have np : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 96 → ¬ PosAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
   have nh : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 165 → ¬ Held pid a := fun h1 h2 h => h2 (h1 ▸ h.1.2.1)
-  refine ⟨fun k e1 => ?_, fun k hk => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fun k hk => ?_, fun k h1 h2 hl => ?_⟩
+  have fS : ∀ g, FarmAcc pid (c g) → g ≠ f → (c' g).Same (c g) := fun g hg hgf =>
+    rest g hgf (fun e => nf hp (by decide) (e ▸ hg)) (fun e => nf ht (by decide) (e ▸ hg))
+      (fun e => nf hv (by decide) (e ▸ hg))
+  have pS : ∀ q, PosAcc pid (c q) → q ≠ p → (c' q).Same (c q) := fun q hq hqp =>
+    rest q (fun e => np hf (by decide) (e ▸ hq)) hqp (fun e => np ht (by decide) (e ▸ hq))
+      (fun e => np hv (by decide) (e ▸ hq))
+  refine ⟨fun k e1 => ?_, fun k hk => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fS, pS, fun k hk => ?_,
+    fun k h1 h2 hl => ?_⟩
   · by_cases e2 : k = p
     · subst e2; exact ⟨fun h => absurd h (nf hp' (by decide)), fun h => absurd h (nf hp (by decide))⟩
     by_cases e3 : k = t
