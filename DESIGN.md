@@ -1752,6 +1752,46 @@ allow-list's cases; the browser shots cover a refused stake mint and a supersede
 on devnet claims a Token-2022 reward. The standard in force is `farm-safety-v1.3` (v1.1 and v1 superseded); the
 seven source-level statements for the new program went through the live checker as in §9.10.
 
+### 9.13 The candidate-final program and standard v1.4 on devnet (2026-12-09)
+
+**Devnet beta, test tokens only; under review; a candidate** (a third red-team pass on its arithmetic was running
+when it was deployed; if it forces a change, this section's swap is done once more).
+
+| | |
+|---|---|
+| Program in force | `39VjbTbcV2BHxkvPRyJJDcTSADiZ2ehhgVqy8Ruc9vKM` (devnet), `farm/build/lean_farms.so`, 16,000 bytes, sha256 `9b844c16d713dc1b64837b416ee44c30c23f87d5027df24155f454fe57425d1c`, deployed `--final` |
+| Demo farm | `JBCmQsRSeNFewSNagzpv87c3wivAwdqCtGmBHNy5yUMJ`: 0.01 reward tokens a slot from slot 531,285,013 to 536,325,013, a budget of 50,400 |
+| Test stake token | `FS58vsNERBqYSSTfkpqFGRx3zmQtFLafC9uqU7XzxWQM` (SPL Token, 9 decimals; the faucet's, as in §9.12) |
+| Test reward token | `7kGcE8GdGYUx8fB9Fo21qz9HtKE52fYSb3juxZ9GakSs`: Token-2022, 6 decimals, metadata pointer and token metadata only, no mint and no freeze authority |
+| Superseded | `8nsfjAc2C9Ar7joqwqrSMvoXPMsr1McuxucbNfXHq8w2` (§9.12, the interim build) and `GYHtKD4fzYYdVFyHjSFApeF9zFa9zuiJsAdHoJNoZXWb` (§9.10), with their farms |
+
+**Records and arithmetic.** The farm record is still 152 bytes: bytes 104 to 112 unused, the reward per staked
+unit in two words (fraction at 120 in units of 1 / S, whole units at 128; S = 2^64 − 1), no scale, no carry. A
+position is 104 bytes: amount at 72, its mark in the same two words at 80 and 88, settled rewards at 96. `farm.js`
+mirrors `accrue` and `settle` in the program's own 64-bit steps, and `web/test/farm.mjs` checks them against the
+LiteSVM fixtures of this build and against the closed form (Acc = W·S + F; Acc' = Acc + ⌊rate·(min(now, end) −
+last)·S / total⌋; pending = rewards + ⌊amount·(Acc' − Mark) / S⌋) at every step. Error 8: the token account a
+Stake or an Open takes from is not the signer's own (the page uses the wallet's own associated accounts). The
+pages no longer show a scale. A superseded program's farms are read with the records and arithmetic of their own
+builds (`farm.js` `legacy`: every program in `FARM_PROGRAM_SUPERSEDED` is taken to have them); new stakes are not
+offered there, claim and exit are.
+
+**What the program does not protect from** (`farm/README.md`) is on every farm page and on the open form, in plain
+words: a freeze authority; the stake token's mint authority; a change of Token-2022; an Exit without a Claim;
+rewards released while nobody is staked; the compiled program (tested, not proven); price.
+
+**The statements** (standard `farm-safety-v1.4` in force; v1.3, v1.1 and v1 superseded). The adapter reads the
+constant `accSc` (2^64 − 1), which the farm's `Source.lean` declares `opaque` so that tactics never compute with
+it. The statement lint refuses `opaque`, and was left as it is: `scripts/farm-packages.mjs` states the same
+constant in the package as an `@[irreducible] def` (the same type and value, visible to the kernel), and the
+proofs, which use only its defining property, are submitted unchanged.
+
+**The swap, as done** (and to do again for a later build): the new `.so` in `farm/build/`; deploy `--final` to a
+new devnet id; the Token-2022 reward mint with `spl-token` and the farm with `scripts/farm-devnet.mjs`
+(`devnet.json`: the earlier `farm` kept as `farm_vN`); on the backend `FARM_PROGRAM`, `FARM_DEMO`, the mints, and
+the earlier id appended to `FARM_PROGRAM_SUPERSEDED`; `make farm-fixtures` and the mirror in `farm.js`; pin the
+standard; `scripts/farm-packages.mjs`, `scripts/farm-bounties.mjs`; `web/test/farm-live.mjs`.
+
 ---
 
 ## Appendix A. Facts checked for this design (2026-12-08)

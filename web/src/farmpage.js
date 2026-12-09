@@ -126,6 +126,16 @@ export function farmPage(x) {
   const REVIEW = `<span class="chip" style="box-shadow:inset 0 0 0 1.5px var(--warn);background:transparent;color:var(--warn-ink)">under review</span>`;
   const clusterChip = (c) => (isTest(c) ? `<span class="chip" title="Devnet: test tokens only">devnet beta · test tokens only</span>` : `<span class="chip" style="background:var(--bad);color:#fff" title="Mainnet: real funds">mainnet · real funds</span>`);
   /** `c`: the page's cluster; null for a page of both (the list). */
+  /** What the program does not protect from (farm/README.md), in plain words. */
+  const NOT_PROTECTED = `<ul class="know">
+    <li><b>A freeze authority.</b> If either token's mint has one, it can freeze a vault or your own account. A frozen stake vault stops every exit, for everyone.</li>
+    <li><b>The stake token's mint authority.</b> Whoever can make more of the stake token can mint it, stake it and take most of the rewards.</li>
+    <li><b>A change of the Token-2022 program.</b> Its maintainers can upgrade it; what was tested is how it behaves today. A farm whose stake token is an SPL Token does not need Token-2022 to exit.</li>
+    <li><b>Forgetting to claim.</b> An Exit forfeits rewards not claimed: send Claim and Exit together ("Claim and exit").</li>
+    <li><b>Rewards with nobody staked.</b> What the schedule releases while nobody is staked stays in the reward vault for ever.</li>
+    <li><b>The compiled program.</b> What is proven is proven of the Lean source. Nothing is proven of the program's deployed bytes yet: they are tested.</li>
+    <li><b>Price.</b> Nothing here says what a token is worth.</li>
+  </ul>`;
   const head = (title, backHref, backText, extra = "", c = K) => `<a class="back" href="${backHref}">← ${backText}</a>
     <div class="bhead"><h1 class="${title.length > 30 ? "addr" : ""}">${esc(title)}</h1>
       <div class="row">${c ? clusterChip(c) : ""}${REVIEW}${extra}</div>
@@ -142,7 +152,7 @@ export function farmPage(x) {
       const c = k.cluster, g = { cluster: c, program: k.program, farms: [], mints: new Map(), error: j.errors?.[c] || null };
       try {
         await readClock(c);
-        g.farms = j.farms.filter((f) => (f.cluster || C().cluster) === c).map((f) => ({ address: f.address, superseded: !!f.superseded, f: F.decodeFarm(b64(f.data)) })).filter((e) => e.f);
+        g.farms = j.farms.filter((f) => (f.cluster || C().cluster) === c).map((f) => ({ address: f.address, superseded: !!f.superseded, f: (f.superseded ? F.legacy : F).decodeFarm(b64(f.data)) })).filter((e) => e.f);
         const vaults = await accounts(g.farms.flatMap((e) => [e.f.stakeVault, e.f.rewardVault]), c);
         g.farms.forEach((e, i) => { e.sv = vaults[2 * i] && F.decodeTokenAccount(vaults[2 * i].data); e.rv = vaults[2 * i + 1] && F.decodeTokenAccount(vaults[2 * i + 1].data); });
         const mintKeys = [...new Set(g.farms.flatMap((e) => [e.sv?.mint, e.rv?.mint]).filter(Boolean))], ms = await accounts(mintKeys, c);
@@ -195,7 +205,9 @@ export function farmPage(x) {
       if (got && [k.program, ...(k.superseded || [])].includes(got.owner)) { a = got; c = k.cluster; break; }
     }
     const program = a?.owner; // (the farm's own program: the one in force, or one it superseded)
-    const f = a ? F.decodeFarm(a.data) : null;
+    // a superseded program's records and arithmetic are its own (farm.js `legacy`)
+    const lib = a && a.owner !== prog(c) ? F.legacy : F;
+    const f = a ? lib.decodeFarm(a.data) : null;
     if (!f) { cur = { address, cluster: cluster || null, missing: true }; return; }
     await readClock(c); // (every read below names the farm's cluster: the page shown may have changed meanwhile)
     const [sva, rva] = await accounts([f.stakeVault, f.rewardVault], c);
@@ -210,7 +222,7 @@ export function farmPage(x) {
       const found = new Map(pos.positions.map((q) => [q.address, b64(q.data)]));
       const kept = store.get(posKey(c, w)).filter((k) => M.isKey(k) && !found.has(k));
       if (kept.length) (await accounts(kept, c).catch(() => [])).forEach((acc, i) => { if (acc && acc.owner === program) found.set(kept[i], acc.data); });
-      next.positions = [...found].map(([k, d]) => ({ address: k, p: F.decodePosition(d) })).filter((q) => q.p && q.p.farm === address && q.p.owner === w).sort((p, q) => Number(q.p.amount - p.p.amount));
+      next.positions = [...found].map(([k, d]) => ({ address: k, p: lib.decodePosition(d) })).filter((q) => q.p && q.p.farm === address && q.p.owner === w).sort((p, q) => Number(q.p.amount - p.p.amount));
       next.scanError = pos.error || null;
       next.balances = { stake: tokOf(sa, next.stakeMint)?.amount ?? null, reward: tokOf(ra, next.rewardMint)?.amount ?? null, sol: BigInt(sol.value), stakeAta: sAta, rewardAta: rAta };
       if (isTest(c) && cfgOf(c)?.faucet && C().farm?.faucet?.mint === sv.mint) next.faucet = await getJson(`/api/faucet?wallet=${w}`).catch(() => null);
@@ -218,7 +230,7 @@ export function farmPage(x) {
     cur = next;
   }
   /** What a Claim landing now would pay the position, as the program computes it; null if it would fail. */
-  const pendingNow = (q) => (cur && !cur.missing && q && slotNow(cur.cluster) != null ? F.pending(cur.f, q.p, slotNow(cur.cluster)) : null);
+  const pendingNow = (q) => (cur && !cur.missing && q && slotNow(cur.cluster) != null ? (cur.superseded ? F.legacy : F).pending(cur.f, q.p, slotNow(cur.cluster)) : null);
   function renderFarm(address, cluster = null) {
     if (!clusters().length) { $("farm").innerHTML = noProgram(); return; }
     const back = ["#farm", "Farms on the reference program"];
@@ -246,7 +258,8 @@ export function farmPage(x) {
         ${bal && bal.sol < 5_000_000n ? (isTest() ? `<div class="msg warn">This wallet has almost no devnet SOL for fees and rent. Get some from <a href="https://faucet.solana.com" target="_blank" rel="noopener">faucet.solana.com</a> (devnet).</div>` : `<div class="msg warn">This wallet has almost no SOL for fees and rent.</div>`) : ""}
         <div class="field"><label for="fAmount">Stake ${esc(tokenName(sm.address))}${q ? "" : " (creates your position account: about 0.0016 SOL of rent, not returned)"}</label>
           <div class="topup"><input id="fAmount" inputmode="decimal" placeholder="0.0" autocomplete="off"><button id="fMax" type="button">max</button></div></div>
-        <button class="go" id="fStake" type="button"${st === "ended" ? ' title="The schedule has ended: a stake earns nothing now"' : ""}>Stake</button>
+        <button class="go" id="fStake" type="button"${cur.superseded ? ' disabled title="This farm is on a superseded program: stake in a farm of the program in force"' : st === "ended" ? ' title="The schedule has ended: a stake earns nothing now"' : ""}>Stake</button>
+        ${cur.superseded ? `<p class="note">New stakes are not taken here: this farm's program is superseded. Claim and exit work as before.</p>` : ""}
         <div class="frow"><button class="go ghost" id="fClaim" type="button"${q ? "" : " disabled"}>Claim</button><button class="go ghost" id="fClaimExit" type="button"${q ? "" : " disabled"}>Claim and exit</button></div>
         <button class="linkbtn bad" id="fExit" type="button"${q ? "" : " hidden"}>Exit only (forfeits unclaimed rewards)</button>
         <div id="fMsg"></div>
@@ -272,7 +285,8 @@ export function farmPage(x) {
             <div><span>Vault authority</span><b>${acct(cur.authority)}</b></div>
             <div><span>Farm account</span><b>${acct(address)}</b></div></div>
           <p class="note">The clock is the slot: the times are estimates at ${clock.pace.toFixed(2)} s a slot. Only the program can sign for the vault authority. Nothing above can be changed by anyone; there is no owner. <a href="#p/${esc(cur.program)}/${esc(K)}">What is proven about the program</a>.</p></div>
-        <div class="card panel"><h3><span class="tag">before using it</span>What the program does and does not do</h3>${KNOW}</div></div>
+        <div class="card panel"><h3><span class="tag">before using it</span>What the program does and does not do</h3>${KNOW}</div>
+        <div class="card panel"><h3><span class="tag">limits</span>What the program does not protect you from</h3>${NOT_PROTECTED}</div></div>
         <div class="side"><div class="card panel"><h3><span class="tag">you</span>Your position</h3>${posHtml}</div></div></div>`;
     tick();
     if (!w) { $("fConnect").onclick = askWallet; return; }
@@ -378,7 +392,7 @@ export function farmPage(x) {
           <li><b>The vaults belong to an address only the program can sign for</b>, derived from the farm's address. The form creates them empty, with no delegate and no close authority, as the program requires.</li>
           <li><b>Check the mints.</b> A freeze authority can freeze a vault, and stakers could then not exit; a mint authority can make more of a token. The form reads both and tells you. ${takes2022() ? "A Token-2022 mint is taken only if it carries nothing but metadata and group extensions; the form checks both mints against that rule, because the program checks the stake token only when someone first stakes." : "Token-2022 mints are refused by this program."}</li>
           <li><b>The clock is the slot.</b> The program counts slots, not seconds. The form turns your days, hours and minutes into slots at the network's recent pace, so the real start and end can drift from the times shown if the pace changes.</li>
-        </ul>${wording()}</div></div>`;
+        </ul><h3 style="margin-top:8px"><span class="tag">limits</span>What the program does not protect from</h3>${NOT_PROTECTED}${wording()}</div></div>`;
     const inputs = ["oStake", "oReward", "oTotal", "oSd", "oSh", "oSm", "oLd", "oLh", "oLm"];
     for (const i of inputs) $(i).oninput = () => { clearTimeout(open.t); open.t = setTimeout(checkOpen, 350); };
     $("oGo").onclick = (e) => runButton(e.target, sendOpen);
@@ -424,15 +438,14 @@ export function farmPage(x) {
       let have = null;
       if (w) { const [a] = await accounts([F.ata(w, rm.address, rm.tokenProgram)]); have = tokOf(a, rm)?.amount ?? 0n; }
       plan = { rate, from, len, budget, have };
-      const start = slotNow() + from, scale = F.scaleOf(budget);
+      const start = slotNow() + from;
       put("oSum").innerHTML = `<div class="facts"><div><span>Budget to deposit now</span><b class="num">${fmt(budget, rm.decimals)} ${esc(tokenName(rm.address))}</b></div>
         ${have != null ? `<div><span>In your wallet</span><b class="num ${have < budget ? "bad" : ""}">${fmt(have, rm.decimals)}</b></div>` : ""}
         <div><span>Rate</span><b class="num">${fmt(rate, rm.decimals)} a slot <small class="note">(${num(len)} slots at ${clockOf().pace.toFixed(2)} s a slot)</small></b></div>
         <div><span>Starts</span><b class="num">${when(start)} <small class="note">slot ${num(start)}</small></b></div>
         <div><span>Ends</span><b class="num">${when(start + len)} <small class="note">slot ${num(start + len)}</small></b></div>
-        <div><span>Precision (scale)</span><b class="num">${num(scale)}</b></div></div>
+</div>
         ${budget < total ? `<p class="note">The budget is ${fmt(total - budget, rm.decimals, rm.decimals)} under your total because the program pays a whole number of the token's smallest units (${rm.decimals} decimals) per slot.</p>` : ""}
-        <p class="note">The scale is ⌊(2^64 − 1) / budget⌋: rewards are handed out in steps of (total staked ÷ scale) units, and what a step cannot hand out is carried to the next.</p>
         ${have != null && have < budget ? `<div class="msg bad">This wallet does not hold the budget.</div>` : ""}`;
     }
     if (!plan) put("oSum").innerHTML = why ? `<div class="msg">${esc(why)}</div>` : "";

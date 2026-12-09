@@ -35,7 +35,7 @@ const h = await boot({ port: PORT, quiet: true, farm: true, env: { MAINNET_RPC_U
 // devnet's earlier farm program (superseded), with one farm the wallet still has a position in
 setProgram(h.w, addr("old-farm-program"), { so: Buffer.from("an earlier build of the reference farm ".repeat(300)), authority: null, slot: 299_500_000 });
 FARMS.oldFarm = addFarm(h.w, { program: addr("old-farm-program"), name: "old", stake: { mint: addr("old-stake-mint"), decimals: 6 }, reward: { mint: addr("old-reward-mint"), decimals: 6 },
-  rate: 10000, start: 299_800_000, end: 304_000_000, total: 250_000_000n, positions: [{ owner: me, amount: 250_000_000n }] }).farm;
+  rate: 10000, start: 299_800_000, end: 304_000_000, total: 250_000_000n, positions: [{ owner: me, amount: 250_000_000n }], legacy: true }).farm;
 FARMS.devFarm = addFarm(h.w, { program: h.farmProgram, name: "dev", stake: { mint: addr("test-stake-mint"), decimals: 6, mintAuthority: addr("faucet") }, reward: { mint: addr("test-reward-mint"), decimals: 6 },
   rate: 10000, start: 299_990_000, end: 305_000_000, total: 400_000_000n, positions: [{ owner: me, amount: 400_000_000n }] }).farm;
 Object.assign(h.w, { apply: true, market: h.market, configAddr: h.config });

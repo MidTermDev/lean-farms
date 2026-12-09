@@ -6,7 +6,7 @@
 //
 // A package (the statement, by the sponsor):
 //   Bounty.lean                       def Bounty.Target : Prop := FarmSafety.Pn (FarmSafety.ofSource LeanFarms.entrypoint) LeanFarms.adapter
-//   Bounty/FarmSafety.lean, Bounty/FarmSafety/{Chain,Standard}.lean   the standard, as pinned (checker/standards/farm-safety-v1.3)
+//   Bounty/FarmSafety.lean, Bounty/FarmSafety/{Chain,Standard}.lean   the standard, as pinned (checker/standards/farm-safety-v1.4)
 //   Bounty/LeanFarms/Program.lean     farm/LeanFarms/Program.lean, byte for byte: the source the statement is about
 //   Bounty/LeanFarms/Adapter.lean     the adapter and the two functions it reads, each cut out of the farm's files
 //                                     unchanged (accrueSpec, earnedSpec: farm/LeanFarms/Arith.lean; adapter: Model.lean)
@@ -35,19 +35,33 @@ function cut(src, start, name) {
   b = b < 0 ? src.length : b + 2;
   return [src.slice(a, b), src.slice(0, a) + src.slice(b)];
 }
-const arith = rd('farm/LeanFarms/Arith.lean'), model = rd('farm/LeanFarms/Model.lean');
-const [accrue, arith1] = cut(arith, '/-- The schedule brought up to slot `now`: the new `(last, acc, carry)`. -/\ndef accrueSpec', 'accrueSpec');
-const [earned, arith2] = cut(arith1, (arith1.match(/(\/--(?:(?!-\/)[\s\S])*-\/\n)?def earnedSpec/) || [])[0] ?? 'def earnedSpec', 'earnedSpec');
-const [adapter, model1] = cut(model, "/-- The farm's records, for the standard:", 'adapter');
+/** The declaration that begins `head` (a regular expression's source), with its doc comment if it has one. */
+const decl = (src, head, name) => cut(src, (src.match(new RegExp(`(/--(?:(?!-/)[\\s\\S])*-/\\n)?${head}`)) || [])[0] ?? '\u0000', name);
+const arith = rd('farm/LeanFarms/Arith.lean'), model = rd('farm/LeanFarms/Model.lean'), source = rd('farm/LeanFarms/Source.lean');
+const [accrue, arith1] = decl(arith, 'def accrueSpec', 'accrueSpec');
+const [earned, arith2] = decl(arith1, 'def earnedSpec', 'earnedSpec');
+// the accumulator's fixed point (Source.lean): `opaque accSc : { n : Nat // n = 2^64 − 1 } := ⟨…, rfl⟩` and `def accS := accSc.1`.
+// The statement lint refuses `opaque` (a statement must hide nothing), so the package states the same constant as
+// an irreducible definition: the same type, the same value, now visible to the kernel. Every proof written against
+// the opaque constant holds of the definition as it stands (it uses only `accSc.2`).
+const [accScOpaque, source1] = decl(source, 'opaque accSc', 'accSc');
+const [accSDef, source2] = decl(source1, 'def accS : Nat := accSc\\.1', 'accS');
+if (!/^opaque accSc : \{ n : Nat \/\/ n = 18446744073709551615 \} := ⟨18446744073709551615, rfl⟩$/m.test(accScOpaque)) throw new Error('accSc: not the declaration this script knows');
+const accSc = accScOpaque.replace(/^opaque accSc/m, '@[irreducible] def accSc');
+const [accN, model0] = decl(model, 'def accN', 'accN');
+const [markN, model00] = decl(model0, 'def markN', 'markN');
+const [adapter, model1] = cut(model00, "/-- The farm's records, for the standard:", 'adapter');
 if (!/^def adapter : Adapter where$/m.test(adapter)) throw new Error('adapter: the block cut from Model.lean is not the definition');
 
 const adapterFile = `import Bounty.FarmSafety.Standard
 import Bounty.LeanFarms.Program
 
 /-!
-The reference farm's adapter for the Farm Safety Standard v1.3: where the farm keeps its records, and what a position
-is owed. Each definition below is cut, unchanged, out of the farm's files (\`accrueSpec\` and \`earnedSpec\` from
-farm/LeanFarms/Arith.lean, \`adapter\` from farm/LeanFarms/Model.lean): they are what the statement reads, so they
+The reference farm's adapter for the Farm Safety Standard v1.4: where the farm keeps its records, and what a position
+is owed. Each definition below is cut out of the farm's files (\`accrueSpec\` and \`earnedSpec\` from
+farm/LeanFarms/Arith.lean; \`accN\`, \`markN\` and \`adapter\` from Model.lean; \`accSc\` and \`accS\` from Source.lean),
+unchanged but for one word: \`accSc\`, the constant 2^64 - 1, is \`opaque\` in the farm's file and an irreducible
+definition here, because a statement may hide nothing. They are what the statement reads, so they
 are part of the statement.
 -/
 
@@ -55,21 +69,21 @@ namespace LeanFarms
 
 open LeanSVM Kit FarmSafety
 
-${accrue}${earned}${adapter.trimEnd()}
+${accSc}${accSDef}${accrue}${earned}${accN}${markN}${adapter.trimEnd()}
 
 end LeanFarms
 `;
 
-const std = join(root, 'checker/standards/farm-safety-v1.3');
+const std = join(root, 'checker/standards/farm-safety-v1.4');
 const walk = (d, rel = '') => readdirSync(join(d, rel), { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(d, join(rel, e.name)) : [join(rel, e.name)]);
-const slots = JSON.parse(rd('checker/standards.json'))['farm-safety-v1.3'].slots;
+const slots = JSON.parse(rd('checker/standards.json'))['farm-safety-v1.4'].slots;
 const envName = JSON.parse(rd('checker/envs.json'))[0].name;
 
 // the proof files, as an archive carries them
 const proofFiles = {};
 for (const n of readdirSync(join(root, 'farm/LeanFarms')).filter((f) => f.endsWith('.lean') && f !== 'Program.lean' && f !== 'Sanity.lean')) {
-  let s = n === 'Arith.lean' ? 'import Bounty.LeanFarms.Adapter\n\n' + arith2 : n === 'Model.lean' ? model1 : rd('farm/LeanFarms', n);
-  s = s.replace(/^import LeanFarms\.Program$/m, 'import Bounty.LeanFarms.Adapter').replace(/^import FarmSafety$/m, 'import Bounty.FarmSafety')
+  let s = n === 'Arith.lean' ? 'import Bounty.LeanFarms.Adapter\n\n' + arith2 : n === 'Model.lean' ? model1 : n === 'Source.lean' ? source2 : rd('farm/LeanFarms', n);
+  s = s.replace(/^import LeanFarms\.Program$/m, 'import Bounty.LeanFarms.Adapter').replace(/^import FarmSafety(?=[.\s]|$)/gm, 'import Bounty.FarmSafety')
     .replace(/^import LeanFarms\./gm, 'import Solution.');
   proofFiles[n] = s;
 }
@@ -87,18 +101,18 @@ for (const [slot, s] of Object.entries(slots)) {
   put(join(dir, 'Bounty/LeanFarms/Program.lean'), readFileSync(join(root, 'farm/LeanFarms/Program.lean')));
   put(join(dir, 'Bounty/LeanFarms/Adapter.lean'), adapterFile);
   put(join(dir, 'program.so'), readFileSync(join(root, 'farm/build/lean_farms.so')));
-  put(join(dir, 'bounty.json'), JSON.stringify({ version: 1, env: envName, cluster: 'devnet', program, verify: null, campaign: 'Farm Safety Standard v1.3' }) + '\n');
+  put(join(dir, 'bounty.json'), JSON.stringify({ version: 1, env: envName, cluster: 'devnet', program, verify: null, campaign: 'Farm Safety Standard v1.4' }) + '\n');
   put(join(dir, 'Bounty.lean'), `import Bounty.FarmSafety
 import Bounty.LeanFarms.Adapter
 
-/-- Slot ${slot} of the Farm Safety Standard v1.3 (${s.title}), of the SOURCE of the Lean Farms reference farm
+/-- Slot ${slot} of the Farm Safety Standard v1.4 (${s.title}), of the SOURCE of the Lean Farms reference farm
 (\`LeanFarms.entrypoint\`, Bounty/LeanFarms/Program.lean) with the farm's adapter (Bounty/LeanFarms/Adapter.lean).
 A statement about the Lean source: it says nothing of the compiled program by itself. -/
 def Bounty.Target : Prop := FarmSafety.${slot} (FarmSafety.ofSource LeanFarms.entrypoint) LeanFarms.adapter
 `);
   put(join(dir, 'README.md'), `# Lean Farms reference farm, source level: ${slot} ${s.title}
 
-Slot ${slot} of the Farm Safety Standard v1.3, stated of the **Lean source** of the reference farm:
+Slot ${slot} of the Farm Safety Standard v1.4, stated of the **Lean source** of the reference farm:
 
     FarmSafety.${slot} (FarmSafety.ofSource LeanFarms.entrypoint) LeanFarms.adapter
 

@@ -30,9 +30,9 @@ for (const e of fx.instructions) {
   check(`instruction ${e.name} (${TOKENS.indexOf(tokenProgram) ? 'Token-2022' : 'SPL Token'}): the same accounts, flags and data as the LiteSVM run sent`, i.programId === e.programId && same(i.keys, e.keys) && hex(i.data) === e.data && k[e.name === 'open' ? 6 : 7] === tokenProgram && TOKENS.includes(tokenProgram));
   if (e.name === 'open') {
     const f = F.decodeFarm(unhex(e.farm_after)), b = BigInt(e.rate) * (BigInt(e.end) - BigInt(e.start));
-    check(`open: the record decodes to what was sent (rate ${e.rate}, ${BigInt(e.end) - BigInt(e.start)} slots), scale = floor((2^64-1)/budget), the schedule at its start`,
+    check(`open: the record decodes to what was sent (rate ${e.rate}, ${BigInt(e.end) - BigInt(e.start)} slots), the unused word is 0, the schedule at its start`,
       f && f.rate === BigInt(e.rate) && f.start === BigInt(e.start) && f.end === BigInt(e.end) && f.bump === e.bump && f.stakeVault === k[7] && f.rewardVault === k[3]
-      && F.budget(f) === b && f.scale === F.scaleOf(b) && f.last === f.start && f.acc === 0n && f.carry === 0n && f.total === 0n && f.paid === 0n);
+      && F.budget(f) === b && unhex(e.farm_after).slice(104, 112).every((x) => x === 0) && f.last === f.start && f.accF === 0n && f.accW === 0n && f.total === 0n && f.paid === 0n);
     check('open: the authority is the address the farm\'s stored bump derives', F.authorityOf(k[0], f.bump, program) === k[5] && F.authority(k[0], program)[0] === k[5]);
   }
 }
@@ -40,7 +40,7 @@ for (const a of fx.authorities) check(`authority of ${a.farm.slice(0, 8)}… is 
 
 // ---- every step: records and payments ----
 const n = { stake: 0, claim: 0, exit: 0 }, bad = [];
-let paidTotal = 0n, refusedArith = 0, refusedOther = 0, pendingAhead = 0;
+let paidTotal = 0n, refusedArith = 0, refusedOther = 0, pendingAhead = 0, closedOk = 0;
 for (const [i, s] of fx.steps.entries()) {
   const f0 = F.decodeFarm(unhex(s.farm_before)), p0 = F.decodePosition(unhex(s.pos_before)), slot = BigInt(s.slot);
   const f1 = F.decodeFarm(unhex(s.farm_after)), p1 = F.decodePosition(unhex(s.pos_after));
@@ -55,23 +55,31 @@ for (const [i, s] of fx.steps.entries()) {
   const m = F.apply(s.op, f0, p0, slot, BigInt(s.amount));
   if (!m) { bad.push(`step ${i}: the mirror fails a ${s.op} the program ran`); continue; }
   if (!same(m.farm, f1)) bad.push(`step ${i} (${s.op}, farm ${s.farm}): farm record ${JSON.stringify(m.farm, (_, v) => String(v))} is not the chain's`);
-  if (!same({ amount: m.position.amount, mark: m.position.mark, rewards: m.position.rewards }, { amount: p1.amount, mark: p1.mark, rewards: p1.rewards })) bad.push(`step ${i} (${s.op}): position record differs`);
+  if (!same({ amount: m.position.amount, markF: m.position.markF, markW: m.position.markW, rewards: m.position.rewards }, { amount: p1.amount, markF: p1.markF, markW: p1.markW, rewards: p1.rewards })) bad.push(`step ${i} (${s.op}): position record differs`);
+  if (s.op !== 'exit' && p0) {
+    // the same figure in one piece (S = 2^64 − 1): Acc = W·S + F; Acc' = Acc + ⌊rate·(min(now, end) − last)·S / total⌋ when total > 0 and
+    // now > last; pending = rewards + ⌊amount·(Acc' − Mark) / S⌋. The program's two-word steps must give the same number.
+    const S = F.S, t = slot < f0.end ? slot : f0.end, acc0 = f0.accW * S + f0.accF, acc1 = f0.total > 0n && t > f0.last ? acc0 + f0.rate * (t - f0.last) * S / f0.total : acc0;
+    const closed = p0.rewards + p0.amount * (acc1 - (p0.markW * S + p0.markF)) / S;
+    if (F.pending(f0, p0, slot) !== closed) bad.push(`step ${i}: the two-word steps give ${F.pending(f0, p0, slot)}, the closed form ${closed}`); else closedOk++;
+  }
   if (s.op === 'claim') {
     if (m.paid !== BigInt(s.reward_paid) || F.pending(f0, p0, slot) !== BigInt(s.reward_paid)) bad.push(`step ${i}: pending ${F.pending(f0, p0, slot)} but the Claim paid ${s.reward_paid}`);
     paidTotal += BigInt(s.reward_paid);
     // what the page shows a moment earlier is never more than what the Claim then pays
     for (const back of [1n, 5n, 60n]) if (slot > back) { const q = F.pending(f0, p0, slot - back); if (q === null || q > BigInt(s.reward_paid)) bad.push(`step ${i}: pending ${back} slots earlier is more than was paid`); else pendingAhead++; }
   } else if (BigInt(s.reward_paid) !== 0n) bad.push(`step ${i}: a ${s.op} paid rewards`);
-  if (s.op === 'exit' && (m.returned !== BigInt(s.stake_returned) || !same({ ...f0, total: f1.total }, f1) || p1.mark !== p0.mark || p1.rewards !== p0.rewards)) bad.push(`step ${i}: exit returned ${s.stake_returned}, or touched the reward state`);
+  if (s.op === 'exit' && (m.returned !== BigInt(s.stake_returned) || !same({ ...f0, total: f1.total }, f1) || p1.markF !== p0.markF || p1.markW !== p0.markW || p1.rewards !== p0.rewards)) bad.push(`step ${i}: exit returned ${s.stake_returned}, or touched the reward state`);
   if (s.op === 'stake' && BigInt(s.stake_returned) !== -BigInt(s.amount)) bad.push(`step ${i}: stake moved ${s.stake_returned}`);
 }
 check(`the mirror gives the farm's and the position's records after each of ${n.stake} Stakes, ${n.claim} Claims and ${n.exit} Exits, on three farms`, bad.length === 0, bad.slice(0, 5).join('; '));
+check(`the two-word arithmetic and the closed form (Acc = W·S + F) give the same pending figure at every Stake and Claim of an existing position (${closedOk})`, bad.length === 0 && closedOk > 100);
 check(`pending rewards computed before each Claim equal what the Claim paid (${n.claim} Claims, ${paidTotal} units in all), and are never more a few slots earlier (${pendingAhead} readings)`, bad.length === 0 && n.claim > 50 && paidTotal > 0n);
 check(`where the program refused (${fx.steps.filter((s) => !s.ok).length} steps), the mirror says so too: ${refusedArith} for its arithmetic, ${refusedOther} for a position that did not exist`, bad.length === 0);
 check('an Exit reads nothing of the reward state: the mirror returns the stake from a farm whose reward numbers are nonsense', (() => {
   const s = fx.steps.find((x) => x.ok && x.op === 'exit' && BigInt(x.stake_returned) > 0n), f = F.decodeFarm(unhex(s.farm_before)), p = F.decodePosition(unhex(s.pos_before));
-  const m = F.apply('exit', { ...f, acc: F.U64_MAX, carry: F.U64_MAX, scale: 0n, rate: F.U64_MAX }, { ...p, mark: F.U64_MAX, rewards: F.U64_MAX }, 0n);
-  return m && m.returned === BigInt(s.stake_returned) && F.pending({ ...f, scale: 0n, total: 1n, last: 0n }, p, f.end) === null;
+  const m = F.apply('exit', { ...f, accF: F.U64_MAX, accW: F.U64_MAX, rate: F.U64_MAX }, { ...p, markF: F.U64_MAX, markW: F.U64_MAX, rewards: F.U64_MAX }, 0n);
+  return m && m.returned === BigInt(s.stake_returned) && F.pending({ ...f, rate: F.U64_MAX, total: 1n, last: 0n }, p, f.end) === null && F.pending(f, { ...p, markW: F.U64_MAX }, f.end) === null;
 })());
 check('decoders refuse what is not a record: a zeroed account, another tag, another length', F.decodeFarm(new Uint8Array(152)) === null && F.decodePosition(new Uint8Array(96)) === null
   && F.decodeFarm(unhex(fx.steps[0].pos_before.padEnd(304, '0'))) === null && F.decodePosition(unhex(fx.steps[0].farm_before).slice(0, 96)) === null && F.decodeFarm(new Uint8Array(151)) === null);
@@ -115,7 +123,7 @@ check('decoders refuse what is not a record: a zeroed account, another tag, anot
   check('token accounts: 165 bytes, or longer with the account type after them (Token-2022 extensions); a mint\'s bytes or a short account are not one', F.decodeTokenAccount(acct(165)).amount === 123456789n && F.decodeTokenAccount(acct(170, 2)).amount === 123456789n
     && F.decodeTokenAccount(acct(170, 1)) === null && F.decodeTokenAccount(acct(164)) === null);
   // amounts of tokens with different decimals (lSOL 9, $LEAN 6): the mirror counts base units and never mixes them
-  const f = { rate: 2500n, start: 100n, end: 1_000_100n, scale: F.scaleOf(2500n * 1_000_000n), last: 100n, acc: 0n, carry: 0n, total: 7_000_000_000n, paid: 0n }, p = { amount: 7_000_000_000n, mark: 0n, rewards: 0n };
+  const f = { rate: 2500n, start: 100n, end: 1_000_100n, last: 100n, accF: 0n, accW: 0n, total: 7_000_000_000n, paid: 0n }, p = { amount: 7_000_000_000n, markF: 0n, markW: 0n, rewards: 0n };
   const due = F.pending(f, p, 400_100n);
   check(`decimals: 7 lSOL (9 decimals) staked alone for 400,000 slots at 0.0025 $LEAN (6 decimals) a slot is owed just under 1,000 $LEAN (${due} base units), never more than was released`, due <= 1_000_000_000n && due > 999_999_000n && F.released(f, 400_100n) === 1_000_000_000n);
 }

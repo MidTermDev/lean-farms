@@ -146,7 +146,7 @@ fn main() {
             let kp = c.wallet();
             let (stake_tok, reward_tok) = (c.token_account(&sp, &stake_mint, &kp.pubkey()), c.token_account(&rp, &reward_mint, &kp.pubkey()));
             c.mint_to(&sp, &stake_mint, &stake_tok, tokens);
-            let pos = c.fresh(96, &c.prog.clone());
+            let pos = c.fresh(104, &c.prog.clone());
             users.push(User { kp, stake_tok, reward_tok, pos });
         }
         farms.push((f, users, tokens));

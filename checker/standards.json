@@ -1,6 +1,59 @@
 {
+ "farm-safety-v1.4": {
+  "title": "Farm Safety Standard v1.4",
+  "dir": "Bounty/FarmSafety",
+  "files": {
+   "Bounty/FarmSafety.lean": "ab12d30ba173ac937c820ffcab76d944c54a1f9b277f4cf5a04627fdcf3afc81",
+   "Bounty/FarmSafety/Chain.lean": "9cadd64812728a4dfdfce28a86b164d9375f17980ab52a63fdfc073cef614d83",
+   "Bounty/FarmSafety/Standard.lean": "13ca0e2a8a75f57ad11bca1283447aaf1e801a85464093f4163e5af22ac11ecc"
+  },
+  "arity": 2,
+  "build": {
+   "arg": 0,
+   "const": "Spec.Built.prog",
+   "of": "FarmSafety.ofBuild",
+   "source": "FarmSafety.ofSource"
+  },
+  "slots": {
+   "P1": {
+    "const": "FarmSafety.P1",
+    "title": "No admin path",
+    "text": "In every step of the program, whoever signs: a farm keeps its vaults, its funding and its parameters, and a position whose owner did not sign keeps its farm, its owner and its stake, and is owed no less."
+   },
+   "P2": {
+    "const": "FarmSafety.P2",
+    "title": "Custody",
+    "text": "Every token account the program holds (SPL Token or Token-2022) stays held, and a sealed one sealed; tokens leave one only against the claim of a position whose owner signed; what the program takes from anyone arrives in a sealed account it holds and is credited to a position or funds a farm."
+   },
+   "P3": {
+    "const": "FarmSafety.P3",
+    "title": "Solvency",
+    "text": "On every chain that can come about, each token account holds at least what positions claim of it: their stakes, and the rewards they are owed."
+   },
+   "P4": {
+    "const": "FarmSafety.P4",
+    "title": "Exit",
+    "text": "An exit signed by the position's owner succeeds and returns the whole stake, whatever the reward state holds. Proven of sources only so far: the standard has no way yet to carry it to bytecode."
+   },
+   "P5": {
+    "const": "FarmSafety.P5",
+    "title": "Rewards bounded",
+    "text": "A farm never pays or owes more than was really deposited for it; the funding is a real deposit into a sealed account and every payment is counted."
+   },
+   "P6": {
+    "const": "FarmSafety.P6",
+    "title": "Nothing else is moved",
+    "text": "No step changes any account's lamports, owner or data length: the program moves value only by token transfers of SPL Token and Token-2022, so it holds no SOL it could move."
+   },
+   "P7": {
+    "const": "FarmSafety.P7",
+    "title": "Rewards per staked unit",
+    "text": "What a position is owed is its settled rewards plus its stake times the rise of one figure of its farm, rounded down; no step rewrites a position's record in its favour; a new position is owed nothing."
+   }
+  }
+ },
  "farm-safety-v1.3": {
-  "title": "Farm Safety Standard v1.3",
+  "title": "Farm Safety Standard v1.3 (superseded by v1.4)",
   "dir": "Bounty/FarmSafety",
   "files": {
    "Bounty/FarmSafety.lean": "ab12d30ba173ac937c820ffcab76d944c54a1f9b277f4cf5a04627fdcf3afc81",
@@ -50,7 +103,8 @@
     "title": "Rewards per staked unit",
     "text": "What a position is owed is its settled rewards plus its stake times the rise of one figure of its farm, rounded down; no step rewrites a position's record in its favour; a new position is owed nothing."
    }
-  }
+  },
+  "superseded_by": "farm-safety-v1.4"
  },
  "farm-safety-v1.1": {
   "title": "Farm Safety Standard v1.1 (superseded by v1.3)",

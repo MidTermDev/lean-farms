@@ -7,7 +7,7 @@
 // Amounts and slots are BigInt in what the decoders return; the builders take numbers, BigInts or decimal strings.
 import { key, b58encode, findProgramAddress, createProgramAddress, SYSTEM, TOKEN, TOKEN_2022, ATA, rent } from './market.js';
 
-export const FARM_SIZE = 152, POS_SIZE = 96, TOKEN_ACCOUNT_SIZE = 165, MINT_SIZE = 82;
+export const FARM_SIZE = 152, POS_SIZE = 104, TOKEN_ACCOUNT_SIZE = 165, MINT_SIZE = 82;
 export const FARM_MAGIC = 'LFARM001', POS_MAGIC = 'LFPOS001';
 export const U64_MAX = 2n ** 64n - 1n;
 /** The program's own errors (custom codes), in words a visitor can act on. */
@@ -16,6 +16,7 @@ export const FARM_ERRORS = {
   4: 'the schedule is not allowed: the start must not be in the past, the end must be after the start, and the budget (rate × slots) must be more than 0 and fit in 64 bits',
   5: 'a vault is not a plain token account of the farm\'s authority (of SPL Token or Token-2022, 165 bytes or 170 with immutable-owner alone, initialized, not frozen, no delegate, no close authority, not wrapped SOL, the two distinct)',
   6: 'the farm\'s authority signed the transaction',
+  8: 'the token account to take from is not the signer\'s own',
   7: 'the token\'s mint carries a Token-2022 extension the program does not allow (only metadata and group extensions are)',
 };
 
@@ -72,18 +73,20 @@ const rd64 = (d, o) => new DataView(d.buffer, d.byteOffset, d.byteLength).getBig
 const k58 = (d, o) => b58encode(d.slice(o, o + 32));
 const tag = (d) => String.fromCharCode(...d.slice(0, 8));
 
-/** A farm's record (152 bytes), or null if the bytes are not one. */
+/** A farm's record (152 bytes), or null if the bytes are not one. `accF`, `accW`: the reward per staked unit so far
+ * in two words, its fraction (in units of 1 / (2^64 − 1)) and its whole units. Bytes 104 to 112 are unused. */
 export function decodeFarm(data) {
   const d = bytes(data);
   if (d.length !== FARM_SIZE || tag(d) !== FARM_MAGIC) return null;
-  return { bump: Number(rd64(d, 8)), stakeVault: k58(d, 16), rewardVault: k58(d, 48), rate: rd64(d, 80), start: rd64(d, 88), end: rd64(d, 96), scale: rd64(d, 104),
-    last: rd64(d, 112), acc: rd64(d, 120), carry: rd64(d, 128), total: rd64(d, 136), paid: rd64(d, 144) };
+  return { bump: Number(rd64(d, 8)), stakeVault: k58(d, 16), rewardVault: k58(d, 48), rate: rd64(d, 80), start: rd64(d, 88), end: rd64(d, 96),
+    last: rd64(d, 112), accF: rd64(d, 120), accW: rd64(d, 128), total: rd64(d, 136), paid: rd64(d, 144) };
 }
-/** A position's record (96 bytes), or null if the bytes are not one (a new, all-zero position account is not). */
+/** A position's record (104 bytes), or null if the bytes are not one (a new, all-zero position account is not).
+ * `markF`, `markW`: the farm's reward per staked unit when the position was last settled, as the farm keeps it. */
 export function decodePosition(data) {
   const d = bytes(data);
   if (d.length !== POS_SIZE || tag(d) !== POS_MAGIC) return null;
-  return { farm: k58(d, 8), owner: k58(d, 40), amount: rd64(d, 72), mark: rd64(d, 80), rewards: rd64(d, 88) };
+  return { farm: k58(d, 8), owner: k58(d, 40), amount: rd64(d, 72), markF: rd64(d, 80), markW: rd64(d, 88), rewards: rd64(d, 96) };
 }
 /** A token account (165 bytes; a Token-2022 account may carry extensions after them): what Open checks of a vault,
  * and a balance. */
@@ -138,14 +141,84 @@ const mulDivCeil = (a, b, c) => (a === null || b === null || c === null || c ===
 
 /** The budget a farm was funded with: rate × (end − start). */
 export const budget = (f) => f.rate * (f.end - f.start);
+/** The fixed point of the reward per staked unit: S = 2^64 − 1 (the program's `accScale`). */
+export const S = U64_MAX;
+
+/** `accrue`: the schedule brought up to slot `now` → { last, accF, accW }, or null where the program would fail.
+ * Up to t = min(now, end). With nobody staked the time passes and its reward is released to nobody. Otherwise the
+ * schedule released r = rate × (t − last), and the reward per staked unit rises by ⌊r × S / total⌋ / S: its whole
+ * part by ⌊r / total⌋, its fraction by ⌊(r mod total) × S / total⌋, with a carry into the whole part. In the
+ * program's own 64-bit steps, each failing where its checked arithmetic fails. */
+export function accrue(f, now) {
+  now = BigInt(now);
+  const t = now < f.end ? now : f.end;
+  if (t <= f.last) return { last: f.last, accF: f.accF, accW: f.accW };
+  if (f.total === 0n) return { last: t, accF: f.accF, accW: f.accW };
+  const r = mul(f.rate, t - f.last);
+  if (r === null) return null;
+  const fr = mulDiv(r % f.total, S, f.total), w = add(f.accW, r / f.total);
+  if (fr === null || w === null) return null;
+  if (fr >= S - f.accF) { const w1 = add(w, 1n); return w1 === null ? null : { last: t, accF: fr - (S - f.accF), accW: w1 }; }
+  return { last: t, accF: f.accF + fr, accW: w };
+}
+/** `settle`: rewards + ⌊amount × (acc − mark) / S⌋, the difference taken in whole units and fraction as the program
+ * takes it; null where the program would fail. `acc`: { accF, accW }. */
+export function settle(p, acc) {
+  const up = acc.accF >= p.markF, d = sub(sub(acc.accW, p.markW), up ? 0n : 1n);
+  const whole = mul(p.amount, d), frac = mulDiv(p.amount, up ? acc.accF - p.markF : S - (p.markF - acc.accF), S);
+  return add(p.rewards, add(whole, frac));
+}
+/** What a Claim sent at slot `now` pays this position: null if the Claim would fail in the arithmetic. */
+export function pending(f, p, now) {
+  const a = accrue(f, now);
+  return a && settle(p, a);
+}
+/** The farm's record after a Stake of `amount`, a Claim or an Exit at slot `now`, and the position's (`p` null: a new
+ * position, which is owed nothing); `paid` is what a Claim pays, `returned` what an Exit returns. null where the
+ * program would fail in the arithmetic. Exit reads and computes nothing of the reward state: only total − amount. */
+export function apply(op, f, p, now, amount = 0n) {
+  if (op === 'exit') {
+    const total = sub(f.total, p.amount);
+    return total === null ? null : { farm: { ...f, total }, position: { ...p, amount: 0n }, returned: p.amount };
+  }
+  const a = accrue(f, now), q = p || { amount: 0n, markF: 0n, markW: 0n, rewards: 0n };
+  const due = !a ? null : p ? settle(q, a) : 0n;
+  if (due === null) return null;
+  if (op === 'stake') {
+    const am = add(q.amount, BigInt(amount)), total = add(f.total, BigInt(amount));
+    return am === null || total === null ? null : { farm: { ...f, ...a, total }, position: { ...q, amount: am, markF: a.accF, markW: a.accW, rewards: due } };
+  }
+  const paid = add(f.paid, due);
+  return paid === null ? null : { farm: { ...f, ...a, paid }, position: { ...q, markF: a.accF, markW: a.accW, rewards: 0n }, paid: due };
+}
+/** What the schedule has released up to slot `now` (whether or not anybody was staked to receive it). */
+export const released = (f, now) => { const t = BigInt(now) < f.end ? BigInt(now) : f.end; return t <= f.start ? 0n : f.rate * (t - f.start); };
+
+// ---------------------------------------------------------------- the superseded programs' records and arithmetic
+// The reference farm's earlier programs (devnet: GYHtKD4f…, 8nsfjAc2…) keep a scale and a carry in the farm record
+// and a 96-byte position. Their farms still run; the page reads them with these, to show a position and what a
+// Claim there pays. Checked against LiteSVM runs of those builds when they were in force (not by today's fixtures).
+/** A farm's record (152 bytes), or null if the bytes are not one. */
+function legacyDecodeFarm(data) {
+  const d = bytes(data);
+  if (d.length !== FARM_SIZE || tag(d) !== FARM_MAGIC) return null;
+  return { bump: Number(rd64(d, 8)), stakeVault: k58(d, 16), rewardVault: k58(d, 48), rate: rd64(d, 80), start: rd64(d, 88), end: rd64(d, 96), scale: rd64(d, 104),
+    last: rd64(d, 112), acc: rd64(d, 120), carry: rd64(d, 128), total: rd64(d, 136), paid: rd64(d, 144) };
+}
+/** A position's record (96 bytes), or null if the bytes are not one (a new, all-zero position account is not). */
+function legacyDecodePosition(data) {
+  const d = bytes(data);
+  if (d.length !== 96 || tag(d) !== POS_MAGIC) return null;
+  return { farm: k58(d, 8), owner: k58(d, 40), amount: rd64(d, 72), mark: rd64(d, 80), rewards: rd64(d, 88) };
+}
 /** The scale Open gives a farm: ⌊(2^64 − 1) / budget⌋, the largest with budget × scale < 2^64. */
-export const scaleOf = (b) => U64_MAX / BigInt(b);
+const legacyScaleOf = (b) => U64_MAX / BigInt(b);
 
 /** `accrue`: the schedule brought up to slot `now` → { last, acc, carry }, or null where the program would fail.
  * Up to t = min(now, end). With nobody staked the time passes and its reward is released to nobody. Otherwise
  * r = carry + rate × (t − last) is to share: acc rises by inc = ⌊r × scale / total⌋, which hands the stakers
  * together at most used = ⌈inc × total / scale⌉ ≤ r, and r − used is carried on. */
-export function accrue(f, now) {
+function legacyAccrue(f, now) {
   now = BigInt(now);
   const t = now < f.end ? now : f.end;
   if (t <= f.last) return { last: f.last, acc: f.acc, carry: f.carry };
@@ -157,29 +230,10 @@ export function accrue(f, now) {
   return acc === null || carry === null ? null : { last: t, acc, carry };
 }
 /** `settle`: rewards + ⌊amount × (acc − mark) / scale⌋, or null where the program would fail. */
-export const settle = (p, acc, scale) => add(p.rewards, mulDiv(p.amount, sub(acc, p.mark), scale));
+const legacySettle = (p, acc, scale) => add(p.rewards, mulDiv(p.amount, sub(acc, p.mark), scale));
 /** What a Claim sent at slot `now` pays this position: null if the Claim would fail in the arithmetic. */
-export function pending(f, p, now) {
-  const s = accrue(f, now);
-  return s && settle(p, s.acc, f.scale);
+function legacyPending(f, p, now) {
+  const s = legacyAccrue(f, now);
+  return s && legacySettle(p, s.acc, f.scale);
 }
-/** The farm's record after a Stake of `amount`, a Claim or an Exit at slot `now`, and the position's (`p` null: a new
- * position); `paid` is what a Claim pays, `returned` what an Exit returns. null where the program would fail in
- * the arithmetic. Exit reads and computes nothing of the reward state: only total − amount. */
-export function apply(op, f, p, now, amount = 0n) {
-  if (op === 'exit') {
-    const total = sub(f.total, p.amount);
-    return total === null ? null : { farm: { ...f, total }, position: { ...p, amount: 0n }, returned: p.amount };
-  }
-  const s = accrue(f, now), q = p || { amount: 0n, mark: 0n, rewards: 0n };
-  const due = s && settle(q, s.acc, f.scale);
-  if (due === null || due === undefined || !s) return null;
-  if (op === 'stake') {
-    const a = add(q.amount, BigInt(amount)), total = add(f.total, BigInt(amount));
-    return a === null || total === null ? null : { farm: { ...f, ...s, total }, position: { ...q, amount: a, mark: s.acc, rewards: due } };
-  }
-  const paid = add(f.paid, due);
-  return paid === null ? null : { farm: { ...f, ...s, paid }, position: { ...q, mark: s.acc, rewards: 0n }, paid: due };
-}
-/** What the schedule has released up to slot `now` (whether or not anybody was staked to receive it). */
-export const released = (f, now) => { const t = BigInt(now) < f.end ? BigInt(now) : f.end; return t <= f.start ? 0n : f.rate * (t - f.start); };
+export const legacy = { POS_SIZE: 96, decodeFarm: legacyDecodeFarm, decodePosition: legacyDecodePosition, pending: legacyPending };
