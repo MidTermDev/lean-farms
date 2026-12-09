@@ -79,9 +79,18 @@ Everything below is a hypothesis of the model (`Machine`, `Env`, `ofBuild`), not
   them, a repeated account as a repeat. The stack is where the loader puts it.
 * **SPL Token's `TransferChecked`** (`TransferCheckedSpec`): when a `TransferChecked` call of the SPL Token
   program succeeds, it made its checks (mint, owner, decimals, balances) and moved exactly the amount between the
-  two balances. The real program also accepts a transfer signed by a delegate, a transfer from an account to
-  itself, and moves lamports for wrapped SOL: a run that makes such a call is outside the model. **Nothing is
-  assumed of any other call**: a program that calls anything else with accounts that matter cannot prove the slots.
+  two balances. **Nothing is assumed of any other call**: a program that calls anything else with accounts that
+  matter cannot prove the slots.
+* **Where that is narrower than the real token program, a claim must be read with care.** SPL Token also
+  (a) accepts a transfer signed by the source's *delegate*, (b) accepts a transfer from an account to itself and
+  moves nothing, (c) moves lamports for wrapped SOL. A run that makes such a call is not a step of the model, so
+  the slots say nothing about it. A hostile program could aim at exactly these: pull from the accounts of users
+  who approved one of its addresses as delegate, or credit a deposit for a transfer from an account to itself.
+  A reviewer of a claim should therefore check, in the source, that every transfer the program makes is either
+  from an account whose owner signed the transaction or from an account it holds, that it refuses repeated
+  accounts, and that it never asks users for a delegation. (The reference farm: every transfer is from the
+  signer's account on the signer's authority, or from a vault on the farm's own authority; an instruction with a
+  repeated account is refused; no delegation is used.)
 * **Signatures** (`AgaveSigners`, `Machine.keysHeld`): a call succeeds only if every account it asks to sign
   signed the invocation or is derived from the seeds passed. And no signer of an invocation is an address derived
   from the program: no key pair signs for one, and only the program itself could pass one on, by calling itself
@@ -136,6 +145,12 @@ The proofs are checked by Lean; the adapter is read by a person. It is a dozen n
 5. **The exit is the instruction users would send**, with accounts they can supply, and the reward ranges cover
    the whole reward state: a narrow range makes P4 weaker (it then only says an exit works when those other bytes
    are as on a reachable chain).
+
+**Known gap of v1: how rewards are shared is not fixed.** The slots bound rewards (P3, P5) and protect what a
+position is already owed (P1), but they do not say that rewards accrue in proportion to stake. A hostile farm
+could direct rewards not yet accrued to positions of its choosing, within the funded budget, and still meet P1 to
+P5. Principal, and rewards already owed, are covered; the fairness of future rewards is not. Read the program's
+accrual, or wait for a later version of the standard.
 
 What no adapter can hide: a second vault. P2 (i) and (ii) quantify over every token account whose token owner is
 derived from the program, so an account the adapter never names is still one from which nothing leaves except

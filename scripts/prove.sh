@@ -22,6 +22,7 @@ took=$(( $(date +%s) - start ))
 echo "$n: lake build Proof.$n: exit $rc after $took s (cap ${mem} GB, limit $limit s); $(grep -a 'peak' "$log" | tail -n 1)"
 if [ $rc -ne 0 ]; then
   grep -av '^✔' "$log" | tail -n 12
+  case $rc in 137 | 143) echo "(exit $rc: the build was stopped from outside: by the memory cap, if the journal shows an OOM kill in the scope, or by the time limit)" ;; esac
   echo "bytecode ($n): NOT PROVEN. refine_auto did not prove build/$n.so within the limits; what it handles is listed in"
   echo "  $kit/Spec/AUTO.md. The source theorems still hold; the compiled program is tested, not proven."
   exit 1
