@@ -523,8 +523,11 @@ function takeJobs(role, limit) {
   for (const j of S.jobs.values()) {
     if (out.length >= limit) break;
     if (j.role !== role || j.state === "done" || (j.not_before && t < j.not_before) || !jobAllowed(j)) continue;
-    if (j.state === "taken" && t < j.taken_at + LEASE[role]) continue;
-    updateJob(j, { state: "taken", taken_at: t });
+    // a job whose lease ran out without a result (the checker could not finish it: an infrastructure fault, or a
+    // kernel that does not answer) is handed out again, each time after twice as long (20 min, 40 min, … at most
+    // 64 leases), so that one such job does not keep the one sandbox busy and the others waiting
+    if (j.state === "taken" && t < j.taken_at + LEASE[role] * 2 ** Math.min(j.retakes || 0, 6)) continue;
+    updateJob(j, { state: "taken", taken_at: t, retakes: j.state === "taken" ? (j.retakes || 0) + 1 : j.retakes || 0 });
     out.push(S.jobs.get(j.id));
   }
   return out.map((j) => ({ id: j.id, type: j.type, bounty: j.bounty, index: j.index, statement_hash: j.statement_hash, env_hash: j.env_hash, env: j.env ?? null,

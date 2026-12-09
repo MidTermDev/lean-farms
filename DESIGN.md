@@ -1654,6 +1654,19 @@ environment image). The records are tagged `level: "source"`, so the row reads *
 source-level slots and a build match; it becomes *Pure* only when seven `ofBuild` statements of the same bytes are
 proven, which needs the bytecode refinement and a bytecode form of P4 that the standard does not have yet. The directory computes that tier for this program as for any other.
 
+*What went through on 2026-12-09, and what did not.* P1, P2, P3, P5, P6 and P7 were accepted by the live checker
+(sandboxed build, Lean's kernel, nanoda, the comparison). **P4 was not**: its proof builds, Lean's kernel accepts
+it and the comparison accepts it, but the second kernel, nanoda, overflows its stack on the proof's export (91 MB)
+and does not finish: with the sandbox's usual 8 MB stack, with 64 MB, and with 1 GB it is stopped inside the
+sandbox's limits. The signer treats "one kernel accepts, the other does not answer" as an error, signs nothing and
+tries again, so the bounty stays open and the slot stays empty. The sandbox and the rule that both kernels must
+accept were left as they are. What it would take: a proof of P4 whose terms nanoda can walk (the depth comes from
+the exit's liveness proof, `farm/LeanFarms/Exit.lean` and `LiveSigned.lean`), or a nanoda that does not recurse
+that deep. Until then the row shows six source-level slots and P4 open. (That job showed a fault of the queue: a job whose
+lease runs out without a result was handed out again every 20 minutes for ever, keeping the one sandbox busy. The
+backend now doubles the wait each time, `takeJobs`; no verdict rule changed.) The two v1 statements proven before v1.1
+replaced v1 are shown on the program's page as statements of a superseded standard.
+
 ---
 
 ## Appendix A. Facts checked for this design (2026-12-08)
