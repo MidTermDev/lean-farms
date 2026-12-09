@@ -31,6 +31,7 @@ axioms are `propext`, `Classical.choice`, `Quot.sound`; anything else would be p
 #print axioms FarmSafety.P1.of_build
 #print axioms FarmSafety.P2.of_build
 #print axioms FarmSafety.P3.of_build
+#print axioms FarmSafety.P4.of_build
 #print axioms FarmSafety.P5.of_build
 #print axioms FarmSafety.P6.of_build
 #print axioms FarmSafety.P7.of_build
@@ -40,6 +41,8 @@ axioms are `propext`, `Classical.choice`, `Quot.sound`; anything else would be p
 #print axioms LeanFarms.model_live
 #print axioms LeanFarms.layout_example
 #print axioms LeanFarms.round_up_breaks
+#print axioms LeanFarms.step_source_iff
+#print axioms LeanFarms.p4_source_iff
 #print axioms LeanFarms.entrypoint_nz
 #print axioms LeanFarms.Witness.machine
 #print axioms LeanFarms.Witness.run

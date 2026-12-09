@@ -4,17 +4,17 @@ import Spec.Layout
 import Spec.Cpi
 
 /-!
-# Farm Safety Standard v1.1: the chain, and what a step is
+# Farm Safety Standard v1.2: the chain, and what a step is
 
 The slots of the standard (`FarmSafety.Standard`) are statements about every sequence of things that can happen to
 the accounts of a chain. This file says what those things are.
 
 * A `Chain` gives every address an account: its owner, its lamports, its data length, its data bytes.
 * `Step sem pid …`: one successful invocation of the program under test, with ANY instruction data, ANY list of
-  accounts and ANY set of signers. The program is given as `sem`, what a run of it does to a machine: `ofBuild` for
-  a build's instruction words, `ofSource` for a Lean source. The machine is one the runtime could have set up
-  (`Machine`), its input shows the chain's accounts (`Loads`), and afterwards the chain holds what the run left in
-  them (`Stores`). Nothing here names "the program's instructions": a hidden instruction or a magic input is a
+  accounts and ANY set of signers. The program is given as `sem`: the machines its runs are claimed of and what a
+  run does to one, `ofBuild` for a build's instruction words, `ofSource` for a Lean source. The machine is one the
+  runtime could have set up (`Machine`), its input shows the chain's accounts (`Loads`), and afterwards the chain
+  holds what the run left in them (`Stores`). Nothing here names "the program's instructions": a hidden instruction or a magic input is a
   `Step` like any other.
 * `Env pid …`: anything else, between two invocations: other programs, other transactions. What is assumed of
   them is exactly the three fields of `Env`.
@@ -160,17 +160,24 @@ def TransferCheckedLive (h : Mem → CpiInvocation → UInt64 × Mem) (signed : 
 
 /-! ## Programs -/
 
-/-- What a successful run of a program does: from the machine `s` it ends in `s'`. -/
-abbrev Sem := SvmState → SvmState → Prop
+/-- A program as the standard sees it: the machines its runs are claimed of (`on`), and what a successful run does
+(`run s s'`: from the machine `s` it ends in `s'`). A step of the program is a run on a machine it is claimed of;
+a slot that asks for a run to exist (P4) asks it of those machines only. -/
+structure Sem where
+  on : SvmState → Prop
+  run : SvmState → SvmState → Prop
 
-/-- A Lean source: its entrypoint, run on the input, succeeds. -/
-def ofSource (entrypoint : Ptr → SolanaM Unit) : Sem := fun s s' => entrypoint Spec.inputStart s = .ok () s'
+/-- A Lean source: its entrypoint, run on the input, succeeds. Claimed of every machine. -/
+def ofSource (entrypoint : Ptr → SolanaM Unit) : Sem where
+  on := fun _ => True
+  run := fun s s' => entrypoint Spec.inputStart s = .ok () s'
 
-/-- A build: its instruction words, run by the kit's sBPF semantics from a loaded machine, exit with code 0.
-Claimed only of machines whose call handler answers from what a call contains (`CpiSeesContents`, the assumption
-under which the kit relates a build to its source). -/
-def ofBuild (p : Spec.Prog) : Sem := fun s s' =>
-  Spec.Loaded p s ∧ Spec.CpiSeesContents s.cpiHandler ∧ ∃ fuel, Spec.run p fuel (Spec.start p s) = some (.exit 0 s')
+/-- A build: its instruction words, run by the kit's sBPF semantics, exit with code 0. Claimed of machines that
+have the build loaded (its constants in memory, the stack where the loader puts it) and whose call handler answers
+from what a call contains (`CpiSeesContents`, the assumption under which the kit relates a build to its source). -/
+def ofBuild (p : Spec.Prog) : Sem where
+  on := fun s => Spec.Loaded p s ∧ Spec.CpiSeesContents s.cpiHandler
+  run := fun s s' => ∃ fuel, Spec.run p fuel (Spec.start p s) = some (.exit 0 s')
 
 /-! ## Steps -/
 
@@ -192,8 +199,8 @@ def Lamports (c : Chain) (s s' : SvmState) (c' : Chain) : Prop :=
 /-- One successful invocation of the program, signed by exactly the addresses `sg`, at clock slot `slot`, taking
 the chain from `c` to `c'`. Any instruction data, any accounts. -/
 def Step (sem : Sem) (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chain) : Prop :=
-  ∃ s s', Machine s pid ∧ (∀ k, sg k ↔ Signed s k) ∧ s.slot = slot ∧ Loads c s ∧ sem s s' ∧ Stores c s s' c' ∧
-    Lamports c s s' c'
+  ∃ s s', Machine s pid ∧ (∀ k, sg k ↔ Signed s k) ∧ s.slot = slot ∧ Loads c s ∧ sem.on s ∧ sem.run s s' ∧
+    Stores c s s' c' ∧ Lamports c s s' c'
 
 /-- What everything else may do between two invocations of the program `pid`:
 
@@ -227,12 +234,38 @@ step its source does not take, provided the source never fails with code 0 (a bu
 source's failures carry theirs). So what is proven of every step and every reachable chain of the source holds
 of the build. -/
 
+/-- The chain a run leaves is the same for two final machines that agree from the input region up. -/
+theorem Stores.of_agree {c c' : Chain} {s s' t : SvmState} (hlaid : Spec.InputLaidOut s)
+    (hmem : ∀ a, a ≥ Spec.inputStart → t.mem a = s'.mem a) (hst : Stores c s s' c') : Stores c s t c' := by
+  refine ⟨fun i hi => ?_, hst.2⟩
+  obtain ⟨hmax, h1, h2, h3⟩ := hst.1 i hi
+  have hreg := (hlaid.2 i (Nat.le_of_lt hi.1)).1
+  have hlo : 0x400000000 ≤ (entry s i).toNat := hreg.1
+  have hhi : (entry s i).toNat + 2 ^ 24 < 2 ^ 64 := hreg.2
+  have eqm : ∀ x : UInt64, (entry s i).toNat ≤ x.toNat → t.mem x = s'.mem x := fun x hx =>
+    hmem x (UInt64.le_iff_toNat_le.mpr (by show (0x400000000 : UInt64).toNat ≤ x.toNat; simp; omega))
+  have eb : bytesAt t.mem (entry s i + 40) 32 = bytesAt s'.mem (entry s i + 40) 32 :=
+    bytesAt_congr fun j hj => eqm _ (by
+      rw [UInt64.toNat_add, UInt64.toNat_add, UInt64.toNat_ofNat']; simp; omega)
+  have er : t.readU64 (entry s i + 80) = s'.readU64 (entry s i + 80) := readU64_congr fun k hk => eqm _ (by
+    have := UInt64.lt_iff_toNat_lt.mp hk
+    rw [UInt64.toNat_add, UInt64.toNat_add]; simp at this ⊢; omega)
+  refine ⟨by rw [er]; exact hmax, ?_, ?_, fun j hj => ?_⟩
+  · rw [h1]; exact eb.symm
+  · rw [h2]; exact er.symm
+  · rw [h3 j hj]
+    have hj' : j.toNat < 10485760 := by
+      have := UInt64.lt_iff_toNat_lt.mp hj
+      rw [h2] at this
+      exact Nat.lt_of_lt_of_le this hmax
+    exact (eqm _ (by rw [UInt64.toNat_add, UInt64.toNat_add]; simp; omega)).symm
+
 theorem Step.of_build {p : Spec.Prog} {src : Ptr → SolanaM Unit}
     (href : Spec.RefinesOn (fun e => Spec.InputLaidOut e ∧ Spec.CpiSeesContents e.cpiHandler) p src)
     (hne : ∀ s c s', src Spec.inputStart s = .err c s' → c ≠ 0)
     {pid : Key} {sg : Key → Prop} {slot : UInt64} {c c' : Chain}
     (h : Step (ofBuild p) pid sg slot c c') : Step (ofSource src) pid sg slot c c' := by
-  obtain ⟨s, s', hm, hsg, hslot, hl, ⟨hld, hsees, fuel, hrun⟩, hst, hlam⟩ := h
+  obtain ⟨s, s', hm, hsg, hslot, hl, ⟨hld, hsees⟩, ⟨fuel, hrun⟩, hst, hlam⟩ := h
   obtain ⟨hcode, hmem⟩ := href s s' fuel 0 hld ⟨hm.laid, hsees⟩ hrun
   cases hsrc : src Spec.inputStart s with
   | err code t =>
@@ -240,38 +273,15 @@ theorem Step.of_build {p : Spec.Prog} {src : Ptr → SolanaM Unit}
     exact absurd hcode (hne s code t hsrc)
   | ok u t =>
     simp only [SolanaM.runEntry, hsrc] at hmem
-    have reg : ∀ i, Full s i → 0x400000000 ≤ (entry s i).toNat ∧ (entry s i).toNat + 2 ^ 24 < 2 ^ 64 :=
-      fun i hi => (hm.laid.2 i (Nat.le_of_lt hi.1)).1
-    refine ⟨s, t, hm, hsg, hslot, hl, hsrc, ⟨?st, hst.2⟩, fun i hi => ⟨(hlam i hi).1, ?lam⟩⟩
-    case lam =>
-      rw [(hlam i hi).2]
-      obtain ⟨hlo, hhi⟩ := reg i hi
-      exact (readU64_congr fun k hk => hmem _ (UInt64.le_iff_toNat_le.mpr (by
-        have := UInt64.lt_iff_toNat_lt.mp hk
-        show (0x400000000 : UInt64).toNat ≤ _
-        rw [UInt64.toNat_add, UInt64.toNat_add]; simp at this ⊢; omega))).symm
-    intro i hi
-    obtain ⟨hmax, h1, h2, h3⟩ := hst.1 i hi
-    have hreg := (hm.laid.2 i (Nat.le_of_lt hi.1)).1
-    have hlo : 0x400000000 ≤ (entry s i).toNat := hreg.1
-    have hhi : (entry s i).toNat + 2 ^ 24 < 2 ^ 64 := hreg.2
-    have eqm : ∀ x : UInt64, (entry s i).toNat ≤ x.toNat → t.mem x = s'.mem x := fun x hx =>
-      hmem x (UInt64.le_iff_toNat_le.mpr (by show (0x400000000 : UInt64).toNat ≤ x.toNat; simp; omega))
-    have eb : bytesAt t.mem (entry s i + 40) 32 = bytesAt s'.mem (entry s i + 40) 32 :=
-      bytesAt_congr fun j hj => eqm _ (by
-        rw [UInt64.toNat_add, UInt64.toNat_add, UInt64.toNat_ofNat']; simp; omega)
-    have er : t.readU64 (entry s i + 80) = s'.readU64 (entry s i + 80) := readU64_congr fun k hk => eqm _ (by
+    refine ⟨s, t, hm, hsg, hslot, hl, trivial, hsrc, hst.of_agree hm.laid hmem, fun i hi => ⟨(hlam i hi).1, ?_⟩⟩
+    rw [(hlam i hi).2]
+    have reg : 0x400000000 ≤ (entry s i).toNat ∧ (entry s i).toNat + 2 ^ 24 < 2 ^ 64 :=
+      (hm.laid.2 i (Nat.le_of_lt hi.1)).1
+    obtain ⟨hlo, hhi⟩ := reg
+    exact (readU64_congr fun k hk => hmem _ (UInt64.le_iff_toNat_le.mpr (by
       have := UInt64.lt_iff_toNat_lt.mp hk
-      rw [UInt64.toNat_add, UInt64.toNat_add]; simp at this ⊢; omega)
-    refine ⟨by rw [er]; exact hmax, ?_, ?_, fun j hj => ?_⟩
-    · rw [h1]; exact eb.symm
-    · rw [h2]; exact er.symm
-    · rw [h3 j hj]
-      have hj' : j.toNat < 10485760 := by
-        have := UInt64.lt_iff_toNat_lt.mp hj
-        rw [h2] at this
-        exact Nat.lt_of_lt_of_le this hmax
-      exact (eqm _ (by rw [UInt64.toNat_add, UInt64.toNat_add]; simp; omega)).symm
+      show (0x400000000 : UInt64).toNat ≤ _
+      rw [UInt64.toNat_add, UInt64.toNat_add]; simp at this ⊢; omega))).symm
 
 theorem Reach.of_build {p : Spec.Prog} {src : Ptr → SolanaM Unit}
     (href : Spec.RefinesOn (fun e => Spec.InputLaidOut e ∧ Spec.CpiSeesContents e.cpiHandler) p src)

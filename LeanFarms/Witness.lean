@@ -718,7 +718,7 @@ theorem full_lt {i : Nat} (h : Full s0 i) : i < 8 := by have := h.1; rw [cnt] at
 /-- **A step of the program exists**: the Open, signed by the farm's key and the funder's at slot 1000, takes the
 chain `c0` to `c1`. -/
 theorem step : Step (ofSource entrypoint) pid sg 1000 c0 c1 := by
-  refine ⟨s0, s1, machine, signed_iff, rfl, fun i hi => (shows0 i (full_lt hi)).same, run, ⟨fun i hi => ?_, fun k hk => ?_⟩,
+  refine ⟨s0, s1, machine, signed_iff, rfl, fun i hi => (shows0 i (full_lt hi)).same, trivial, run, ⟨fun i hi => ?_, fun k hk => ?_⟩,
     fun i hi => ⟨(shows0 i (full_lt hi)).2.2.2.1, (ends i (full_lt hi)).2.2.2.2.1⟩⟩
   · exact ⟨(ends i (full_lt hi)).1, (ends i (full_lt hi)).2.same⟩
   · have n0 : k ≠ farmKey := fun e => hk 0 (full8 0 (by decide)) ((keys 0 (by decide)).trans e.symm)

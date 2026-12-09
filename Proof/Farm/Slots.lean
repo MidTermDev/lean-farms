@@ -1,6 +1,7 @@
 import Proof.Farm.ExitTerm
 import Proof.Farm.Forward
 import LeanFarms.Exit
+import LeanFarms.NoZero
 
 /-!
 # What is proven of the built program `build/lean_farms.so`
@@ -37,7 +38,21 @@ theorem lean_farms_p4_of_exit_refines
     (href : RefinesOn (fun e => InputLaidOut e ∧ CpiSeesContents e.cpiHandler ∧ ixTag e = 3) lean_farms
       LeanFarms.entrypoint) :
     P4Build (Reach (ofSource LeanFarms.entrypoint)) lean_farms LeanFarms.adapter :=
-  P4Build.of_source (Q := fun e => ixTag e = 3) rfl (fun _ _ _ _ _ _ hc => exit_input hc)
+  P4Build.of_source (Q := fun e => ixTag e = 3) (fun _ _ _ _ _ _ hc => exit_input hc)
     (fun env hP hT => exit_exits env hP hT) href LeanFarms.p4
+
+/-- **Slot P4 of the build** (the standard's `P4 (ofBuild lean_farms)`, over the chains the build reaches), **if the
+whole build refines its source**, failure exits included. The hypothesis is not proven. It is the one the other six
+slots of the build need (`FarmSafety.Pn.of_build`); what P4 needs besides, the forward result, is `exit_exits`. -/
+theorem lean_farms_p4_of_refines
+    (href : RefinesOn (fun e => InputLaidOut e ∧ CpiSeesContents e.cpiHandler) lean_farms LeanFarms.entrypoint) :
+    P4 (ofBuild lean_farms) LeanFarms.adapter :=
+  P4.of_build (Q := fun e => ixTag e = 3) (fun _ _ h => h.of_build href LeanFarms.entrypoint_nz)
+    (fun _ _ _ _ _ _ hc => exit_input hc)
+    (fun s _ hl _ hq => by
+      obtain ⟨r, e, hh⟩ := exit_exits s hl hq
+      obtain ⟨f, hf⟩ := halts_run hh
+      exact ⟨f, r, e, hf⟩)
+    (fun env env' fuel r0 hld hP hrun => href env env' fuel r0 hld ⟨hP.1, hP.2.1⟩ hrun) LeanFarms.p4
 
 end Spec.Farm

@@ -246,7 +246,7 @@ theorem sameExcept_of_except {a b : Account} {rs : List (UInt64 × UInt64)} (h :
 set_option maxHeartbeats 32000000 in
 /-- **P4, exit.** -/
 theorem p4 : P4 (ofSource entrypoint) adapter := by
-  intro pid c hr c₂ hsame s p d hm hload hlive hcall
+  intro pid c hr c₂ hsame s p d hm _ hload hlive hcall
   have hi := inv_reach hr
   have hF : ∀ i < 8, Full s i := hcall.full
   have F0 := hF 0 (by decide); have F1 := hF 1 (by decide); have F2 := hF 2 (by decide)

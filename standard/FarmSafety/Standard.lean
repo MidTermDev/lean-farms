@@ -1,7 +1,7 @@
 import FarmSafety.Chain
 
 /-!
-# Farm Safety Standard v1.1: the slots
+# Farm Safety Standard v1.2: the slots
 
 Each slot `Pn sem A` is a statement about a whole program `sem` (`ofBuild` of a build's instruction words, or
 `ofSource` of a Lean source) and an adapter `A`. Every slot speaks of EVERY step of the program: any instruction
@@ -255,13 +255,15 @@ account that can receive the stake, with a token program that does not refuse a 
 holds the whole stake more.
 
 So the principal comes back whatever the reward state is: no value of it, reachable or not, can make an exit
-fail. This slot asks that a run exists; of a build that needs termination, which the kit's refinement does not
-give: it is proven of sources only. -/
+fail. The machine is one the program's runs are claimed of (`sem.on`: any machine for a source; for a build, one
+that has the build loaded and whose call handler answers from what a call contains), and the chains are the ones
+that program itself reaches. This slot asks that a run exists; of a build that needs the build to reach an exit,
+which the kit's refinement does not give (`P4.of_build` says what is needed). -/
 def P4 (sem : Sem) (A : Adapter) : Prop :=
   ∀ (pid : Key) (c : Chain), Reach sem pid c → ∀ c₂, SameButRewards A pid c c₂ →
-    ∀ (s : SvmState) (p d : Key), Machine s pid → Loads c₂ s → TransferCheckedLive s.cpiHandler (Signed s) pid →
-      ExitCall A pid c₂ s p d →
-      ∃ s', sem s s' ∧ ∀ c', Stores c₂ s s' c' →
+    ∀ (s : SvmState) (p d : Key), Machine s pid → sem.on s → Loads c₂ s →
+      TransferCheckedLive s.cpiHandler (Signed s) pid → ExitCall A pid c₂ s p d →
+      ∃ s', sem.run s s' ∧ ∀ c', Stores c₂ s s' c' →
         stakeOf A c' p = 0 ∧ tokenAmount (c' d) = tokenAmount (c₂ d) + stakeOf A c₂ p
 
 /-! ## Slots transfer from a source to its build -/
@@ -292,5 +294,35 @@ theorem P7.of_build (h : P7 (ofSource src) A) : P7 (ofBuild p) A :=
   ⟨h.1, fun pid c c' sg slot hr hs => h.2 pid c c' sg slot (hr.of_build href hne) (hs.of_build href hne)⟩
 
 end
+
+/-- **P4 from a source to its build.** Besides P4 of the source, three things about the build, for a class `Q` of
+inputs that holds every exit call of the adapter (`hQ`):
+
+* `hreach`: every chain the build reaches the source reaches (`Reach.of_build` gives it from the refinement of the
+  whole build, exit code 0, and a source that never fails with code 0: what the other slots need anyway);
+* `hterm`: on every input of the class the build's run reaches an exit, with whatever code. This is the forward
+  result, which no refinement gives;
+* `href`: on the class the build refines its source, failure exits included (the build's exit code is the
+  source's, which P4 of the source shows is success).
+
+Without `hreach` what follows is P4 over the chains the source reaches only, which says nothing of a build that
+reaches a chain its source does not: that is not the slot. -/
+theorem P4.of_build {p : Spec.Prog} {src : Ptr → SolanaM Unit} {A : Adapter} {Q : SvmState → Prop}
+    (hreach : ∀ pid c, Reach (ofBuild p) pid c → Reach (ofSource src) pid c)
+    (hQ : ∀ pid c s q d, Machine s pid → ExitCall A pid c s q d → Q s)
+    (hterm : ∀ s, Spec.Loaded p s → Spec.InputLaidOut s → Spec.CpiSeesContents s.cpiHandler → Q s →
+      ∃ fuel r e, Spec.run p fuel (Spec.start p s) = some (.exit r e))
+    (href : Spec.RefinesOn (fun e => Spec.InputLaidOut e ∧ Spec.CpiSeesContents e.cpiHandler ∧ Q e) p src)
+    (h : P4 (ofSource src) A) : P4 (ofBuild p) A := by
+  intro pid c hr c₂ hsame s q d hm hon hload hlive hcall
+  obtain ⟨hld, hsees⟩ := hon
+  obtain ⟨t, hsrc, hpost⟩ := h pid c (hreach pid c hr) c₂ hsame s q d hm trivial hload hlive hcall
+  have hq := hQ pid c₂ s q d hm hcall
+  obtain ⟨fuel, r, e, hrun⟩ := hterm s hld hm.laid hsees hq
+  obtain ⟨hcode, hmem⟩ := href s e fuel r hld ⟨hm.laid, hsees, hq⟩ hrun
+  have hsrc' : src Spec.inputStart s = .ok () t := hsrc
+  simp only [SolanaM.runEntry, hsrc'] at hcode hmem
+  subst hcode
+  exact ⟨e, ⟨fuel, hrun⟩, fun c' hst => hpost c' (hst.of_agree hm.laid hmem)⟩
 
 end FarmSafety

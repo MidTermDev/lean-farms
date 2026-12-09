@@ -622,7 +622,7 @@ macro "indata" : tactic => `(tactic| (
 /-- **P6, nothing else is moved.** No step of the farm changes any account's lamports, owner or data length. -/
 theorem p6 : P6 (ofSource entrypoint) adapter := by
   intro pid c c' sg slot _ hs k
-  obtain ⟨s, s', hm, -, -, hload, hrun, hstore, hlam⟩ := hs
+  obtain ⟨s, s', hm, -, -, hload, -, hrun, hstore, hlam⟩ := hs
   obtain ⟨a0, a1, a2, a3, a4, a5, a6, a7, ix, progId, hparse, hout⟩ := entrypoint_ok hm.token hrun
   obtain ⟨hF, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, -, -, rfl⟩ := parse8_entries hparse
   have hl := hm.laid

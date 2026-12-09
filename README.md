@@ -5,7 +5,7 @@ cannot do. It is meant as the first entry of the Lean Farms directory: a protoco
 
 * `LeanFarms/Program.lean`: the program (about 300 lines). It compiles to sBPF with
   [lean-svm](https://github.com/aeyakovenko/lean-svm) through [lean-solana-kit](https://github.com/MidTermDev/lean-solana-kit).
-* `standard/`: the Farm Safety Standard v1.1, seven statements (P1 to P7) any farm can be checked against, and
+* `standard/`: the Farm Safety Standard v1.2, seven statements (P1 to P7) any farm can be checked against, and
   `standard/README.md`, which says what they mean, what they assume and what they do not cover.
 * `LeanFarms/*.lean`: the proofs that this farm's source meets all seven.
 * `tests/`: the program run in LiteSVM against the real SPL Token program.

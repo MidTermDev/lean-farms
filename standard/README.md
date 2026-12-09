@@ -1,4 +1,4 @@
-# Farm Safety Standard v1.1
+# Farm Safety Standard v1.2
 
 Seven statements about a staking program ("farm") on Solana, written in Lean, that a proof can be checked against.
 They are meant to be read with this threat model: **the project claiming them is a hostile, well-funded attacker,
@@ -27,7 +27,8 @@ It is **not** a statement that farming there is safe. It says nothing about:
   (below, "What is assumed"), with no compute limits and no memory faults;
 * **whether rewards come at a fair pace**: P7 fixes how they are shared, not when they are released.
 
-And today P4 is proven of sources only, never of bytecode: there is no `P4.of_build` (below).
+And today P4 has been proven of a source only. Of bytecode it needs more than the other slots: that the build's
+run reaches an exit on every exit call (`P4.of_build`, below).
 
 ## The files
 
@@ -47,7 +48,9 @@ sBPF semantics) and on Lean 4.36.
 `Pn sem A`, where `sem` is the program and `A` an adapter.
 
 **The program is the whole program.** `sem` is `ofBuild b` for a build's instruction words `b`, or `ofSource e` for
-a Lean entrypoint `e`. A step of the program (`Step`) is ANY successful invocation: any instruction data, any list
+a Lean entrypoint `e`. It has two parts: the machines the program's runs are claimed of (`sem.on`: every machine
+for a source; for a build, those that have the build loaded and whose call handler answers from what a call
+contains) and what a successful run does (`sem.run`). A step of the program (`Step`) is ANY successful invocation: any instruction data, any list
 of accounts, any signers, at any clock slot. No slot quantifies over "the program's instructions" as its author
 lists them, so an instruction nobody mentioned, or an input that behaves differently, is inside every slot.
 
@@ -89,8 +92,9 @@ rewards owed at that slot if it is their farm's reward vault) is together at mos
 
 **P4, exit.** Take any chain that can come about and replace the reward state of every farm and position by
 anything at all. An exit of a position, signed by its owner, to a token account that can receive the stake,
-succeeds; afterwards the position's stake is 0 and the token account holds the whole stake more. This slot assumes
-more than the others, and is proven of sources only (below).
+succeeds; afterwards the position's stake is 0 and the token account holds the whole stake more. The machine is
+any the program's runs are claimed of (`sem.on`), and the chains are those that program itself reaches. This slot
+assumes more than the others, and of a build it needs more to prove (below).
 
 **P5, rewards bounded by what was funded.** On every chain that can come about, for every farm and slot and every
 list of its positions: what the farm has paid plus what those positions are owed is at most what it was funded
@@ -148,8 +152,13 @@ Everything below is a hypothesis of the model (`Machine`, `Env`, `ofBuild`), not
   compute meter and no memory faults, and a call handler that answers from what a call contains
   (`CpiSeesContents`). `P1.of_build`, `P2.of_build`, `P3.of_build`, `P5.of_build`, `P6.of_build` and `P7.of_build`
   carry a slot from a source to a build the kit proves to refine it, provided the source never fails with code 0.
-  **There is no `P4.of_build`**: P4 asks that a run exists, and a refinement that speaks only of runs that finish
-  cannot give that.
+* **P4 of a build** (`P4.of_build`): P4 asks that a run exists, and a refinement speaks only of runs that finish.
+  So besides P4 of the source it takes three things: (1) every chain the build reaches the source reaches (the
+  refinement of the whole build and a source that never fails with code 0 give it: `Reach.of_build`, what the
+  other six slots need anyway); (2) **a forward result**: on every input that holds an exit call, the build's run
+  reaches an exit, with whatever code; (3) on those inputs the build refines its source with failure exits
+  included, so that the build's exit code is the source's, which is success. A claim of P4 for bytecode that does
+  not come with (2) proven is not a proof of P4.
 * **For P4 only** (`TransferCheckedLive`): the token program does not refuse a transfer that meets its checks
   (accounts initialized, not frozen, not native, of one mint; enough balance; the authority signing or derived).
   On a real chain an exit can still fail for reasons the model does not have: the compute budget, a frozen token
@@ -163,7 +172,8 @@ Everything below is a hypothesis of the model (`Machine`, `Env`, `ofBuild`), not
   change is checked on chain, not here.
 * **No liveness but exit's**: P1 to P3 and P5 to P7 say what cannot happen. That a stake or a claim succeeds is not
   a slot. Rewards can be lost to nobody (left in the vault) without breaking any slot.
-* Nothing at the level of **bytecode for P4**, and nothing about compute limits or memory faults anywhere.
+* Nothing about **compute limits or memory faults** anywhere: an exit the model shows succeeding can still run out
+  of compute budget on a real chain.
 * **The pace of rewards.** P5 bounds the total and P7 fixes the shares, but when the farm's per-unit figure rises
   is not fixed. A hostile farm whose figure rises only when an insider triggers it could favour whoever is staked
   at those moments (for instance the insider, staked for an instant). What would close it is a slot that fixes
@@ -206,3 +216,36 @@ out of.
   sealed accounts.
 * New slots `P6` and `P7`, with `P6.of_build` and `P7.of_build`; the adapter has four new fields (`settled`,
   `mark`, `perUnit`, `scale`).
+
+## Changes from v1.1
+
+v1.1 could not be met by any build in slot P4. `ofBuild` held, as part of "the build runs from `s` to `s'`", that
+the machine's call handler answers from what a call contains and that the build is loaded. In the other slots a
+run is assumed, so that was an assumption; P4 concludes that a run exists, so there it had to be proven of every
+machine, which is false.
+
+* `Sem` is now a pair: `on`, the machines a program's runs are claimed of, and `run`, what a successful run does.
+  `ofBuild b` puts the loaded build and the handler's property in `on`; `ofSource e` claims every machine
+  (`on` is `True`).
+* A `Step` is a run on a machine with `sem.on`. For a build that is the v1.1 step, word for word rearranged; for a
+  source it is the v1.1 step with `True` added. So P1, P2, P3, P5, P6 and P7 say exactly what they said, of
+  sources and of builds.
+* `P4` assumes `sem.on s` and concludes `sem.run s s'`. Of a source that is P4 of v1.1 exactly (the assumption is
+  `True`). Of a build it is now a statement that can hold.
+* That a source's step and a source's P4 are v1.1's is itself checked by Lean, for any source
+  (`LeanFarms.step_source_iff`, `LeanFarms.p4_source_iff` in the reference farm's `LeanFarms/Sanity.lean`).
+* New: `P4.of_build` (above) and `Stores.of_agree`. `Machine`, `Env`, `Reach`, the adapter, `ExitCall`,
+  `SameButRewards` and `TransferCheckedLive` are unchanged.
+
+Two points a reviewer of a bytecode claim of P4 will meet:
+
+* **Which inputs must the forward result and the Exit refinement cover?** `P4.of_build` takes a class `Q` of
+  inputs and asks that every input holding the adapter's exit call is in it. For the reference farm, "the
+  instruction data begins with 3" is such a class, but it is wider than what `ExitCall` gives: an exit call has
+  instruction data that is exactly the adapter's bytes (one byte, 3) and the adapter's eight accounts in full (so
+  none is a repeat). Proving the two things on the wider class is sound and more than needed; the class of inputs
+  that hold an exit call on some machine is the least that will do.
+* **Which chains?** P4 of a build is about the chains *the build* reaches: the history of a deployed program is a
+  history of its build. P4 "of the build's runs, over the chains the source reaches" needs only (2) and (3) above,
+  but it is not the slot: a build that reaches a chain its source never does (a path the source does not have) is
+  outside it. To get from there to the slot takes (1), the refinement of the whole build.

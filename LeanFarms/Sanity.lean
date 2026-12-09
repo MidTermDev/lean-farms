@@ -10,6 +10,8 @@ Theorems with hypotheses nothing satisfies say nothing. This file shows what can
 * `model_spec`, `model_signers`, `model_live`: one call handler meets the three assumptions made of the token
   program and the runtime together (`TransferCheckedSpec`, `AgaveSigners`, `TransferCheckedLive`): it accepts
   exactly the transfers that meet the checks and moves exactly the amount;
+* `step_source_iff`, `p4_source_iff`: for a source, a step and slot P4 of the standard v1.2 are what v1.1 wrote
+  (nothing is assumed of the machine beyond `Machine`);
 * `round_up_breaks`: the rounding matters: with the accumulator rounded up instead of down, the lemma that rewards
   handed out stay within what the schedule released is false.
 
@@ -128,5 +130,24 @@ theorem model_live (signed : Key → Prop) (pid : Key) : TransferCheckedLive (to
 would together be handed more than was released: the bound `accrueSpec_budget` rests on fails. -/
 theorem round_up_breaks : ¬ ∀ r scale total : Nat, 0 < total → (r * scale + total - 1) / total * total ≤ scale * r :=
   fun h => absurd (h 1 1 2 (by decide)) (by decide)
+
+/-- For a source, a step is what the standard v1.1 called one: the machine `sem.on` adds nothing. -/
+theorem step_source_iff (e : Ptr → SolanaM Unit) (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chain) :
+    Step (ofSource e) pid sg slot c c' ↔
+      ∃ s s', Machine s pid ∧ (∀ k, sg k ↔ Signed s k) ∧ s.slot = slot ∧ Loads c s ∧
+        e Spec.inputStart s = .ok () s' ∧ Stores c s s' c' ∧ Lamports c s s' c' :=
+  ⟨fun ⟨s, s', hm, hsg, hslot, hl, _, hrun, hst, hlam⟩ => ⟨s, s', hm, hsg, hslot, hl, hrun, hst, hlam⟩,
+    fun ⟨s, s', hm, hsg, hslot, hl, hrun, hst, hlam⟩ => ⟨s, s', hm, hsg, hslot, hl, trivial, hrun, hst, hlam⟩⟩
+
+/-- For a source, slot P4 is the statement of the standard v1.1: on every machine, with no assumption added. -/
+theorem p4_source_iff (e : Ptr → SolanaM Unit) (A : Adapter) :
+    P4 (ofSource e) A ↔
+      ∀ (pid : Key) (c : Chain), Reach (ofSource e) pid c → ∀ c₂, SameButRewards A pid c c₂ →
+        ∀ (s : SvmState) (p d : Key), Machine s pid → Loads c₂ s →
+          TransferCheckedLive s.cpiHandler (Signed s) pid → ExitCall A pid c₂ s p d →
+          ∃ s', e Spec.inputStart s = .ok () s' ∧ ∀ c', Stores c₂ s s' c' →
+            stakeOf A c' p = 0 ∧ tokenAmount (c' d) = tokenAmount (c₂ d) + stakeOf A c₂ p :=
+  ⟨fun h pid c hr c₂ hs s p d hm hl hlive hc => h pid c hr c₂ hs s p d hm trivial hl hlive hc,
+    fun h pid c hr c₂ hs s p d hm _ hl hlive hc => h pid c hr c₂ hs s p d hm hl hlive hc⟩
 
 end LeanFarms
