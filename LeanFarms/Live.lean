@@ -1,4 +1,5 @@
 import LeanFarms.Safety
+import Lean.Elab.Tactic
 
 /-!
 # The signed transfer, run forwards
@@ -16,6 +17,32 @@ open LeanSVM Kit LeanSVM.CPI FarmSafety
 theorem bind_run {α β : Type} {m : SolanaM α} {f : α → SolanaM β} {s s1 : SvmState} {a : α} {r : SvmStep β}
     (hm : m s = .ok a s1) (h : (m >>= f) s = r) : f a s1 = r := by
   simp only [bind_apply, hm] at h; exact h
+
+/-! The primitive steps, each stated once. A run is followed by naming the step taken (`run1`), never by leaving
+the step to `rfl`: with the step, its value and the state after it all unknown, unification is free to split
+`m >>= f` some other way than it is written, and the kernel is then left to check that split by unfolding
+whatever follows the step. -/
+
+theorem ld8_run (p : Ptr) (s : SvmState) : rawLoadU8 p s = .ok (s.readU8 p) s := rfl
+theorem ld32_run (p : Ptr) (s : SvmState) : rawLoadU32 p s = .ok (s.readU32 p) s := rfl
+theorem ld64_run (p : Ptr) (s : SvmState) : rawLoadU64 p s = .ok (s.readU64 p) s := rfl
+theorem st8_run (p : Ptr) (v : UInt8) (s : SvmState) : rawStoreU8 p v s = .ok () (s.writeU8 p v) := rfl
+theorem st32_run (p : Ptr) (v : UInt32) (s : SvmState) : rawStoreU32 p v s = .ok () (s.writeU32 p v) := rfl
+theorem st64_run (p : Ptr) (v : UInt64) (s : SvmState) : rawStoreU64 p v s = .ok () (s.writeU64 p v) := rfl
+
+open Lean Elab Tactic Meta in
+/-- One load, store or `pure` off the front of the run `h : (m >>= f) s = r`: the step's lemma is chosen by the name of
+`m`, so nothing is tried that does not fit. -/
+elab "run1 " h:ident : tactic => withMainContext do
+  let ty ← instantiateMVars (← inferType (← getLocalDeclFromUserName h.getId).toExpr)
+  let m := ty.appFn!.appArg!.appFn!.appFn!.appArg!
+  let lem ← match m.getAppFn.constName? with
+    | some ``rawLoadU64 => `(ld64_run _ _) | some ``rawStoreU64 => `(st64_run _ _ _)
+    | some ``rawLoadU8 => `(ld8_run _ _) | some ``rawStoreU8 => `(st8_run _ _ _)
+    | some ``rawLoadU32 => `(ld32_run _ _) | some ``rawStoreU32 => `(st32_run _ _ _)
+    | some ``Pure.pure => `(pure_apply _ _)
+    | _ => throwError "run1: not a load, a store or a pure"
+  evalTactic (← `(tactic| replace $h:ident := bind_run $lem $h))
 
 /-- The account info lean-svm writes at `p` for the account at `acc`: key, lamports, data length, data, owner, and
 the signer and writable flags. -/
@@ -96,14 +123,14 @@ theorem cpiExecTC_run {tp source mint dest auth : AccountView} {accs amt sig : U
     ABI.accDataOffset, ABI.accOwnerOffset, ABI.accIsSignerOffset, ABI.accIsWritableOffset,
     ABI.accIsExecutableOffset, bind_assoc'] at h
   -- the four account pointers, from the caller's array
-  replace h := bind_run rfl h; rw [a0] at h
-  replace h := bind_run rfl h; rw [a1] at h
-  replace h := bind_run rfl h; rw [a2] at h
-  replace h := bind_run rfl h; rw [a3] at h
+  run1 h; rw [a0] at h
+  run1 h; rw [a1] at h
+  run1 h; rw [a2] at h
+  run1 h; rw [a3] at h
   -- the frame
   replace h := bind_run (m := rawStackAlloc 344) (a := s.stackSp - 344) (s1 := { s with stackSp := s.stackSp - 344 }) rfl h
   -- every store and load
-  repeat (replace h := bind_run rfl h)
+  repeat (run1 h)
   simp (disch := frame_disch) only [rd_w64_above, rd_w8_above, m_w64_out, m_w8_out, readU64_setStackSp,
     SvmState.readU8] at h
   refine ⟨_, ?_, ?_, ?_, ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,

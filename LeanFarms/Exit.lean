@@ -39,9 +39,9 @@ theorem checkFarm_run {farm : AccountView} {progId : Ptr} {s : SvmState} (h : Fa
   simp only [ABI.accDataLenOffset, ABI.accDataOffset, UInt64.reduceAdd] at h
   replace h := bind_run (requireWritable_run hw) h
   replace h := bind_run (requireOwner_run ho) h
-  replace h := bind_run rfl h
+  run1 h
   replace h := bind_run (require_run (by rw [hl]; rfl)) h
-  replace h := bind_run rfl h
+  run1 h
   rw [require_run (by rw [hm]; rfl)] at h
   exact h.symm
 
@@ -51,7 +51,7 @@ theorem checkTokenAccount_run {acc : AccountView} {s : SvmState} (h : s.readU64 
   intro r hr
   unfold checkTokenAccount AccountView.dataLen at hr
   simp only [ABI.accDataLenOffset] at hr
-  replace hr := bind_run rfl hr
+  run1 hr
   rw [require_run (by rw [h]; rfl)] at hr
   exact hr.symm
 
@@ -64,9 +64,9 @@ theorem checkPos_run {pos farm user : AccountView} {progId : Ptr} {s : SvmState}
   simp only [ABI.accDataOffset, ABI.accDataLenOffset, UInt64.reduceAdd, UInt64.add_assoc, bind_assoc', pFarm, pOwner] at h
   replace h := bind_run (requireWritable_run hw) h
   replace h := bind_run (requireOwner_run ho) h
-  replace h := bind_run rfl h
+  run1 h
   replace h := bind_run (require_run (by rw [hl]; rfl)) h
-  replace h := bind_run rfl h
+  run1 h
   replace h := bind_run (require_run (by rw [hm]; rfl)) h
   replace h := bind_run (requireKey_run hf) h
   replace h := bind_run (requireKey_run hown) h
@@ -95,13 +95,13 @@ theorem exit_run {farm pos user userTok vault mint auth tokProg : AccountView} {
   replace h := bind_run (requireKey_run hv) h
   replace h := bind_run (checkTokenAccount_run ht) h
   replace h := bind_run (checkPos_run hp) h
-  replace h := bind_run rfl h
-  replace h := bind_run rfl h
-  replace h := bind_run rfl h
-  replace h := bind_run rfl h
+  run1 h
+  run1 h
+  run1 h
+  run1 h
   replace h := bind_run (checkedSub64_run hle) h
-  replace h := bind_run rfl h
-  replace h := bind_run rfl h
+  run1 h
+  run1 h
   exact h.symm
 
 /-- The parse, forwards: on an input whose first eight entries are accounts in full, `parseStrict8` succeeds
@@ -120,7 +120,7 @@ theorem parse8_run {s : SvmState} (hF : ∀ i < 8, Full s i) :
     intro r h
     unfold Input.parseStrict8 Input.parse8 Input.numAccounts Input.firstAccount at h
     simp only [bind_assoc'] at h
-    replace h := bind_run rfl h
+    run1 h
     replace h := bind_run (require_run hn) h
     replace h := bind_run (Spec.nextCursor_eq _ _) h
     replace h := bind_run (Spec.nextCursor_eq _ _) h
@@ -131,8 +131,8 @@ theorem parse8_run {s : SvmState} (hF : ∀ i < 8, Full s i) :
     replace h := bind_run (Spec.nextCursor_eq _ _) h
     replace h := bind_run (Spec.nextCursor_eq _ _) h
     replace h := bind_run (Spec.skipAccounts_eq' _ _ _) h
-    replace h := bind_run rfl h
-    replace h := bind_run rfl h
+    run1 h
+    run1 h
     replace h := bind_run (nd 0 (by decide)) h
     replace h := bind_run (nd 1 (by decide)) h
     replace h := bind_run (nd 2 (by decide)) h
@@ -159,7 +159,7 @@ theorem entrypoint_exit {s : SvmState} (hF : ∀ i < 8, Full s i) (hlen : dataLe
   replace h := bind_run (parse8_run hF) h
   simp only at h
   replace h := bind_run (require_run (by rw [hlen]; rfl)) h
-  replace h := bind_run rfl h
+  run1 h
   have e : s.readU8 (dataPtr s + 0) = 3 := by rw [UInt64.add_zero]; exact hop
   rw [e] at h
   simp only [show ((3 : UInt8) == 0) = false from rfl, show ((3 : UInt8) == 1) = false from rfl,
