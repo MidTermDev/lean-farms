@@ -1,4 +1,5 @@
 import Spec.Auto
+import Proof.Farm.KeyFn
 
 /-! Small tactics for driving the kit's stepping (`auto_sym`) over a large build one part at a time. -/
 
@@ -25,6 +26,18 @@ elab_rules : tactic
       else out := out.push g
     setGoals out.toList
 
+/-- A line of progress, appended at once to the file FARM_LOG names (Lean shows a command's messages only when the
+command ends, which for these proofs is too late to watch). -/
+def note (s : String) : IO Unit := do
+  if let some p ← IO.getEnv "FARM_LOG" then
+    let h ← IO.FS.Handle.mk p .append
+    h.putStrLn s
+    h.flush
+
+/-- A longer text (a goal left, an error), written to the file FARM_LOG names with `.name` added. -/
+def dump (name txt : String) : IO Unit := do
+  if let some p ← IO.getEnv "FARM_LOG" then IO.FS.writeFile (p ++ "." ++ name) txt
+
 /-- `timed "label" => tac`: `tac`, with the time it took and the goals left traced. -/
 syntax "timed " str " => " tacticSeq : tactic
 elab_rules : tactic
@@ -34,7 +47,7 @@ elab_rules : tactic
     let t1 ← IO.monoMsNow
     let gs ← getUnsolvedGoals
     let pcs ← gs.mapM fun g => do return (← pcOf g).map toString |>.getD "-"
-    logInfo m!"{s.getString}: {t1 - t0} ms, {gs.length} goals at {pcs}"
+    note s!"{s.getString}: {t1 - t0} ms, {gs.length} goals at {pcs}"
 
 end Spec.Farm
 
@@ -49,7 +62,8 @@ hundred instructions has grown terms of gigabytes). -/
 def normH : TacticM Unit :=
   runT `(tactic| try simp (disch := cpi_far) only [r8_w8_far, r8_w16_far, r8_w32_far, r8_w64_far, r16_w8_far,
     r16_w16_far, r16_w32_far, r16_w64_far, r32_w8_far, r32_w16_far, r32_w32_far, r32_w64_far, r64_w8_far, r64_w16_far,
-    r64_w32_far, r64_w64_far, Kit.readU64_writeU64_same, UInt64.add_assoc, UInt64.reduceAdd] at h)
+    r64_w32_far, r64_w64_far, Kit.readU64_writeU64_same, keyEqB_w8, keyEqB_w16, keyEqB_w32, keyEqB_w64,
+    UInt64.add_assoc, UInt64.reduceAdd] at h)
 
 set_option hygiene false in
 /-- The kit's `symGoals` (Spec/Auto.lean), with `normH` after each instruction, and stopping at any of `stops`. -/
@@ -88,6 +102,14 @@ where
           set_R_3, set_R_4, set_R_5, set_R_6, set_R_7, set_R_8, set_R_9, set_R_10, nextAcc, Nat.reduceAdd] at h)
         normH
         genIte
+        symOne
+      else if let some (_, l, ``KeyCallAt) := loops.find? (·.1 == pc) then
+        -- a call of the compiled key comparison: its flag, `keyEqB`, in one step
+        runT `(tactic| have h' := keyfn_R $l (by simp) h)
+        runT `(tactic| clear h)
+        runT `(tactic| obtain ⟨_, _, _, _, _, _, h⟩ := h')
+        runT `(tactic| simp only [Nat.reduceAdd] at h)
+        normH
         symOne
       else if let some (_, l, ``SkipCallFact) := loops.find? (·.1 == pc) then
         runT `(tactic| have h' := skip_call ($l).1 ($l).2 (by decide) _ _ _ (by simp) h)
@@ -160,23 +182,111 @@ open Lean Meta Elab Tactic Spec
 
 /-- `each_goal "label" => tac`: `tac` on every goal in turn; a goal on which it fails is kept as it was. Traces the
 time each took and whether it closed. -/
-syntax "each_goal " str " => " tacticSeq : tactic
+syntax "each_goal " str (" only " "[" num,* "]")? " => " tacticSeq : tactic
 elab_rules : tactic
-  | `(tactic| each_goal $s => $t) => do
+  | `(tactic| each_goal $s $[only [$ns,*]]? => $t) => do
+    let sel := ns.map fun ns => ns.getElems.map (·.getNat)
     let mut out := #[]
     let mut i : Nat := 0
     for g in ← getUnsolvedGoals do
+      if let some o := sel then
+        unless o.contains i do
+          out := out.push g; i := i + 1; continue
       let t0 ← IO.monoMsNow
       let st ← saveState
       setGoals [g]
       let r ← try evalTactic t; pure (← getUnsolvedGoals) catch e => do
         st.restore
-        logInfo m!"{s.getString} {i}: failed: {(← e.toMessageData.toString).take 600}"
+        note s!"{s.getString} {i}: failed"
+        dump s!"{s.getString}-{i}-error" (← e.toMessageData.toString)
         pure [g]
       let t1 ← IO.monoMsNow
-      logInfo m!"{s.getString} {i}: {t1 - t0} ms, {r.length} left"
+      note s!"{s.getString} {i}: {t1 - t0} ms, {r.length} left"
+      unless r.isEmpty || r == [g] do
+        let mut txt := ""
+        for g' in r do txt := txt ++ (← Meta.ppGoal g').pretty ++ "\n\n"
+        dump s!"{s.getString}-{i}-left" txt
       out := out ++ r.toArray
       i := i + 1
     setGoals out.toList
+
+end Spec.Farm
+
+namespace Spec.Farm
+open Lean Meta Elab Tactic Spec LeanSVM
+
+set_option hygiene false in
+/-- The kit's `srcCpi` (the source's call of another program answered as the build's was), for a program that
+stores into accounts before it calls: the values stored reach the two calls in two spellings of the same read
+(`s.readU64 p` in the source's run, `memReadU64 s.mem p` in the build's call), so what the kit's `cpi_agree` and
+`cpi_view` leave is closed by spelling both the same way. -/
+def farmSrcCpi : TacticM Bool := withMainContext do
+  let t ← instantiateMVars (← getMainTarget)
+  let some e := t.find? fun e => e.isAppOfArity ``sysInvokeSignedC 6 && !e.hasLooseBVars | return false
+  let some hI := ((← getLCtx).decls.toArray.filterMap id).find? (·.userName == `hI) | return false
+  let a ← e.getAppArgs.mapM fun x => Term.exprToSyntax x
+  let (x1, x2, x3, x4, x5, x6) := (a[0]!, a[1]!, a[2]!, a[3]!, a[4]!, a[5]!)
+  let hIS := mkIdent hI.userName
+  let some hH := (← getLCtx).findDecl? fun d => if d.type.isAppOf ``CpiSeesContents then some d else none
+    | return false
+  let hHS ← Term.exprToSyntax hH.toExpr
+  let eS ← Term.exprToSyntax ((← instantiateMVars hI.type).getArg! 1 |>.getArg! 5)
+  runT `(tactic| have hH1 : CpiSeesContents ($x6).cpiHandler := by
+    simp only [writeU8_cpiHandler, writeU32_cpiHandler, writeU64_cpiHandler]; exact $hHS)
+  runT `(tactic| have hH2 : ($x6).cpiHandler = ($eS).cpiHandler := by
+    simp only [writeU8_cpiHandler, writeU32_cpiHandler, writeU64_cpiHandler])
+  runT `(tactic| obtain ⟨M', hM, hA⟩ := src_invoke (ix1 := $x1) (ip1 := $x2) (il1 := $x3) (sp1 := $x4) (sl1 := $x5)
+    (sv := $x6) $hIS hH1 hH2
+    (by cpi_agree <;> first | rfl | (simp only [rd64_mem, rd8_mem]; done))
+    (by cpi_norm; try decide)
+    (by cpi_view; all_goals first | rfl | (simp only [rd64_mem, rd8_mem]; done))
+    (by cpi_serial)
+    (by simp [decodeCpiInvocation, decodeCpiInfos, inputStart]))
+  runT `(tactic| (rw [hM]; clear $hIS hH1 hH2))
+  return true
+
+set_option hygiene false in
+/-- The kit's leaf (`srcLeafWith`, for a build that calls other programs), with `farmSrcCpi`. -/
+def farmLeaf (ns : Ident) : TacticM Unit := do
+  cursorRegions
+  layoutFacts true
+  replaceMainGoal [← normCursors (← substLits (← getMainGoal))]
+  runT `(tactic| try simp (config := { decide := true }) only [UInt64.add_assoc, UInt64.add_comm, add_left_comm',
+    fold_lits, sub_lit, UInt64.toNat_add, ite_eq_left_iff, ite_eq_right_iff, imp_false, nextAcc, Nat.reducePow, Nat.reduceMod, Nat.reduceSub, Nat.reduceAdd, UInt64.reduceOfNat, UInt64.reduceAdd,
+    UInt64.reduceToNat] at *)
+  if (← getUnsolvedGoals).isEmpty then return
+  let rec go : Nat → MVarId → TacticM (List MVarId)
+    | 0, g => return [g]
+    | fuel + 1, g => do
+      let some g ← (try evalSrc ns.getId g catch _ => pure (some g)) | return []
+      setGoals [g]
+      let [_] ← getUnsolvedGoals | return ← getUnsolvedGoals
+      runT `(tactic| agree_reads)
+      let [g] ← getUnsolvedGoals | return ← getUnsolvedGoals
+      if ← farmSrcCpi then
+        let [g] ← getUnsolvedGoals | return ← getUnsolvedGoals
+        return ← go fuel g
+      let some c ← headIte | return [g]
+      let (g1, g2) ← g.byCases c `hc
+      return (← go fuel g1.mvarId) ++ (← go fuel g2.mvarId)
+  let gs ← go 64 (← getMainGoal)
+  let mut left := #[]
+  for g in gs do
+    setGoals [← substLits g]
+    runT `(tactic| try subst_vars)
+    runT `(tactic| try (simp (config := { implicitDefEqProofs := false }) [*, andThen_ok, andThen_err, rawStoreU64,
+      rawLoadU64, SolanaM.pure, SolanaM.fail, UInt64.add_assoc, UInt64.add_comm, add_left_comm', fold_lits,
+      writeU8_mem, writeU16_mem, writeU32_mem, writeU64_mem, writeBytes_mem]; done))
+    runT `(tactic| try simp_all (config := { implicitDefEqProofs := false }) [andThen_ok, andThen_err, rawStoreU64, rawLoadU64, SolanaM.pure, SolanaM.fail, UInt64.not_lt, UInt64.not_le,
+      UInt64.add_assoc, UInt64.add_comm, add_left_comm', fold_lits, sub_lit, UInt64.toNat_add, nextAcc, writeU8_mem, writeU16_mem, writeU32_mem, writeU64_mem, writeBytes_mem,
+      readU64_mem, readSliceVec_mem, readBytes_mem, r64_w64_same, r64_w64_disjoint])
+    runT `(tactic| all_goals try ((try refine ⟨?_, ?_⟩) <;> first | (simp_all; done) | (agree_tac <;>
+      simp_all [UInt64.add_assoc, UInt64.add_comm, add_left_comm'])))
+    runT `(tactic| all_goals try (simp only [UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, UInt64.toNat_add,
+      UInt64.toNat_ofNat, ← UInt64.toNat_inj] at *; omega))
+    left := left ++ (← getUnsolvedGoals)
+  setGoals left.toList
+
+elab "farm_leaf " ns:ident : tactic => farmLeaf ns
 
 end Spec.Farm
