@@ -7,8 +7,9 @@ Each slot `Pn sem A` is a statement about a whole program `sem` (`ofBuild` of a 
 `ofSource` of a Lean source) and an adapter `A`. Every slot speaks of EVERY step of the program: any instruction
 data, any accounts, any signers, from any chain that can come about (`Reach`). The slots about custody speak of
 EVERY token account the program holds (`Held`: an SPL Token account whose token owner is an address derived from
-the program), whether or not the adapter names it. And `P6` says the program moves nothing else: no step changes
-the lamports, the owner or the length of any account.
+the program), whether or not the adapter names it. `P6` says the program moves nothing else: no step changes
+the lamports, the owner or the length of any account. `P7` says how rewards reach positions: through one figure
+per farm, in proportion to stake.
 
 The adapter says only where the program's records keep what the slots read: which accounts are farms and
 positions (owned by the program, with a tag and a length), where a position keeps its farm, its owner and its
@@ -42,6 +43,12 @@ structure Adapter where
   /-- The reward a farm was funded with, and what it has paid out, from its record. -/
   funded : Account → Nat
   paid : Account → Nat
+  /-- How `owed` is made up (P7): a position's settled rewards and its mark, from its record; a farm's reward per
+  staked unit at a clock slot and the scale that figure is in, from its record. -/
+  settled : Account → Nat
+  mark : Account → Nat
+  perUnit : Account → UInt64 → Nat
+  scale : Account → Nat
   /-- The instruction that returns a position's whole stake: its data, and which of its accounts (by index; the
   first `exitCount` are used) are the farm, the position, the position's owner, the token account the stake goes to,
   the stake vault, the stake mint, the vault's authority and the token program. -/
@@ -172,6 +179,29 @@ def P6 (sem : Sem) (_A : Adapter) : Prop :=
   ∀ (pid : Key) (c c' : Chain) (sg : Key → Prop) (slot : UInt64), Reach sem pid c → Step sem pid sg slot c c' →
     ∀ k, (c' k).lamports = (c k).lamports ∧ (c' k).owner = (c k).owner ∧ (c' k).len = (c k).len
 
+/-- **P7, rewards per staked unit.**
+
+* The form: what a position is owed is its settled rewards plus its stake times the rise, since its mark, of ONE
+  figure of its farm (the reward per staked unit at that slot), divided by the farm's scale and rounded down. Every
+  position of a farm is measured against the same figure: rewards accrue to stakes in proportion, each rounded in
+  the vault's favour.
+* In every step, a position that was there before either keeps its farm, its stake, its mark and its settled
+  rewards, or is owed at that slot no more than before. So no step rewrites a position's record in its favour.
+* A position that a step brings into being is owed nothing at that slot.
+
+With P1 (nobody's record is rewritten against them) and P3 (no stake without tokens behind it), this leaves one
+way for rewards to reach a position: through the farm's one figure, in proportion to stake. How fast that figure
+rises, and when, is bounded by P5 and otherwise not fixed by this slot. -/
+def P7 (sem : Sem) (A : Adapter) : Prop :=
+  (∀ (f p : Account) (slot : UInt64),
+    A.owed f p slot = A.settled p + (p.u64 A.posAmountAt).toNat * (A.perUnit f slot - A.mark p) / A.scale f) ∧
+  ∀ (pid : Key) (c c' : Chain) (sg : Key → Prop) (slot : UInt64), Reach sem pid c → Step sem pid sg slot c c' →
+    (∀ p, IsPos A pid c p → IsPos A pid c' p →
+      (farmOf A c' p = farmOf A c p ∧ stakeOf A c' p = stakeOf A c p ∧ A.mark (c' p) = A.mark (c p) ∧
+        A.settled (c' p) = A.settled (c p)) ∨
+      owedTo A c' slot p ≤ owedTo A c slot p) ∧
+    (∀ p, ¬ IsPos A pid c p → IsPos A pid c' p → owedTo A c' slot p = 0)
+
 /-! ## P4 -/
 
 /-- `a` is `b` but for the data bytes in the ranges `rs` (offset, length), which may hold anything. -/
@@ -257,6 +287,9 @@ theorem P5.of_build (h : P5 (ofSource src) A) : P5 (ofBuild p) A :=
 
 theorem P6.of_build (h : P6 (ofSource src) A) : P6 (ofBuild p) A :=
   fun pid c c' sg slot hr hs => h pid c c' sg slot (hr.of_build href hne) (hs.of_build href hne)
+
+theorem P7.of_build (h : P7 (ofSource src) A) : P7 (ofBuild p) A :=
+  ⟨h.1, fun pid c c' sg slot hr hs => h.2 pid c c' sg slot (hr.of_build href hne) (hs.of_build href hne)⟩
 
 end
 

@@ -36,6 +36,11 @@ def adapter : Adapter where
       (f.u64 128).toNat (f.u64 136).toNat slot.toNat).2.1 (f.u64 104).toNat
   funded := fun f => (f.u64 80).toNat * ((f.u64 96).toNat - (f.u64 88).toNat)
   paid := fun f => (f.u64 144).toNat
+  settled := fun p => (p.u64 88).toNat
+  mark := fun p => (p.u64 80).toNat
+  perUnit := fun f slot => (accrueSpec (f.u64 80).toNat (f.u64 96).toNat (f.u64 104).toNat (f.u64 112).toNat
+    (f.u64 120).toNat (f.u64 128).toNat (f.u64 136).toNat slot.toNat).2.1
+  scale := fun f => (f.u64 104).toNat
   exitData := [3]
   exitCount := 8
   xFarm := 0
