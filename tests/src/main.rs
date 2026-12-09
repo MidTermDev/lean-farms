@@ -21,6 +21,10 @@ use {
 const TOKEN: Address = address!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const TOKEN_2022: Address = address!("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const SYSTEM: Address = address!("11111111111111111111111111111111");
+const ATA: Address = address!("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+/// The two real mints the farm is meant for, as fetched from mainnet (tests/fixtures/).
+const LEAN: Address = address!("B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111");
+const LSOL: Address = address!("LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib");
 const SOL: u64 = 1_000_000_000;
 const FARM_SIZE: usize = 152;
 const POS_SIZE: usize = 96;
@@ -130,14 +134,71 @@ impl Chain {
             .expect("the token account is not made");
         a
     }
-    fn token_account(&mut self, mint: &Address, owner: &Address) -> Address { self.token_account_of(&TOKEN, mint, owner) }
+    /// The token program a mint belongs to.
+    fn prog_of(&self, mint: &Address) -> Address { self.account(mint).owner }
+    fn token_account(&mut self, mint: &Address, owner: &Address) -> Address { let p = self.prog_of(mint); self.token_account_of(&p, mint, owner) }
+    /// The associated token account of `owner` for `mint`, made by the real ATA program: under Token-2022 it has
+    /// the immutable-owner extension (170 bytes).
+    fn ata(&mut self, mint: &Address, owner: &Address) -> Address {
+        let prog = self.prog_of(mint);
+        let (a, _) = Address::find_program_address(&[owner.as_ref(), prog.as_ref(), mint.as_ref()], &ATA);
+        let ix = Instruction { program_id: ATA, accounts: vec![meta(self.payer.pubkey(), true, true), meta(a, false, true), meta(*owner, false, false),
+            meta(*mint, false, false), meta(SYSTEM, false, false), meta(prog, false, false)], data: vec![0] };
+        self.send(&[ix], &[]).expect("the associated token account is not made");
+        a
+    }
+    fn ata_try(&mut self, mint: &Address, owner: &Address) -> Result<Address, String> {
+        let prog = self.prog_of(mint);
+        let (a, _) = Address::find_program_address(&[owner.as_ref(), prog.as_ref(), mint.as_ref()], &ATA);
+        let ix = Instruction { program_id: ATA, accounts: vec![meta(self.payer.pubkey(), true, true), meta(a, false, true), meta(*owner, false, false),
+            meta(*mint, false, false), meta(SYSTEM, false, false), meta(prog, false, false)], data: vec![1] };
+        self.send(&[ix], &[]).map(|_| a)
+    }
+    /// Put `amount` in a token account directly (for mints nobody can mint, like the real ones).
+    fn give(&mut self, tok: &Address, amount: u64) { self.set_u64(tok, 64, amount) }
+    /// A Token-2022 mint made by the real program with the extensions `inits` (each the data of the instruction
+    /// that initializes one, sent to the mint before InitializeMint2), in an account of exactly `166 + tlv` bytes.
+    fn mint_ext(&mut self, tlv: usize, inits: &[Vec<u8>]) -> Result<Address, String> {
+        let mint = Address::new_unique();
+        self.svm.set_account(mint, Account { lamports: SOL, data: vec![0; 166 + tlv], owner: TOKEN_2022, ..Default::default() }).unwrap();
+        let mut ixs: Vec<Instruction> = inits.iter().map(|d| Instruction { program_id: TOKEN_2022, accounts: vec![meta(mint, false, true)], data: d.clone() }).collect();
+        let mut d = vec![20u8, 6];
+        d.extend_from_slice(self.payer.pubkey().as_ref());
+        d.push(1);   // with a freeze authority (a default state of frozen needs one)
+        d.extend_from_slice(self.payer.pubkey().as_ref());
+        ixs.push(Instruction { program_id: TOKEN_2022, accounts: vec![meta(mint, false, true)], data: d });
+        self.send(&ixs, &[]).map(|_| mint)
+    }
+    /// The extension types an account's data lists from byte 166, as Token-2022 reads them.
+    fn exts(&self, a: &Address) -> Vec<u16> {
+        let d = self.data(a);
+        let (mut o, mut v) = (166, vec![]);
+        while o + 4 <= d.len() {
+            let t = u16::from_le_bytes([d[o], d[o + 1]]);
+            if t == 0 { break; }
+            v.push(t);
+            o += 4 + u16::from_le_bytes([d[o + 2], d[o + 3]]) as usize;
+        }
+        v
+    }
+    /// An account with the data given, owned by `owner`.
+    fn put(&mut self, data: Vec<u8>, owner: &Address) -> Address {
+        let a = Address::new_unique();
+        self.svm.set_account(a, Account { lamports: SOL, data, owner: *owner, ..Default::default() }).unwrap();
+        a
+    }
     fn mint_to_of(&mut self, prog: &Address, mint: &Address, to: &Address, amount: u64) {
         let mut d = vec![7u8];
         d.extend_from_slice(&amount.to_le_bytes());
         let ix = Instruction { program_id: *prog, accounts: vec![meta(*mint, false, true), meta(*to, false, true), meta(self.payer.pubkey(), true, false)], data: d };
         self.send(&[ix], &[]).expect("tokens are not minted");
     }
-    fn mint_to(&mut self, mint: &Address, to: &Address, amount: u64) { self.mint_to_of(&TOKEN, mint, to, amount) }
+    fn mint_to(&mut self, mint: &Address, to: &Address, amount: u64) {
+        // a mint without a mint authority (the real ones here): the balance is written directly
+        if self.data(mint)[0] == 0 || self.key_at(mint, 4) != self.payer.pubkey() { let b = self.balance(to); return self.give(to, b + amount); }
+        let p = self.prog_of(mint);
+        self.mint_to_of(&p, mint, to, amount)
+    }
 }
 
 // ---------------------------------------------------------------- the farm's instructions
@@ -184,7 +245,7 @@ fn exit_ix(c: &Chain, a: &Accs) -> Instruction { Instruction { program_id: c.pro
 
 // ---------------------------------------------------------------- setup
 
-struct Farm { key: Address, auth: Address, bump: u8, stake_mint: Address, reward_mint: Address, stake_vault: Address, reward_vault: Address, p: Params }
+struct Farm { key: Address, auth: Address, bump: u8, stake_mint: Address, reward_mint: Address, stake_vault: Address, reward_vault: Address, p: Params, stake_prog: Address, reward_prog: Address }
 
 impl Farm {
     fn budget(&self) -> u64 { self.p.rate * (self.p.end - self.p.start) }
@@ -193,7 +254,7 @@ impl Farm {
 fn authority(c: &Chain, farm: &Address) -> (Address, u8) { Address::find_program_address(&[b"farm", farm.as_ref()], &c.prog) }
 
 /// The pieces of an Open, so that a test can spoil one before sending.
-struct Opening { farm: Keypair, funder: Keypair, funder_tok: Address, auth: Address, bump: u8, stake_mint: Address, reward_mint: Address, stake_vault: Address, reward_vault: Address, p: Params }
+struct Opening { farm: Keypair, funder: Keypair, funder_tok: Address, auth: Address, bump: u8, stake_mint: Address, reward_mint: Address, stake_vault: Address, reward_vault: Address, p: Params, stake_prog: Address, reward_prog: Address }
 
 fn prepare(c: &mut Chain, stake_mint: &Address, reward_mint: &Address, p: Params) -> Opening {
     let farm = c.fresh(FARM_SIZE, &c.prog.clone());
@@ -203,15 +264,15 @@ fn prepare(c: &mut Chain, stake_mint: &Address, reward_mint: &Address, p: Params
     let funder = c.wallet();
     let funder_tok = c.token_account(reward_mint, &funder.pubkey());
     c.mint_to(reward_mint, &funder_tok, p.rate.saturating_mul(p.end.saturating_sub(p.start)));
-    Opening { farm, funder, funder_tok, auth, bump, stake_mint: *stake_mint, reward_mint: *reward_mint, stake_vault, reward_vault, p }
+    Opening { farm, funder, funder_tok, auth, bump, stake_mint: *stake_mint, reward_mint: *reward_mint, stake_vault, reward_vault, p, stake_prog: c.prog_of(stake_mint), reward_prog: c.prog_of(reward_mint) }
 }
 impl Opening {
     fn ix(&self, c: &Chain) -> Instruction {
-        open_ix(c, &self.farm.pubkey(), &self.funder.pubkey(), &self.funder_tok, &self.reward_vault, &self.reward_mint, &self.auth, &TOKEN, &self.stake_vault, self.bump, self.p)
+        open_ix(c, &self.farm.pubkey(), &self.funder.pubkey(), &self.funder_tok, &self.reward_vault, &self.reward_mint, &self.auth, &self.reward_prog, &self.stake_vault, self.bump, self.p)
     }
     fn send(&self, c: &mut Chain) -> Result<(), String> { let ix = self.ix(c); c.send(&[ix], &[&self.farm, &self.funder]) }
     fn farm(&self) -> Farm {
-        Farm { key: self.farm.pubkey(), auth: self.auth, bump: self.bump, stake_mint: self.stake_mint, reward_mint: self.reward_mint, stake_vault: self.stake_vault, reward_vault: self.reward_vault, p: self.p }
+        Farm { key: self.farm.pubkey(), auth: self.auth, bump: self.bump, stake_mint: self.stake_mint, reward_mint: self.reward_mint, stake_vault: self.stake_vault, reward_vault: self.reward_vault, p: self.p, stake_prog: self.stake_prog, reward_prog: self.reward_prog }
     }
 }
 fn make_farm(c: &mut Chain, stake_mint: &Address, reward_mint: &Address, p: Params) -> Farm {
@@ -232,10 +293,10 @@ fn make_user(c: &mut Chain, f: &Farm, tokens: u64) -> User {
     User { kp, stake_tok, reward_tok, pos }
 }
 fn stake_accs(f: &Farm, u: &User) -> Accs {
-    Accs { farm: f.key, pos: u.pos.pubkey(), user: u.kp.pubkey(), user_tok: u.stake_tok, vault: f.stake_vault, mint: f.stake_mint, auth: f.auth, tok_prog: TOKEN, pos_signs: false, user_signs: true }
+    Accs { farm: f.key, pos: u.pos.pubkey(), user: u.kp.pubkey(), user_tok: u.stake_tok, vault: f.stake_vault, mint: f.stake_mint, auth: f.auth, tok_prog: f.stake_prog, pos_signs: false, user_signs: true }
 }
 fn reward_accs(f: &Farm, u: &User) -> Accs {
-    Accs { user_tok: u.reward_tok, vault: f.reward_vault, mint: f.reward_mint, ..stake_accs(f, u) }
+    Accs { user_tok: u.reward_tok, vault: f.reward_vault, mint: f.reward_mint, tok_prog: f.reward_prog, ..stake_accs(f, u) }
 }
 /// Stake; the position signs when it is new.
 fn stake(c: &mut Chain, f: &Farm, u: &User, amount: u64) -> Result<(), String> {
@@ -437,20 +498,11 @@ fn open_tests(r: &mut Report, c: &mut Chain) {
     let res = c.send(&[ix], &[&o.farm, &o.funder]);
     r.check("open: the reward vault as the funder's account", res.is_err(), format!("{res:?}"));
 
-    // Token-2022: its accounts are not vaults, and it is not called
-    let m22 = c.mint_with(&TOKEN_2022, 6, false);
-    let v22 = c.token_account_of(&TOKEN_2022, &m22, &o.auth);
-    let mut ix = o.ix(c);
-    ix.accounts[7] = meta(v22, false, false);
-    r.refused("open: a Token-2022 account as stake vault", c.send(&[ix], &[&o.farm, &o.funder]), &custom(5));
+    // the token program: the other of the two (it does not own these accounts), and one that is neither
     let mut ix = o.ix(c);
     ix.accounts[6] = meta(TOKEN_2022, false, false);
-    r.refused("open: Token-2022 as the token program", c.send(&[ix], &[&o.farm, &o.funder]), "IncorrectProgramId");
-    let f22 = c.token_account_of(&TOKEN_2022, &m22, &o.funder.pubkey());
-    c.mint_to_of(&TOKEN_2022, &m22, &f22, 1 << 40);
-    let mut ix = o.ix(c);
-    (ix.accounts[2], ix.accounts[3], ix.accounts[4], ix.accounts[6]) = (meta(f22, false, true), meta(v22, false, true), meta(m22, false, false), meta(TOKEN_2022, false, false));
-    r.refused("open: a whole Token-2022 farm", c.send(&[ix], &[&o.farm, &o.funder]), "IncorrectProgramId");
+    let res = c.send(&[ix], &[&o.farm, &o.funder]);
+    r.check("open: Token-2022 as the program of SPL Token accounts", res.is_err(), format!("{res:?}"));
     let mut ix = o.ix(c);
     ix.accounts[6] = meta(SYSTEM, false, false);
     r.refused("open: another program as the token program", c.send(&[ix], &[&o.farm, &o.funder]), "IncorrectProgramId");
@@ -481,7 +533,7 @@ fn open_tests(r: &mut Report, c: &mut Chain) {
         ("a budget just over 64 bits", Params { rate: u64::MAX / (P.end - P.start) + 1, ..P }, "ArithmeticOverflow".into()),
     ];
     for (what, p, want) in bad {
-        let ix = open_ix(c, &o.farm.pubkey(), &o.funder.pubkey(), &o.funder_tok, &o.reward_vault, &o.reward_mint, &o.auth, &TOKEN, &o.stake_vault, o.bump, p);
+        let ix = open_ix(c, &o.farm.pubkey(), &o.funder.pubkey(), &o.funder_tok, &o.reward_vault, &o.reward_mint, &o.auth, &o.reward_prog, &o.stake_vault, o.bump, p);
         r.refused(&format!("open: {what}"), c.send(&[ix], &[&o.farm, &o.funder]), &want);
     }
     // the instruction data and the accounts
@@ -502,7 +554,7 @@ fn open_tests(r: &mut Report, c: &mut Chain) {
     // after all these refusals the farm still opens, here starting at the current slot
     let p = Params { start: now, ..P };
     c.mint_to(&rm, &o.funder_tok, p.budget());
-    let ix = open_ix(c, &o.farm.pubkey(), &o.funder.pubkey(), &o.funder_tok, &o.reward_vault, &o.reward_mint, &o.auth, &TOKEN, &o.stake_vault, o.bump, p);
+    let ix = open_ix(c, &o.farm.pubkey(), &o.funder.pubkey(), &o.funder_tok, &o.reward_vault, &o.reward_mint, &o.auth, &o.reward_prog, &o.stake_vault, o.bump, p);
     r.ok("open: starting at the current slot", c.send(&[ix], &[&o.farm, &o.funder]));
     r.eq("open: the scale is the largest with budget * scale < 2^64", (c.u64_at(&o.farm.pubkey(), 104), c.balance(&o.reward_vault)), (u64::MAX / p.budget(), p.budget()));
     // the largest budget there is: scale 1
@@ -538,7 +590,8 @@ fn flow_tests(r: &mut Report, c: &mut Chain) {
     let ix = stake_ix(c, &Accs { vault: mine, ..good.clone() }, 500);
     r.refused("stake: the user's own account as the vault", c.send(&[ix], &[&alice.kp, &alice.pos]), &custom(1));
     let ix = stake_ix(c, &Accs { tok_prog: TOKEN_2022, ..good.clone() }, 500);
-    r.refused("stake: Token-2022 as the token program", c.send(&[ix], &[&alice.kp, &alice.pos]), "IncorrectProgramId");
+    let res = c.send(&[ix], &[&alice.kp, &alice.pos]);
+    r.check("stake: Token-2022 as the program of SPL Token accounts", res.is_err(), format!("{res:?}"));
     let ix = stake_ix(c, &Accs { mint: rm, ..good.clone() }, 500);
     let res = c.send(&[ix], &[&alice.kp, &alice.pos]);
     r.check("stake: another mint", res.is_err(), format!("{res:?}"));
@@ -640,7 +693,8 @@ fn flow_tests(r: &mut Report, c: &mut Chain) {
     let res = c.send(&[ix], &[&bob.kp]);
     r.check("claim: the user as the authority (a repeated account)", res.is_err(), format!("{res:?}"));
     let ix = claim_ix(c, &Accs { tok_prog: TOKEN_2022, ..good.clone() });
-    r.refused("claim: Token-2022 as the token program", c.send(&[ix], &[&bob.kp]), "IncorrectProgramId");
+    let res = c.send(&[ix], &[&bob.kp]);
+    r.check("claim: Token-2022 as the program of SPL Token accounts", res.is_err(), format!("{res:?}"));
     let ix = claim_ix(c, &Accs { mint: sm, ..good.clone() });
     let res = c.send(&[ix], &[&bob.kp]);
     r.check("claim: another mint", res.is_err(), format!("{res:?}"));
@@ -675,7 +729,8 @@ fn flow_tests(r: &mut Report, c: &mut Chain) {
     let res = c.send(&[ix], &[&alice.kp]);
     r.check("exit: another farm's authority", res.is_err(), format!("{res:?}"));
     let ix = exit_ix(c, &Accs { tok_prog: TOKEN_2022, ..good.clone() });
-    r.refused("exit: Token-2022 as the token program", c.send(&[ix], &[&alice.kp]), "IncorrectProgramId");
+    let res = c.send(&[ix], &[&alice.kp]);
+    r.check("exit: Token-2022 as the program of SPL Token accounts", res.is_err(), format!("{res:?}"));
     let ix = exit_ix(c, &Accs { user_tok: bob.pos.pubkey(), ..good.clone() });
     r.refused("exit: another user's position as the account to pay", c.send(&[ix], &[&alice.kp]), "InvalidAccountData");
     let mut ix = exit_ix(c, &good);
@@ -891,9 +946,12 @@ fn random_run(r: &mut Report, c: &mut Chain, steps: u64, seed: u64) {
     c.set_slot(1000);
     let mut rng = Rng(0x9E3779B97F4A7C15 ^ seed.wrapping_mul(0xD1B54A32D192ED03));
     let (x, y) = (c.mint(6), c.mint(9));
-    // three farms: two mints; one mint for stake and rewards, with a budget so large that its scale is 3; a short
-    // schedule that ends in the middle of the run
+    // a Token-2022 mint with a metadata pointer, made by the real program
+    let z = c.mint_ext(68, &[ext_init(39, &[c.payer.pubkey().as_ref(), &[0u8; 32]])]).expect("a Token-2022 mint with a metadata pointer");
+    // four farms: two mints; one mint for stake and rewards, with a budget so large that its scale is 3; a short
+    // schedule that ends in the middle of the run; and a mixed one: an SPL Token stake, a Token-2022 reward
     let specs = [
+        (x, z, Params { rate: 777_777, start: 1_300, end: 1_300 + steps * 2 }),
         (x, y, Params { rate: 1_000_003, start: 1_200, end: 1_200 + steps * 3 }),
         (x, x, Params { rate: u64::MAX / 3 / (steps * 2), start: 1_100, end: 1_100 + steps * 2 }),
         (y, x, Params { rate: 50_000, start: 1_500, end: 1_500 + steps / 2 }),
@@ -905,10 +963,11 @@ fn random_run(r: &mut Report, c: &mut Chain, steps: u64, seed: u64) {
         farms.push(RFarm { m: MFarm::new(p), pos: vec![MPos::default(); users.len()], f, users, given_stake: 0, given_reward: 0 });
     }
     let donor = c.wallet();
-    let donor_x = c.token_account(&x, &donor.pubkey());
-    let donor_y = c.token_account(&y, &donor.pubkey());
-    c.mint_to(&x, &donor_x, 1 << 50);
-    c.mint_to(&y, &donor_y, 1 << 50);
+    let donors: Vec<(Address, Address, u8)> = [x, y, z].iter().map(|m| {
+        let a = c.token_account(m, &donor.pubkey());
+        c.mint_to(m, &a, 1 << 50);
+        (*m, a, c.data(m)[44])
+    }).collect();
     let (mut done, mut refused, mut bad) = ([0u64; 6], 0u64, String::new());
     for step in 0..steps {
         let fi = rng.below(farms.len() as u64) as usize;
@@ -953,11 +1012,11 @@ fn random_run(r: &mut Report, c: &mut Chain, steps: u64, seed: u64) {
             // anybody may send tokens to a vault: they stay there
             let amount = 1 + rng.below(1_000);
             let (vault, mint, to_stake) = if rng.below(2) == 0 { (rf.f.stake_vault, rf.f.stake_mint, true) } else { (rf.f.reward_vault, rf.f.reward_mint, false) };
-            let (from, dec) = if mint == x { (donor_x, 6) } else { (donor_y, 9) };
+            let (_, from, dec) = *donors.iter().find(|d| d.0 == mint).unwrap();
             let mut d = vec![12u8];
             d.extend_from_slice(&amount.to_le_bytes());
             d.push(dec);
-            let ix = Instruction { program_id: TOKEN, accounts: vec![meta(from, false, true), meta(mint, false, false), meta(vault, false, true), meta(donor.pubkey(), true, false)], data: d };
+            let ix = Instruction { program_id: c.prog_of(&mint), accounts: vec![meta(from, false, true), meta(mint, false, false), meta(vault, false, true), meta(donor.pubkey(), true, false)], data: d };
             c.send(&[ix], &[&donor]).expect("a gift to a vault");
             if to_stake { rf.given_stake += amount } else { rf.given_reward += amount }
             done[3] += 1;
@@ -1031,6 +1090,7 @@ fn main() {
     exit_despite_rewards(&mut r, &mut c);
     many_users(&mut r, &mut c);
     redteam(&mut r, &mut c);
+    token2022_tests(&mut r, &mut c, &root.join("tests/fixtures"));
     let steps = std::env::var("STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(6000);
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     random_run(&mut r, &mut c, steps, seed);
@@ -1139,10 +1199,372 @@ fn redteam(r: &mut Report, c: &mut Chain) {
     }
     // the attacker opens a position on the forged farm and claims; the reward vault is the attacker's own.
     let v2_before = c.balance(&f2.stake_vault);
-    let ff = Farm { key: forged.pubkey(), auth: fauth, bump: fbump, stake_mint: sm, reward_mint: rm, stake_vault: f2.stake_vault, reward_vault: fvault, p: P };
+    let ff = Farm { key: forged.pubkey(), auth: fauth, bump: fbump, stake_mint: sm, reward_mint: rm, stake_vault: f2.stake_vault, reward_vault: fvault, p: P, stake_prog: TOKEN, reward_prog: TOKEN };
     let m2 = make_user(c, &ff, 0);
     // claim against the forged farm: vault must equal the farm's recorded reward vault (fvault), not f2's.
     let res = claim(c, &ff, &m2);
     r.check("redteam: a forged farm's Claim cannot touch another farm's vault",
         c.balance(&f2.stake_vault) == v2_before, format!("f2 vault stayed; claim={res:?}"));
+}
+
+// ================================================================ TOKEN-2022
+// The farm over Token-2022 tokens, with the real Token-2022, SPL Token and associated-token-account programs: the two
+// real mints (fetched from mainnet into tests/fixtures/), and a hostile set.
+
+/// The data of a Token-2022 extension instruction: its tag, sub-instruction 0 (initialize), then the fields.
+fn ext_init(tag: u8, fields: &[&[u8]]) -> Vec<u8> {
+    let mut d = vec![tag, 0];
+    for f in fields { d.extend_from_slice(f); }
+    d
+}
+
+/// A mint account as fetched from mainnet (tests/fixtures/ADDRESS.txt), put at its real address.
+fn load_fixture(c: &mut Chain, dir: &std::path::Path, addr: &Address) {
+    let text = std::fs::read_to_string(dir.join(format!("{addr}.txt"))).unwrap_or_else(|e| panic!("fixture {addr}: {e}"));
+    let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).unwrap_or_else(|| panic!("fixture {addr}: no {k}")).to_string();
+    let hex = field("data");
+    let data: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect();
+    let owner: Address = field("owner").parse().unwrap();
+    c.svm.set_account(*addr, Account { lamports: field("lamports").parse().unwrap(), data, owner, ..Default::default() }).unwrap();
+}
+
+/// A farm whose two vaults are associated token accounts of the authority, and a user with associated token accounts.
+fn prepare_ata(c: &mut Chain, stake_mint: &Address, reward_mint: &Address, p: Params) -> Opening {
+    let farm = c.fresh(FARM_SIZE, &c.prog.clone());
+    let (auth, bump) = authority(c, &farm.pubkey());
+    let stake_vault = c.ata(stake_mint, &auth);
+    let reward_vault = if stake_mint == reward_mint { c.token_account(reward_mint, &auth) } else { c.ata(reward_mint, &auth) };
+    let funder = c.wallet();
+    let funder_tok = c.ata(reward_mint, &funder.pubkey());
+    c.mint_to(reward_mint, &funder_tok, p.budget());
+    Opening { farm, funder, funder_tok, auth, bump, stake_mint: *stake_mint, reward_mint: *reward_mint, stake_vault, reward_vault, p, stake_prog: c.prog_of(stake_mint), reward_prog: c.prog_of(reward_mint) }
+}
+fn make_user_ata(c: &mut Chain, f: &Farm, tokens: u64) -> User {
+    let kp = c.wallet();
+    let stake_tok = c.ata(&f.stake_mint, &kp.pubkey());
+    let reward_tok = if f.stake_mint == f.reward_mint { c.token_account(&f.reward_mint, &kp.pubkey()) } else { c.ata(&f.reward_mint, &kp.pubkey()) };
+    c.mint_to(&f.stake_mint, &stake_tok, tokens);
+    let pos = c.fresh(POS_SIZE, &c.prog.clone());
+    User { kp, stake_tok, reward_tok, pos }
+}
+
+/// Open, two stakes, time, claims and exits on a farm, every amount compared with the model.
+fn whole_flow(r: &mut Report, c: &mut Chain, name: &str, o: Opening, ata: bool) {
+    let p = o.p;
+    c.set_slot(p.start);
+    let funder_before = c.balance(&o.funder_tok);
+    if !r.ok(&format!("{name}: the farm opens"), o.send(c)) { return; }
+    let f = o.farm();
+    r.eq(&format!("{name}: the budget moved to the reward vault, exactly"), (c.balance(&f.reward_vault), funder_before - c.balance(&o.funder_tok)), (p.budget(), p.budget()));
+    let (a, b) = if ata { (make_user_ata(c, &f, 5_000_000), make_user_ata(c, &f, 5_000_000)) } else { (make_user(c, &f, 5_000_000), make_user(c, &f, 5_000_000)) };
+    let mut m = MFarm::new(p);
+    let (mut ma, mut mb) = (MPos::default(), MPos::default());
+    let mut ok = stake(c, &f, &a, 1_000_000).is_ok();
+    m.stake(&mut ma, 1_000_000, c.slot()).unwrap();
+    c.set_slot(p.start + 10);
+    ok &= stake(c, &f, &b, 3_000_000).is_ok();
+    m.stake(&mut mb, 3_000_000, c.slot()).unwrap();
+    r.check(&format!("{name}: two stakes; the vault holds exactly both"), ok && c.balance(&f.stake_vault) == 4_000_000 && c.balance(&a.stake_tok) == 4_000_000, format!("{}", c.balance(&f.stake_vault)));
+    c.set_slot(p.start + 50);
+    let before = c.balance(&a.reward_tok);
+    let res = claim(c, &f, &a);
+    let want = m.claim(&mut ma, c.slot()).unwrap();
+    r.check(&format!("{name}: a claim pays what the model says ({want})"), res.is_ok() && want > 0 && c.balance(&a.reward_tok) - before == want, format!("{res:?} {}", c.balance(&a.reward_tok) - before));
+    let before = c.balance(&b.stake_tok);
+    let res = exit(c, &f, &b);
+    m.exit(&mut mb).unwrap();
+    r.check(&format!("{name}: an exit returns the whole stake"), res.is_ok() && c.balance(&b.stake_tok) - before == 3_000_000, format!("{res:?}"));
+    c.set_slot(p.end + 1);
+    let (ra, rb) = (c.balance(&a.reward_tok), c.balance(&b.reward_tok));
+    let res = (claim(c, &f, &a), claim(c, &f, &b), exit(c, &f, &a));
+    let (wa, wb) = (m.claim(&mut ma, c.slot()).unwrap(), m.claim(&mut mb, c.slot()).unwrap());
+    m.exit(&mut ma).unwrap();
+    r.check(&format!("{name}: after the end both are paid what the model says and the record is the model's"),
+        res.0.is_ok() && res.1.is_ok() && res.2.is_ok() && c.balance(&a.reward_tok) - ra == wa && c.balance(&b.reward_tok) - rb == wb && chain_farm(c, &f.key) == m
+            && c.balance(&f.stake_vault) == 0 && c.balance(&f.reward_vault) == p.budget() - m.paid, format!("{res:?}"));
+}
+
+fn token2022_tests(r: &mut Report, c: &mut Chain, fixtures: &std::path::Path) {
+    println!("\n==== TOKEN-2022 ====");
+    c.set_slot(1000);
+    let pk = c.payer.pubkey();
+    let p = Params { rate: 5_000, start: c.slot() + 10, end: c.slot() + 210 };
+    let next = |c: &mut Chain| { let s = c.slot() + 1000; c.set_slot(s); Params { rate: 5_000, start: s + 10, end: s + 210 } };
+
+    // ---- the two real mints
+    load_fixture(c, fixtures, &LEAN);
+    load_fixture(c, fixtures, &LSOL);
+    r.eq("real mints: $LEAN is a Token-2022 mint, 6 decimals, no mint and no freeze authority, extensions 18 and 19",
+        (c.prog_of(&LEAN), c.data(&LEAN)[44], c.data(&LEAN)[0], c.data(&LEAN)[46], c.exts(&LEAN)), (TOKEN_2022, 6, 0, 0, vec![18, 19]));
+    r.eq("real mints: lSOL is an SPL Token mint, 9 decimals, no freeze authority", (c.prog_of(&LSOL), c.data(&LSOL)[44], c.data(&LSOL)[46], c.data(&LSOL).len()), (TOKEN, 9, 0, 82));
+    let o = prepare_ata(c, &LSOL, &LEAN, p);
+    r.eq("real mints: the vaults are associated token accounts: 165 bytes under SPL Token, 170 under Token-2022 (immutable owner)",
+        (c.data(&o.stake_vault).len(), c.data(&o.reward_vault).len(), c.exts(&o.reward_vault)), (165, 170, vec![7]));
+    whole_flow(r, c, "lSOL staked, $LEAN paid", o, true);
+    let p2 = next(c);
+    let o = prepare_ata(c, &LEAN, &LSOL, p2);
+    whole_flow(r, c, "$LEAN staked, lSOL paid", o, true);
+    let p2 = next(c);
+    let o = prepare_ata(c, &LEAN, &LEAN, p2);
+    whole_flow(r, c, "$LEAN staked and paid", o, true);
+    let p2 = next(c);
+    let o = prepare(c, &LEAN, &LEAN, p2);
+    r.eq("real mints: token accounts made without the ATA program are 165 bytes under Token-2022 too", c.data(&o.stake_vault).len(), 165);
+    whole_flow(r, c, "$LEAN staked and paid, plain accounts", o, false);
+
+    // ---- mints made by the real Token-2022 program
+    let plain = c.mint_with(&TOKEN_2022, 6, false);
+    let spl = c.mint(6);
+    let p2 = next(c);
+    let o = prepare(c, &plain, &spl, p2);
+    whole_flow(r, c, "a Token-2022 mint without extensions staked, SPL Token paid", o, false);
+    // the allowed pointers, initialized by the real program
+    let zero = [0u8; 32];
+    for (name, tag, ty) in [("metadata pointer", 39u8, 18u16), ("group pointer", 40, 20), ("group member pointer", 41, 22)] {
+        match c.mint_ext(68, &[ext_init(tag, &[pk.as_ref(), &zero])]) {
+            Err(e) => r.check(&format!("allowed: a mint with a {name} is made"), false, e),
+            Ok(m) => {
+                r.eq(&format!("allowed: a mint with a {name} carries extension {ty}"), c.exts(&m), vec![ty]);
+                let p2 = next(c);
+                let o = prepare_ata(c, &m, &m, p2);
+                whole_flow(r, c, &format!("a mint with a {name}"), o, true);
+            }
+        }
+    }
+
+    // ---- an extension added after people staked: only metadata and groups can be, and they are allowed.
+    // A mint with a metadata pointer to itself; its mint authority adds the metadata (the account grows) while a
+    // stake is in the farm; the Exit still goes through.
+    let m = Address::new_unique();
+    c.svm.set_account(m, Account { lamports: 10 * SOL, data: vec![0; 166 + 68], owner: TOKEN_2022, ..Default::default() }).unwrap();
+    let mut d = vec![20u8, 6];
+    d.extend_from_slice(pk.as_ref());
+    d.push(0);
+    let made = c.send(&[Instruction { program_id: TOKEN_2022, accounts: vec![meta(m, false, true)], data: ext_init(39, &[pk.as_ref(), m.as_ref()]) },
+        Instruction { program_id: TOKEN_2022, accounts: vec![meta(m, false, true)], data: d }], &[]);
+    if r.ok("later metadata: a mint with a metadata pointer to itself", made) {
+        let p2 = next(c);
+        let o = prepare_ata(c, &m, &spl, p2);
+        c.set_slot(p2.start);
+        let opened = o.send(c);
+        let f = o.farm();
+        let u = make_user_ata(c, &f, 1_000);
+        r.check("later metadata: the farm opens and a user stakes", opened.is_ok() && stake(c, &f, &u, 700).is_ok(), String::new());
+        let mut d = vec![210u8, 225, 30, 162, 88, 184, 77, 141];
+        for t in ["A long name for a token", "TKN", "https://example.invalid/a/rather/long/address/for/the/metadata.json"] {
+            d.extend_from_slice(&(t.len() as u32).to_le_bytes());
+            d.extend_from_slice(t.as_bytes());
+        }
+        let before = c.data(&m).len();
+        let res = c.send(&[Instruction { program_id: TOKEN_2022, accounts: vec![meta(m, false, true), meta(pk, false, false), meta(m, false, false), meta(pk, true, false)], data: d }], &[]);
+        r.check("later metadata: the mint authority adds the metadata: the mint grows and lists extensions 18 and 19", res.is_ok() && c.data(&m).len() > before && c.exts(&m) == vec![18, 19], format!("{res:?} {:?}", c.exts(&m)));
+        let b = c.balance(&u.stake_tok);
+        r.check("later metadata: the Exit still returns the stake", exit(c, &f, &u).is_ok() && c.balance(&u.stake_tok) == b + 700, String::new());
+        r.ok("later metadata: and a new Stake is accepted", stake(c, &f, &u, 5));
+    }
+
+    // ---- the hostile set: a mint for each refused extension, made by the real program where it can be
+    let two = Address::new_unique();
+    let fee = { let mut v = vec![1u8]; v.extend_from_slice(pk.as_ref()); v.push(1); v.extend_from_slice(pk.as_ref()); v.extend_from_slice(&100u16.to_le_bytes()); v.extend_from_slice(&1_000u64.to_le_bytes()); v };
+    let close = { let mut v = vec![1u8]; v.extend_from_slice(pk.as_ref()); v };
+    let hostile: Vec<(&str, u16, usize, Vec<Vec<u8>>)> = vec![
+        ("transfer fee", 1, 4 + 108, vec![ext_init(26, &[&fee])]),
+        ("mint close authority", 3, 4 + 32, vec![[vec![25u8], close].concat()]),
+        ("confidential transfers", 4, 4 + 65, vec![ext_init(27, &[pk.as_ref(), &[1], &zero])]),
+        ("default account state (frozen)", 6, 4 + 1, vec![ext_init(28, &[&[2]])]),
+        ("non-transferable", 9, 4, vec![vec![32u8]]),
+        ("interest-bearing", 10, 4 + 52, vec![ext_init(33, &[pk.as_ref(), &100i16.to_le_bytes()])]),
+        ("permanent delegate", 12, 4 + 32, vec![[vec![35u8], pk.as_ref().to_vec()].concat()]),
+        ("transfer hook", 14, 4 + 64, vec![ext_init(36, &[pk.as_ref(), two.as_ref()])]),
+        ("scaled UI amount", 25, 4 + 56, vec![ext_init(43, &[pk.as_ref(), &2.0f64.to_le_bytes()])]),
+        ("pausable", 26, 4 + 33, vec![ext_init(44, &[pk.as_ref()])]),
+    ];
+    let p2 = next(c);
+    let good = make_farm(c, &plain, &spl, p2);   // a sound farm staking a plain Token-2022 mint, to try other mints against
+    let gu = make_user(c, &good, 1_000_000);
+    for (name, ty, tlv, inits) in &hostile {
+        let m = match c.mint_ext(*tlv, inits) {
+            Ok(m) => m,
+            Err(e) => { r.check(&format!("hostile: a mint with {name} is made by the real program"), false, e); continue; }
+        };
+        r.eq(&format!("hostile: a mint with {name} carries extension {ty}"), c.exts(&m), vec![*ty]);
+        // as the reward token: Open refuses the mint
+        let farm = c.fresh(FARM_SIZE, &c.prog.clone());
+        let (auth, bump) = authority(c, &farm.pubkey());
+        let funder = c.wallet();
+        let sv = c.token_account(&spl, &auth);
+        let made = (|| { let rv = c.ata_try(&m, &auth)?; let ft = c.ata_try(&m, &funder.pubkey())?; Ok::<_, String>((rv, ft)) })();
+        let (rv, ft) = made.unwrap_or((sv, sv));
+        let p2 = next(c);
+        let ix = open_ix(c, &farm.pubkey(), &funder.pubkey(), &ft, &rv, &m, &auth, &TOKEN_2022, &sv, bump, p2);
+        r.refused(&format!("hostile: Open with a {name} mint as the reward token"), c.send(&[ix], &[&farm, &funder]), &custom(7));
+        // as the stake token: no Stake is accepted, whether or not a farm could be opened on a vault of it
+        if let Ok(sv2) = c.ata_try(&m, &auth) {
+            let rv2 = c.token_account(&spl, &auth);
+            let ft2 = c.token_account(&spl, &funder.pubkey());
+            c.mint_to(&spl, &ft2, p2.budget());
+            let ix = open_ix(c, &farm.pubkey(), &funder.pubkey(), &ft2, &rv2, &spl, &auth, &TOKEN, &sv2, bump, p2);
+            let opened = c.send(&[ix], &[&farm, &funder]);
+            let f = Farm { key: farm.pubkey(), auth, bump, stake_mint: m, reward_mint: spl, stake_vault: sv2, reward_vault: rv2, p: p2, stake_prog: TOKEN_2022, reward_prog: TOKEN };
+            let kp = c.wallet();
+            let pos = c.fresh(POS_SIZE, &c.prog.clone());
+            let res = match c.ata_try(&m, &kp.pubkey()) {
+                Ok(t) => { c.give(&t, 1_000); stake(c, &f, &User { kp, stake_tok: t, reward_tok: t, pos }, 10) }
+                Err(e) => Err(format!("no account: {e}")),
+            };
+            let vault_len = c.data(&sv2).len();
+            if opened.is_ok() {
+                r.refused(&format!("hostile: Stake of a {name} mint (a farm opened on a {vault_len}-byte vault of it)"), res, &custom(7));
+            } else {
+                r.check(&format!("hostile: no farm opens on a vault of a {name} mint ({vault_len} bytes), and no Stake"), res.is_err(), format!("{opened:?}"));
+            }
+            r.eq(&format!("hostile: nothing of the {name} mint entered"), c.balance(&sv2), 0);
+        }
+        // against the sound farm: the hostile mint passed in place of its own
+        let ix = stake_ix(c, &Accs { pos_signs: true, mint: m, ..stake_accs(&good, &gu) }, 10);
+        r.refused(&format!("hostile: the {name} mint passed in place of the farm's"), c.send(&[ix], &[&gu.kp, &gu.pos]), &custom(7));
+    }
+
+    // every extension number, as a mint account's bytes: the farm's own mint with one entry of that type appended.
+    // 18 to 23 pass the farm's check (the token program then refuses the account, which is not the vault's mint);
+    // everything else is refused by the farm itself, before any call.
+    let base = { let mut d = c.data(&plain); d.resize(165, 0); d.push(1); d };
+    let with = |entries: &[(u16, usize)]| { let mut d = base.clone(); for (t, l) in entries { d.extend_from_slice(&t.to_le_bytes()); d.extend_from_slice(&(*l as u16).to_le_bytes()); d.resize(d.len() + l, 0); } d };
+    let try_mint = |c: &mut Chain, d: Vec<u8>| { let m = c.put(d, &TOKEN_2022); let ix = stake_ix(c, &Accs { pos_signs: true, mint: m, ..stake_accs(&good, &gu) }, 10); c.send(&[ix], &[&gu.kp, &gu.pos]) };
+    let (mut refused, mut passed) = (vec![], vec![]);
+    for t in (1u16..=64).chain([255, 256, 4096, 65533, 65534, 65535]) {
+        let res = try_mint(c, with(&[(t, 8)]));
+        if res.as_ref().err().is_some_and(|e| e.contains(&custom(7))) { refused.push(t) } else if res.is_err() { passed.push(t) } else { passed.push(0) }
+    }
+    r.eq("every extension number: exactly 18 to 23 pass the farm's check", passed, vec![18, 19, 20, 21, 22, 23]);
+    r.eq("every extension number: all the others are refused by the farm (70 numbers tried)", refused.len(), 64);
+    r.refused("a refused extension after allowed ones", try_mint(c, with(&[(18, 64), (19, 100), (14, 64)])), &custom(7));
+    r.refused("a refused extension as the seventh entry", try_mint(c, with(&[(18, 0), (19, 0), (20, 0), (21, 0), (22, 0), (23, 0), (1, 108)])), &custom(7));
+    r.refused("more than eight entries, all allowed (no real mint has an extension twice)", try_mint(c, with(&[(18, 0); 9])), &custom(7));
+    let res = try_mint(c, with(&[(18, 64), (19, 300)]));
+    r.check("allowed entries of any length pass the farm's check", res.as_ref().err().is_some_and(|e| !e.contains(&custom(7))), format!("{res:?}"));
+    // the farm's own mint account stays the only one the token program accepts
+    r.ok("the sound farm still takes a Stake of its own mint", stake(c, &good, &gu, 10));
+
+    // ---- the token program account
+    let before = (c.balance(&good.stake_vault), c.balance(&gu.stake_tok));
+    let ix = stake_ix(c, &Accs { tok_prog: TOKEN, ..stake_accs(&good, &gu) }, 10);
+    let res = c.send(&[ix], &[&gu.kp]);
+    r.check("token program: SPL Token passed for a Token-2022 token (it skips the mint check): the token program refuses, nothing moves", res.is_err() && (c.balance(&good.stake_vault), c.balance(&gu.stake_tok)) == before, format!("{res:?}"));
+    let ix = exit_ix(c, &Accs { tok_prog: TOKEN, ..stake_accs(&good, &gu) });
+    let res = c.send(&[ix], &[&gu.kp]);
+    r.check("token program: the same on Exit", res.is_err() && (c.balance(&good.stake_vault), c.balance(&gu.stake_tok)) == before, format!("{res:?}"));
+    let look = c.put(c.account(&TOKEN_2022).data, &c.account(&TOKEN_2022).owner);
+    let ix = stake_ix(c, &Accs { tok_prog: look, ..stake_accs(&good, &gu) }, 10);
+    r.refused("token program: an account with Token-2022's data under another address", c.send(&[ix], &[&gu.kp]), "IncorrectProgramId");
+    let mut near = TOKEN_2022.to_bytes();
+    near[31] ^= 1;
+    let ix = stake_ix(c, &Accs { tok_prog: Address::from(near), ..stake_accs(&good, &gu) }, 10);
+    r.refused("token program: an address one bit from Token-2022's", c.send(&[ix], &[&gu.kp]), "IncorrectProgramId");
+    // a fee mint with SPL Token named as its program: the mint check is skipped, and SPL Token cannot move it
+    if let Ok(m) = c.mint_ext(4 + 108, &[ext_init(26, &[&fee])]) {
+        let kp = c.wallet();
+        if let Ok(t) = c.ata_try(&m, &kp.pubkey()) {
+            c.give(&t, 1_000);
+            let pos = c.fresh(POS_SIZE, &c.prog.clone());
+            let ix = stake_ix(c, &Accs { pos: pos.pubkey(), user: kp.pubkey(), user_tok: t, mint: m, tok_prog: TOKEN, pos_signs: true, ..stake_accs(&good, &gu) }, 10);
+            let res = c.send(&[ix], &[&kp, &pos]);
+            r.check("token program: a fee mint's tokens offered with SPL Token as the program", res.is_err() && c.balance(&t) == 1_000, format!("{res:?}"));
+        }
+    }
+
+    // ---- the mint and its extension made in the same transaction as the Open
+    let m = Address::new_unique();
+    c.svm.set_account(m, Account { lamports: SOL, data: vec![0; 166 + 68], owner: TOKEN_2022, ..Default::default() }).unwrap();
+    let farm = c.fresh(FARM_SIZE, &c.prog.clone());
+    let (auth, bump) = authority(c, &farm.pubkey());
+    let funder = c.wallet();
+    let sv = c.token_account(&spl, &auth);
+    let (rv, ft) = (Address::new_unique(), Address::new_unique());
+    for a in [rv, ft] { c.svm.set_account(a, Account { lamports: SOL, data: vec![0; 166 + 4 + 1], owner: TOKEN_2022, ..Default::default() }).unwrap(); }
+    let t22 = |accounts: Vec<AccountMeta>, data: Vec<u8>| Instruction { program_id: TOKEN_2022, accounts, data };
+    let mut init = vec![20u8, 6];
+    init.extend_from_slice(pk.as_ref());
+    init.push(0);
+    let p2 = next(c);
+    let ixs = vec![
+        t22(vec![meta(m, false, true)], ext_init(36, &[pk.as_ref(), two.as_ref()])),
+        t22(vec![meta(m, false, true)], init),
+        t22(vec![meta(rv, false, true), meta(m, false, false)], [vec![18u8], auth.as_ref().to_vec()].concat()),
+        t22(vec![meta(ft, false, true), meta(m, false, false)], [vec![18u8], funder.pubkey().as_ref().to_vec()].concat()),
+        t22(vec![meta(m, false, true), meta(ft, false, true), meta(pk, true, false)], [vec![7u8], p2.budget().to_le_bytes().to_vec()].concat()),
+        open_ix(c, &farm.pubkey(), &funder.pubkey(), &ft, &rv, &m, &auth, &TOKEN_2022, &sv, bump, p2),
+    ];
+    let res = c.send(&ixs, &[&farm, &funder]);
+    r.check("same transaction: a hook mint made, funded and offered to Open in one transaction is refused (error 7 at the sixth instruction)",
+        res.as_ref().err().is_some_and(|e| e.contains("InstructionError(5, Custom(7))")), format!("{res:?}"));
+
+    // ---- token accounts with extensions
+    // a vault: 165 bytes, or 170 with immutable owner; nothing else
+    let vp = next(c);
+    let o = prepare(c, &plain, &spl, vp);
+    let try_vault = |c: &mut Chain, v: Address| { let mut ix = o.ix(c); ix.accounts[7] = meta(v, false, false); c.send(&[ix], &[&o.farm, &o.funder]) };
+    let acct = |c: &Chain, extra: &[u8]| { let mut d = c.data(&o.stake_vault); d.extend_from_slice(extra); d };
+    for (what, extra) in [
+        ("with required memos (171 bytes)", vec![2u8, 8, 0, 1, 0, 1]),
+        ("with a CPI guard (171 bytes)", vec![2, 11, 0, 1, 0, 1]),
+        ("of 170 bytes whose one extension is not immutable owner (non-transferable account)", vec![2, 13, 0, 0, 0]),
+        ("of 170 bytes whose one extension is a pausable account", vec![2, 27, 0, 0, 0]),
+        ("of 170 bytes with an unused entry", vec![2, 0, 0, 0, 0]),
+        ("of 170 bytes marked as a mint", vec![1, 7, 0, 0, 0]),
+        ("with immutable owner and a transfer-fee amount (182 bytes)", vec![2, 7, 0, 0, 0, 2, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        ("of 166 bytes", vec![2]),
+    ] {
+        let d = acct(c, &extra);
+        let v = c.put(d, &TOKEN_2022);
+        r.refused(&format!("vault: a Token-2022 account {what}"), try_vault(c, v), &custom(5));
+    }
+    let d = acct(c, &[2, 7, 0, 0, 0]);
+    let v = c.put(d, &SYSTEM);
+    r.refused("vault: a 170-byte account of another program", try_vault(c, v), &custom(5));
+    let v = c.ata(&plain, &o.auth);
+    r.eq("vault: the authority's associated token account is 170 bytes with immutable owner", (c.data(&v).len(), c.exts(&v)), (170, vec![7]));
+    r.ok("vault: it is accepted", try_vault(c, v));
+
+    // a user's accounts: any extension; one that makes the token program refuse blocks only that user's instruction
+    let f = Farm { stake_vault: v, ..o.farm() };
+    let u = make_user(c, &f, 10_000);
+    let other = make_user(c, &f, 10_000);
+    c.set_slot(vp.start);
+    let realloc = |c: &mut Chain, a: Address, owner: &Keypair, ext: u16, enable: u8| {
+        let pk = c.payer.pubkey();
+        c.send(&[t22(vec![meta(a, false, true), meta(pk, true, true), meta(SYSTEM, false, false), meta(owner.pubkey(), true, false)], [vec![29u8], ext.to_le_bytes().to_vec()].concat()),
+            t22(vec![meta(a, false, true), meta(owner.pubkey(), true, false)], vec![enable, 0])], &[owner])
+    };
+    r.ok("user: both stake", stake(c, &f, &u, 4_000).and(stake(c, &f, &other, 4_000)));
+    // required memos on the account an Exit pays to
+    let memo = c.token_account(&plain, &u.kp.pubkey());
+    if r.ok("user: an account with required incoming memos (made by the real program)", realloc(c, memo, &u.kp, 8, 30)) {
+        r.eq("user: it carries extension 8", c.exts(&memo), vec![8]);
+        let ix = exit_ix(c, &Accs { user_tok: memo, ..stake_accs(&f, &u) });
+        let res = c.send(&[ix], &[&u.kp]);
+        r.check("user: an Exit to it is refused by the token program; the stake stays", res.is_err() && c.u64_at(&u.pos.pubkey(), 72) == 4_000, format!("{res:?}"));
+        r.check("user: another user's Exit is not affected", exit(c, &f, &other).is_ok(), String::new());
+        let b = c.balance(&u.stake_tok);
+        r.check("user: the same user's Exit to a plain account returns the stake", exit(c, &f, &u).is_ok() && c.balance(&u.stake_tok) == b + 4_000, String::new());
+    }
+    // a CPI guard on the account a Stake takes from
+    let guarded = c.token_account(&plain, &u.kp.pubkey());
+    c.give(&guarded, 500);
+    if r.ok("user: an account with a CPI guard (made by the real program)", realloc(c, guarded, &u.kp, 11, 34)) {
+        r.eq("user: it carries extension 11", c.exts(&guarded), vec![11]);
+        let ix = stake_ix(c, &Accs { user_tok: guarded, ..stake_accs(&f, &u) }, 100);
+        let res = c.send(&[ix], &[&u.kp]);
+        r.check("user: a Stake from it is refused by the token program; nothing moves", res.is_err() && c.balance(&guarded) == 500, format!("{res:?}"));
+        r.ok("user: a Stake from a plain account goes through", stake(c, &f, &u, 100));
+        let ix = exit_ix(c, &Accs { user_tok: guarded, ..stake_accs(&f, &u) });
+        let res = c.send(&[ix], &[&u.kp]);
+        r.check("user: an Exit to the guarded account pays it (a guard does not refuse incoming tokens)", res.is_ok() && c.balance(&guarded) == 600, format!("{res:?} {}", c.balance(&guarded)));
+    }
+    // a record of the program in place of the account to pay
+    let ix = exit_ix(c, &Accs { user_tok: other.pos.pubkey(), ..stake_accs(&f, &u) });
+    r.refused("user: a position record as the account to pay", c.send(&[ix], &[&u.kp]), "InvalidAccountData");
+    let ix = exit_ix(c, &Accs { user_tok: f.key, ..stake_accs(&f, &u) });
+    let res = c.send(&[ix], &[&u.kp]);
+    r.check("user: the farm record as the account to pay", res.is_err(), format!("{res:?}"));
 }
