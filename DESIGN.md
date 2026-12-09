@@ -1,4 +1,8 @@
-# Lean Proof Market: design (v1)
+# Lean Farms: design (v1)
+
+Lean Farms is one product with two parts: a **directory** of Solana programs ranked by what is proven about them
+(§9, the front page), and the **proof bounties** that pay for those proofs (§1 to §7; first built under the name
+Lean Proof Market, which on-chain strings, signed-record prefixes, file formats and service names keep).
 
 Protocols pay for proofs. A sponsor freezes an invariant of its Solana program as a Lean statement, escrows SOL or
 $LEAN on chain, and anyone who proves the statement gets paid. An automatic checker builds each submitted proof in a
@@ -10,7 +14,7 @@ and on devnet (M3: 50 checks; addresses in `devnet.json`). Not yet: the adversar
 encodings, hashes, the checker's formats and API) as they are on `main`. Where the build differs from the first
 design, the text below says what was built and why (marked *As built*).
 
-Repository: `MidTermDev/lean-proof-market`. App: `proofs.leanclient.app` (not deployed yet). Devnet first; mainnet
+Repository: `MidTermDev/lean-farms` (until 2026-12-09 `lean-proof-market`). App: `farms.leanclient.app` (and `proofs.leanclient.app`, the same app). Devnet first; mainnet
 later, deployed from a fresh wallet the owner funds.
 
 ---
@@ -990,6 +994,7 @@ never crash-test production.
 | GET | `/api/logs/:hash` | build and check logs |
 | GET | `/api/archives/:sha256` | an archive, once its bounty is closed |
 | GET | `/api/treasury` | fee vault balance, buybacks, treasury $LEAN, treasury bounties |
+| GET, POST | `/api/programs`, `/api/programs/:address` | the directory of programs (§9.6) |
 | POST | `/api/rpc` | whitelist relay for the page (mainnet's public RPC refuses browser origins), passing only the market's and treasury's instructions and the transfers the page sends |
 
 ### 5.4 Checker API (internal, bearer token, build host and signer only)
@@ -1011,7 +1016,8 @@ repository root.
 
 ### 5.5 Pages
 
-* **Browse**: open, awarded and closed bounties; filters by token, program, campaign; reward, expiry, flags.
+* **Directory** and **Program**: §9.6 (the front page since 2026-12-09).
+* **Browse** (`#bounties`): open, awarded and closed bounties; filters by token, program, campaign; reward, expiry, flags.
 * **Bounty**: the statement (source with the kernel's print beside it), preflight flags and sanity badges, program id
   with build-match status and verified-build status (OtterSec's API, as leanclient.app/verify does), reward and top-up,
   countdowns (expiry, grace, veto window), submissions (index, payee, time, status), verdict and log links,
@@ -1261,6 +1267,274 @@ the owner to fund; the owner deploys; verify both programs with Lean Verify and 
 (official) and the treasury config with the real AMM, pool and $LEAN accounts; set the admin, treasury authority and
 upgrade authority to the multisig; fresh checker and buyback keys; app to `proofs.leanclient.app`; no deployment details
 in README files unless the owner asks.
+
+---
+
+## 9. The directory of programs
+
+Lean Farms' front page. Anyone lists a program's address; for every listed program the backend reads three facts,
+keeps reading them, and ranks the rows by them. Nothing on it is an opinion: each fact is a read of the chain or a
+record the checker signed, shown with where it came from. It is designed against a hostile project (§9.9): one
+that wants a top row for a program with a hidden drain, and controls everything a project can control. Built 2026-12-09 (`server/programdata.mjs`,
+`server/programs.mjs`, `checker/standards.mjs`, `checker/inside/Standard.lean`, the app's `#`, `#p/<address>`).
+
+### 9.1 Listing
+
+`POST /api/programs` with JSON `{address, cluster: "mainnet-beta" | "devnet", name?, url?, description?}`. Open to
+anyone; **listing runs no code** (an address is read from the chain, nothing is built). The backend reads the
+account now and lists it only if it is an executable program of a known loader on that cluster; the row is kept as a
+`prog` line of `state.jsonl`. Listing the same address again changes nothing (the first listing's texts stay).
+
+* Limits: a 4 KB body; 8 attempts in ten minutes from one address (each attempt costs reads of a public node), 120
+  accepted listings an hour from everyone, `PROGRAMS_MAX` rows (2,000).
+* The lister's texts are shown, so they are cleaned (one line, NFC, no control, bidirectional or zero-width
+  characters; name ≤ 48 characters of plain ASCII, so that no look-alike letter passes for another name; description
+  ≤ 280 characters; the link must be `https` with a host and no credentials) and rendered as text. They are inputs of
+  nothing: the row's identity is the address, which leads every row and page, and the name follows in quotes marked
+  *self-described*. Two rows may carry the same name; they cannot carry the same address. A name or description with a claim word (audited, safe, guaranteed, risk free, verified,
+  official, certified, …) is refused: the page states facts, and a lister's text stands beside them. The program
+  page labels these texts "from whoever listed it, not checked".
+* The owner can hide a row or replace its texts: `PUT /internal/programs` (bearer token) with `{address, cluster,
+  hidden?, name?, url?, description?}`, kept as `progset` lines. A hidden address cannot be listed again.
+
+### 9.2 Fact one: frozen
+
+Read from the program's own accounts (`server/programdata.mjs`, `factsOf`):
+
+| Loader (the account's owner) | Reading |
+|---|---|
+| upgradeable loader | the program account (tag 2) names its program-data account; that account's header is a 4-byte tag (3), the slot of the last deployment (8 bytes), an option byte and 32 bytes of upgrade authority, and the code follows at byte 45. **Frozen** when the option byte is 0 (no authority); **upgradeable** with the authority's address otherwise; **closed** when the program-data account is gone, of another owner or emptied |
+| loader v1, v2 | **frozen**: these loaders have no upgrade instruction (the code is the program account's data) |
+| loader v4 | header: slot (8), authority or next version (32), status (8). Finalized is **frozen**, deployed is **upgradeable**, retracted is **unknown**. Written from the loader's published layout and tested on made-up accounts only: no v4 program was at hand |
+| native loader | **unknown** ("built into the validator: it changes with the cluster's software") |
+| anything else, or not executable | not a program: not listed; a listed one that stops being a program reads **unknown** |
+
+"Unknown" is never rounded to frozen. The row shows the authority, the last-deploy slot, the loader, and the time
+and slot of the reading.
+
+### 9.3 Fact two: build match, and stale proofs
+
+The rule is §3.3's, in one place for the checker's preflight and the directory (`digestsMatch`, `bytesMatch`,
+`chainMatch` in `server/programdata.mjs`; `checker/sign.mjs` imports it): the program's bytes on chain are the
+pinned `program.so` followed by zeros only. The backend keeps no chain bytes: of the code it keeps the sha256 with
+trailing zeros trimmed, the trimmed length and the stored size, and compares those with the same three numbers of
+each statement package's `program.so` (which it has, from the upload). Equal hash, equal trimmed length and a stored
+size at least the file's is exactly "the file, then zeros".
+
+Every bytecode property is compared with the code as last read. When they differ the property is **stale**: the
+program was upgraded since, or never ran that build. A stale property is shown, marked, and does not count. The
+program-level verdict is `match` (every proven bytecode property is of the code on chain; or nothing is proven and
+a posted statement's build is on chain), `stale`, `differs` (builds are pinned, none proven, none on chain) or
+`none`.
+
+**Reading.** On listing, then again every `PROGRAMS_REFRESH` seconds (600) per program, one program at a time, the
+stalest first. The first read of a program is 64 bytes; the code is read whole only when the last-deploy slot or the
+program-data address changed (code changes only by a deployment, which sets the slot), and then the header is taken
+from that same read. The facts are kept with `read_at` and `read_slot` (`pfact` lines: written when a fact changed,
+otherwise every six hours). The market's own cluster is read through its RPC node; the other cluster through a
+second, read-only client (`MAINNET_RPC_URL` or `DEVNET_RPC_URL`, the public endpoint by default) that is sent
+account reads and `getSlot` and nothing else: no wallet, no transaction, no secret. Rate limits are retried with
+backoff (`rpcClient`), and a cluster whose node keeps failing waits, doubling up to ten minutes; visitors' requests
+never reach a node (they are answered from the kept facts; the list is derived at most every five seconds).
+
+### 9.4 Fact three: proven properties, and the standard's slots
+
+A property of a listed program is: a signed `check` record with result `accepted`, of a bounty whose on-chain
+`program_id` is the program, whose statement has a signed preflight with result `ok`. One per statement. Records
+are the market's cluster's: a program listed on the other cluster has none, whatever shares its address. Each
+property carries its statement hash, title, level (bytecode: the statement pins a `program.so`; model-level
+otherwise), the preflight's flags, its build verdict (§9.3) and the hashes of both records, which the page links.
+A property **counts** when its preflight raised neither `TRIVIAL` nor `REFUTED` and, at bytecode level, its build
+is on chain.
+
+Binding a property to a program by the bounty's `program_id` alone would let anyone post a statement about some
+other code under a program's address. For a bytecode statement the build match closes that (the proof counts only
+if the program runs the pinned bytes). A model-level statement has no such binding, which is why it is labelled,
+ranks below bytecode and never fills a slot towards the top tier.
+
+**Standard slots.** The Farm Safety Standard v1 is a fixed list of five properties (P1 no admin path, P2 custody,
+P3 solvency, P4 exit, P5 rewards bounded), stated once as Lean definitions over an adapter a protocol supplies. A
+badge must mean the standard's statement and not a statement named after it, so preflight tags a record
+`"standard": "farm-safety-v1", "slot": "P3"` only when both of these hold:
+
+* (a) **The files.** The package carries the standard's files, each byte for byte the pinned one, and nothing else
+  in the standard's folder (`checker/standards.json`: package path → sha256; `standards.mjs` `candidates`, on the
+  package's bytes, in trusted Node code). The pinned files import only the environment's modules and each other
+  (checked when they are pinned), so what they define is fixed by their bytes and the environment.
+* (b) **The application.** `Bounty.Target`'s value, as elaborated, is an application whose head is the slot's
+  constant (`FarmSafety.P3`), that constant is declared by one of the pinned files' modules, and, when the package
+  pins a `program.so`, the standard's build argument is the constant `Spec.Built.prog` of module `Bounty.Built`
+  (the definition the sandbox generates from `program.so`). This is read by checker code inside the sandbox
+  (`checker/inside/Standard.lean`), not by searching text: once from the built library, which knows the module
+  that declares each constant (written to a file of its own, `standard.json`, not to the build log, where compiler
+  messages could imitate a line), and once more by the signer from the export the two kernels accepted (the head
+  and argument names again). Names are compared as lists of components, so `«FarmSafety.P3»` is not
+  `FarmSafety.P3`. Both readings must agree.
+
+So none of these gets a slot (each is a corpus statement, `checker/corpus/statements/std-forged-*`, and a case of
+`checker/test/api.mjs`): the standard's folder with a changed file; the pinned files carried unchanged and unused
+while another module of the package declares `FarmSafety.P3`; the standard's property inside a larger statement
+(`P3 … ∨ True`); the slot applied to a program that is not the pinned build. A package that has files in the
+standard's folder and earns no slot is flagged `STANDARD_NOT_RECOGNISED`. What the mechanism does not judge is the
+adapter: a protocol that tells the standard the wrong vault has proven the standard's statement about the wrong
+account. The page links every slot to its statement for that reason, and the `TRIVIAL` probe still applies.
+
+**The adapter.** The standard's statements are about whatever the protocol's adapter points them at (which
+account is the vault, how a position is read), and a hostile project will choose a degenerate one. The checker
+cannot judge an adapter, so three things are done. A tagged record carries `adapter`: the sha256 over the slot's
+arguments other than the build (each the name of a constant and the module declaring it) and over the package's Lean
+files that are neither the standard's nor generated (`adapterHash`); `Bounty.lean`, which differs from slot to slot,
+is left out only when every argument is a constant declared in another file, so that five statements over one
+adapter file have one hash, and an adapter written in place has a hash of its own. The top tier requires all five
+slots under one adapter hash (§9.5): custody of one vault and solvency of another is not the standard of anything.
+And the program page shows the adapter's files in full, with the hash, above everything else it derives.
+
+A tagged preflight record has three more keys, `standard`, `slot` and `adapter`, after `chain_match`
+(`PREFLIGHT_KEYS_STD`); every other record is byte for byte as before, and no existing rule changed: the file
+rules, the lint and the allow-list are as in §3.2 and §3.11 (the standard's files are sponsor files like any other,
+under `Bounty/`, and must pass the lint).
+
+**Pinning.** Until the standard's files are pinned, `farm-safety-v1` has `"files": {}` and nothing can fill a slot
+(the page says so). When the files exist (in this repository under `standard/FarmSafety/`):
+
+```
+node checker/standards.mjs pin farm-safety-v1 standard/FarmSafety
+```
+
+This copies the `.lean` files as a package carries them (`Bounty/FarmSafety/…`, their imports of `FarmSafety.…`
+rewritten to `Bounty.FarmSafety.…`) to `checker/standards/farm-safety-v1/`, refuses them if the statement lint
+would refuse a package carrying them or if they import anything of `Bounty` outside themselves, and writes their
+hashes into `checker/standards.json`. Then: check that the slot constants (`FarmSafety.P1` … `P5`) and the build
+argument (`"build": {"arg": 0, "const": "Spec.Built.prog"}`: the position of the program among the slot's explicit
+and implicit arguments) in `standards.json` are the standard's, and set `"arity"` to the number of arguments if all
+slots take the same; commit `checker/standards.json` and `checker/standards/`; run `node checker/test/corpus.mjs`;
+install the checker at that commit (`deploy/install.sh <commit>`) and redeploy the backend (it reads the titles and
+whether the standard is pinned from the same file). A sponsor then copies `checker/standards/farm-safety-v1/Bounty/`
+into the package unchanged; `node checker/standards.mjs carried PACKAGE` says whether the file rule holds.
+Tests use a stand-in standard (`checker/corpus/standards.json`, `LPM_STANDARDS`), never the production file.
+
+### 9.5 Tiers and order
+
+One pure function, `tierOf` (`server/programs.mjs`), from the frozen fact and the properties; it sees no bounty and
+no amount.
+
+| Tier | When |
+|---|---|
+| **Pure** | frozen, and each of the five slots has a counting property at bytecode level (so: build match), all five under one adapter hash. A model-level property never fills a slot towards it |
+| **Frozen, partly proven** | frozen, and at least one property counts |
+| **Proven, upgradeable** | at least one property counts, and the code can still be replaced (or that is not known) |
+| **Listed, unproven** | nothing counts (nothing proven, or only stale or flagged proofs), or the program is closed |
+
+Within a tier (`compareRows`): more slots at bytecode level, more slots at any level, more bytecode properties,
+more model-level ones, fewer flagged statements. Only then, to break ties: the SOL in the program's open bounties,
+the $LEAN, the older listing, the address. Mutation-kill scores (the invariant-bounty proposal) will slot in before the tie-breakers.
+
+### 9.6 API and pages
+
+| Method | Path | What |
+|---|---|---|
+| GET | `/api/programs` | `{programs, standard, cluster, clusters, read_every}`: the rows in order, each with its texts, `facts` (`frozen`, `authority`, `last_deploy_slot`, `loader`, `programdata`, `code_sha256`, `code_length`, `read_at`, `read_slot`, `note`), `build_match`, `tier`, `slots` (per slot: level and record), `counts`, `open_bounties`, `escrow`, `records_here` |
+| GET | `/api/programs/:address?cluster=` | one row with `properties` (statement, standard, slot, title, level, flags, build verdict, both record hashes, bounty), `builds` and `bounties`; `also`: the other cluster if the address is listed on both; 404 `{listed: false}` |
+| POST | `/api/programs` | §9.1 |
+| POST | `/api/programs/:address/mints` | `{cluster, mint}`: names a token mint for a listed program (§9.9); it must be a mint of SPL Token or Token-2022 on that cluster; at most eight per program |
+
+* **Directory** (`#`, the front page): the ranked rows (tier, frozen, build match, the five slots, open bounties and
+  escrow, cluster, "devnet beta" on devnet rows), the unproven rows folded under the proven ones, "How to read
+  this" (`#read`), the listing form (`#list`).
+* **Program** (`#p/<address>`, `#p/<address>/<cluster>`): the three facts each with the time and slot of its
+  reading, every property with its level, flags, stale mark and links to its statement, its signed check record
+  and its signed preflight, the slots not proven, the program's bounties and "Fund a proof". An address that is not
+  listed offers to list it.
+* `#farm/<address>` is kept for the reference farm's own app (stake, claim, exit), which comes with the farm.
+* The proof bounties keep their pages (`#bounties`, `#b/<bounty>`, `#post`, `#mine`, `#checker`, `#treasury`); a
+  bounty's page links its program's row.
+
+### 9.7 Wording
+
+The directory says what is proven and under which assumptions, and nothing about whether a protocol is good to
+use. It never calls a protocol audited, safe, guaranteed or free of risk; the top tier is named "Pure". "How to
+read this" explains frozen, build match, the slots and the tiers in plain words, links the three assumptions every
+bytecode proof rests on (the kit's sBPF model, its token call specifications, the runtime's behaviour at a
+cross-program call), and says what no proof here covers: price risk, the tokens themselves, other programs, front
+ends, keys, the validator software. Listers' texts are filtered for the same words (§9.1). A browser test
+(`web/test/shots.mjs`) reads the rendered directory for them.
+
+### 9.8 Tests
+
+Besides what follows, every case of §9.9's table is a test.
+
+`server/test/run.mjs`: the program-data parser (frozen, upgradeable, closed, wrong tag, short), the loaders (v1,
+v2, v4 in its three states, native, not a program), the build-match rule (zeros, a changed byte, a build that ends
+in zeros), the reader (the saved large read, an upgrade), tiers and order, listers' texts, and the backend on the
+fixture chain with a second fake node as the other cluster: listing and its refusals, the three facts, a pure row,
+cluster separation, an upgrade turning a proof stale and the row to unproven (and back), a closed program, the
+limits, the owner's route, CORS, a restart from the volume. `checker/test/api.mjs` and `checker/test/corpus.mjs`:
+standard recognition with the stand-in standard, the forged packages, the unpinned case, the adapter hash.
+
+### 9.9 Threat model: the listed project is the attacker
+
+Assume the project behind a row is a capable, well-funded attacker who wants the top tier for a program with a
+hidden way to take deposits. It writes the program, the statement packages, the listing, and can pay for proofs; it
+does not hold the checker key and cannot change what the chain says. The directory's answer to "is this row's tier
+earned" must not depend on anything that project supplies.
+
+**What feeds a tier.** Accounts the backend read itself (§9.2, §9.3, re-read on a timer) and records the checker
+signed (§9.4). `tierOf` takes the frozen fact and the properties and nothing else; the name, description, link, a
+statement's title or README, and whatever a package calls itself are never read by it.
+
+| The project tries | What happens | Test |
+|---|---|---|
+| a famous or reassuring name, a description that claims proofs, extra fields (`tier`, `slots`, `facts`) in the listing | texts are *self-described*; claim words and non-ASCII names are refused; unknown fields are ignored; the tier is unchanged | run.mjs "hostile: a famous name…", "listing texts…" |
+| a second row that looks like an honest program's | the address leads the row; the copy sits in its own tier (unproven) | shots.mjs "every row leads with its address…" |
+| proofs of a clean build, a drain deployed | build match fails: every property stale, the row unproven | run.mjs "hostile: a frozen program with other code…" |
+| proofs, then an upgrade | stale at the next reading; an upgradeable program is never above the third tier anyway | run.mjs "stale: after an upgrade…" |
+| a package named after the standard: changed file, shadowing module, wrapped statement, another program in place of the build | no slot (`STANDARD_NOT_RECOGNISED`) | corpus `std-forged-*`, api.mjs |
+| a record tagged with another standard, or a slot name outside the list | a custom property, no slot | run.mjs "hostile: P3's record tagged with another standard" |
+| a statement that is trivially true, or refuted | flagged by the preflight; does not count | run.mjs "hostile: P4's statement flagged TRIVIAL" |
+| model-level proofs of all five slots | never Pure | run.mjs "hostile: P2 proven at model level only", "all five at model level" |
+| different adapters for different slots | not Pure; the row says "slots use different adapters" | run.mjs "hostile: P5 proven with another adapter" |
+| a bounty that names someone else's program for its own statement | bytecode: counts only if that program runs the pinned bytes; model-level: labelled, never fills a slot towards Pure | §9.4 |
+| the same address on the other cluster | no records cross clusters | run.mjs "the mainnet program at the devnet AMM's address…" |
+| a forged or replayed record | only records signed by the checker in force and chained are stored (§5.4) | run.mjs (checker API) |
+
+**"Frozen" is about the program's own code.** A frozen program can still be affected from outside, so the program
+page also reads and shows, as chain facts with their time:
+
+* **Programs named in the code.** Whenever the code is read it is scanned (`scanBuild`): does it make
+  cross-program calls (the system call's symbol or number), and which addresses of well-known programs (SPL Token,
+  Token-2022, the associated-token program, Memo, Stake, Metaplex metadata) and of other listed programs appear
+  among its bytes. Each one found is read like a listed program (frozen, upgradeable and by whom, unknown). A
+  frozen program that names upgradeable code carries the warning `names_upgradeable_program` on its row.
+* **Token mints.** For a mint named for the program (`POST /api/programs/:address/mints`, by anyone): its mint
+  authority, its freeze authority (which can freeze a vault holding the token: shown as a red flag), its token
+  program, and under Token-2022 its extensions, the ones that let someone else take, block or shrink a holding
+  marked (permanent delegate, transfer hook, transfer fee, pausable, default account state, non-transferable, mint
+  close authority).
+
+These do **not** move the tier, and the page says so. Blocking Pure on them would need a mechanical link from the
+proofs to "this is the stake mint" or "this is every program the code can call", and there is none today: the scan
+sees constants, not addresses computed at run time, and the mints are named by visitors (so a project can omit one,
+and a rival can name an irrelevant one; the page labels the list as the namer's word, and it puts no warning on the
+row). The standard can close this from the inside (a slot whose statement fixes the token program and bounds what
+any callee can do); the directory will then have it as a proven property rather than a scan.
+
+**What a hostile project can still do to look better than it is** (each is said on the page, under "How to read
+this"):
+
+1. Choose an adapter that leaves the real funds out. The proofs are then true and beside the point. Mitigation:
+   the adapter in full on the page, one adapter for all five slots. Not decided mechanically; the standard's own
+   definitions should make a degenerate adapter unprovable (for example by requiring the vault to be the account
+   the program's transfers debit).
+2. Hide a call target computed at run time, or rely on a token with a freeze authority or a Token-2022 extension
+   that nobody named on the page.
+3. Rely on what the model leaves out: compute limits, the validator, anything the sBPF model, the token
+   specification or the CPI assumptions get wrong.
+4. Pay for a custom property with a reassuring title. It shows as a custom property in the sponsor's words, ranks
+   below any standard slot, and never reaches the top tier; its title is still sponsor text.
+5. Compromise the checker (its key, or the sandbox on the shared devnet host: §3.10, §6.1). The watchdog and the
+   public record log make that visible; they do not prevent a wrong record from being shown until someone looks.
+6. Be listed under a trusted name before the real project is. The name is self-described; the address is the
+   identity; the owner can hide a row.
 
 ---
 

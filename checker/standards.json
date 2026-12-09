@@ -1,0 +1,38 @@
+{
+ "farm-safety-v1": {
+  "title": "Farm Safety Standard v1",
+  "dir": "Bounty/FarmSafety",
+  "files": {},
+  "build": {
+   "arg": 0,
+   "const": "Spec.Built.prog"
+  },
+  "slots": {
+   "P1": {
+    "const": "FarmSafety.P1",
+    "title": "No admin path",
+    "text": "No instruction moves user funds or changes parameters by a privileged key."
+   },
+   "P2": {
+    "const": "FarmSafety.P2",
+    "title": "Custody",
+    "text": "Stake leaves the vault only to its depositor, signed by them, and at most their stake."
+   },
+   "P3": {
+    "const": "FarmSafety.P3",
+    "title": "Solvency",
+    "text": "The vault's balance is at least the total owed, and every instruction keeps it so."
+   },
+   "P4": {
+    "const": "FarmSafety.P4",
+    "title": "Exit",
+    "text": "Withdrawing principal does not depend on the reward arithmetic."
+   },
+   "P5": {
+    "const": "FarmSafety.P5",
+    "title": "Rewards bounded",
+    "text": "Rewards paid never exceed what was funded."
+   }
+  }
+ }
+}

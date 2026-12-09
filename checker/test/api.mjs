@@ -146,5 +146,61 @@ expect('allow-list: a listed wallet\'s submission is built (exit code 0)', resul
 queue.sign.length = 0; queue.sign.push({ ...j1, ...results[`export:${j1.id}`] });
 await run('sign.mjs', 'serve');
 expect('allow-list: and checked: an accepted record', results[j1.id]?.record?.result === 'accepted' && results[j1.id].record.index === 1 && C.verifySigned(results[j1.id]));
+
+// ---- standard statements (DESIGN.md §9.4): the stand-in standard of corpus/standards.json ----
+{
+  const Std = await import('../standards.mjs');
+  const cfgStd = JSON.parse(readFileSync(join(root, 'corpus/standards.json'), 'utf8')), demo = cfgStd['demo-std-v0'];
+  const pkgOf = (name) => C.dirFiles(join(root, 'corpus/statements', name));
+  // the file rule, on bytes
+  expect('standard: a package with the pinned files unchanged carries the standard', Std.candidates(pkgOf('std-bytecode'), cfgStd).carried.join() === 'demo-std-v0');
+  expect('standard: one changed file in the standard\'s folder: named, not carried', (() => { const c = Std.candidates(pkgOf('std-forged-files'), cfgStd); return c.named.join() === 'demo-std-v0' && c.carried.length === 0; })());
+  expect('standard: an extra file in the standard\'s folder, or a missing one: not carried', Std.candidates([...pkgOf('std-model'), { path: 'Bounty/DemoStd/Extra.lean', data: Buffer.from('') }], cfgStd).carried.length === 0 &&
+    Std.candidates(pkgOf('std-model').filter((f) => f.path !== 'Bounty/DemoStd/Defs.lean'), cfgStd).carried.length === 0);
+  expect('standard: a standard with no pinned file is carried by nothing (farm-safety-v1 until its files are pinned)', (() => {
+    const real = JSON.parse(readFileSync(join(root, 'standards.json'), 'utf8')), s = real['farm-safety-v1'];
+    const c = Std.candidates([{ path: 'Bounty/FarmSafety/Spec.lean', data: Buffer.from('def FarmSafety.P1 : Prop := True\n') }], real);
+    return Object.keys(s.files).length > 0 || (c.named.join() === 'farm-safety-v1' && c.carried.length === 0);
+  })());
+  // the application rule, on the sandbox's two reports
+  const rep = (head, mod, args) => ({ head, head_module: mod, args });
+  const prog = { const: ['Spec', 'Built', 'prog'], module: ['Bounty', 'Built'] }, other = { const: null, module: null };
+  const good = rep(['DemoStd', 'S2'], ['Bounty', 'DemoStd', 'Slots'], [prog, other]), x = (r) => ({ ...r, head_module: null, args: r.args.map((a) => ({ ...a, module: null })) });
+  expect('standard: the slot\'s constant from a pinned module, applied to the generated build: the slot', Std.slotOf(demo, good, x(good), true) === 'S2' && Std.slotOf(demo, rep(['DemoStd', 'S1'], ['Bounty', 'DemoStd', 'Slots'], [other, other]), x(rep(['DemoStd', 'S1'], null, [other, other])), false) === 'S1');
+  expect('standard: the same name declared by another module: no slot', Std.slotOf(demo, { ...good, head_module: ['Bounty', 'Other'] }, x(good), true) === null);
+  expect('standard: a name that only prints alike (one component "DemoStd.S2"): no slot', Std.slotOf(demo, { ...good, head: ['DemoStd.S2'] }, x({ ...good, head: ['DemoStd.S2'] }), true) === null);
+  expect('standard: a build is pinned and the build argument is another term, or Spec.Built.prog of another module: no slot',
+    Std.slotOf(demo, rep(good.head, good.head_module, [other, other]), x(rep(good.head, null, [other, other])), true) === null &&
+    Std.slotOf(demo, rep(good.head, good.head_module, [{ ...prog, module: ['Bounty', 'Mine'] }, other]), x(good), true) === null);
+  expect('standard: the export names another head than the built library, or no report at all: no slot',
+    Std.slotOf(demo, good, x({ ...good, head: ['DemoStd', 'S1'] }), true) === null && Std.slotOf(demo, null, x(good), true) === null && Std.slotOf(demo, good, null, true) === null);
+  expect('standard: not an application of a constant, or the wrong number of arguments: no slot',
+    Std.slotOf(demo, rep(null, null, []), rep(null, null, []), false) === null && Std.slotOf(demo, rep(good.head, good.head_module, [prog]), x(rep(good.head, null, [prog])), true) === null);
+  // the adapter's hash
+  const AD = (name, args, pins = true) => Std.adapterHash(demo, pkgOf(name), rep(good.head, good.head_module, args), pins);
+  const named = { const: ['Bounty', 'Adapter', 'farm'], module: ['Bounty', 'Adapter'] }, withFile = (name, path, text) => [...pkgOf(name), { path, data: Buffer.from(text) }];
+  const adOf = (files, args) => Std.adapterHash(demo, files, rep(good.head, good.head_module, args), true);
+  const fA = withFile('std-bytecode', 'Bounty/Adapter.lean', 'def Bounty.Adapter.farm : DemoStd.Adapter := { bound := 3 }\n');
+  const otherSlot = fA.map((f) => (f.path === 'Bounty.lean' ? { ...f, data: Buffer.from(f.data.toString().replace('S2', 'S1')) } : f));
+  expect('adapter: two slots applied to the same named constant from the same files have one hash, whatever Bounty.lean says', adOf(fA, [prog, named]) === adOf(otherSlot, [prog, named]) && /^[0-9a-f]{64}$/.test(adOf(fA, [prog, named])));
+  expect('adapter: the adapter\'s file changed by one byte, another constant, or another file added: another hash',
+    adOf(withFile('std-bytecode', 'Bounty/Adapter.lean', 'def Bounty.Adapter.farm : DemoStd.Adapter := { bound := 4 }\n'), [prog, named]) !== adOf(fA, [prog, named])
+    && adOf(fA, [prog, { ...named, const: ['Bounty', 'Adapter', 'other'] }]) !== adOf(fA, [prog, named]) && adOf(withFile('std-bytecode', 'Bounty/More.lean', '-- x\n').concat(fA.slice(-1)), [prog, named]) !== adOf(fA, [prog, named]));
+  expect('adapter: an argument written in place, or declared by Bounty.lean itself, makes the hash that statement\'s alone', adOf(fA, [prog, other]) !== adOf(otherSlot, [prog, other])
+    && adOf(fA, [prog, { const: ['Bounty', 'mine'], module: ['Bounty'] }]) !== adOf(otherSlot, [prog, { const: ['Bounty', 'mine'], module: ['Bounty'] }]) && AD('std-bytecode', [prog, other]) !== AD('std-forged-build', [prog, other]));
+  // through the signer's loop, with the real sandbox
+  runEnv = { ...env, LPM_STANDARDS: join(root, 'corpus/standards.json'), LPM_STATE: join(scratch, 'state-std') };
+  queue.build.length = queue.sign.length = 0; last = null;
+  const pf = async (id, name) => { queue.sign.push({ id, type: 'preflight', statement_file: put(tar(pkgOf(name))) }); await run('sign.mjs', 'serve'); return results[id]; };
+  const a = await pf('pf-std', 'std-bytecode');
+  expect('standard: an instance is preflighted with standard and slot in its signed record (three keys after chain_match: standard, slot, adapter)',
+    a?.record?.result === 'ok' && a.record.standard === 'demo-std-v0' && a.record.slot === 'S2' && /^[0-9a-f]{64}$/.test(a.record.adapter) && C.verifySigned(a) && Object.keys(a.record).join() === C.PREFLIGHT_KEYS_STD.join());
+  const b = await pf('pf-forged', 'std-forged-shadow');
+  expect('standard: a package that carries the files and takes the slot\'s name in a module of its own gets no slot (flag STANDARD_NOT_RECOGNISED; the record\'s keys as before)',
+    b?.record?.result === 'ok' && !('standard' in b.record) && !('slot' in b.record) && b.record.flags.includes('STANDARD_NOT_RECOGNISED') && C.verifySigned(b) && Object.keys(b.record).join() === C.PREFLIGHT_KEYS.join());
+  runEnv = { ...env, LPM_STATE: join(scratch, 'state-std2') }; last = null;
+  const c = await pf('pf-unpinned', 'std-bytecode');
+  expect('standard: under a configuration that does not pin that standard, the same package gets no slot', c?.record?.result === 'ok' && !('standard' in c.record));
+}
 server.close(); rmSync(scratch, { recursive: true, force: true });
 process.exit(ok ? 0 : 1);

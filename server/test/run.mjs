@@ -1,6 +1,7 @@
 // The app/backend tests (DESIGN.md §7.5): market.js and pkg.js against the design's formats, the indexer against
 // the fixture chain, uploads and their commitment checks and limits, the checker's API, the relay's whitelist, crash
-// requests, a restart from the volume, the cranks, and the watchdog. Everything local: a fake RPC node on loopback,
+// requests, a restart from the volume, the cranks, the watchdog, and the directory of programs (the program-data
+// parser, the build-match rule, tiers, listing, stale proofs). Everything local: a fake RPC node on loopback,
 // the backend as a child process on a port above 18000.   node server/test/run.mjs
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -385,6 +386,258 @@ try {
   S.treasury.lastBuyback = Math.floor(Date.now() / 1000);
   check("buyback plan: nothing before the interval", (await buybackPlan({ S, RPC: rpcClient(rpcS.url), M, TREASURY: W.treasury, TCONFIG: W.tconfig, CLUSTER: "devnet" })) === null);
   rpcS.server.close();
+}
+
+// ------------------------------------------------------------------ the directory of programs (§9)
+{
+  const PD = await import("../programdata.mjs"), PG = await import("../programs.mjs");
+  const { setProgram, setAccount, programData, newWorld, UPGRADEABLE, LOADER_V2, FARM_SO, PACKAGES, mintData, TOKEN, FARM_ADAPTER } = await import("./world.mjs");
+  const { startFakeRpc } = await import("./fake-rpc.mjs");
+  const A = addr("an-authority"), so = Buffer.from("\x7fELF a build ".repeat(30));
+  // ---- the program-data parser and the facts ----
+  const pd = (o) => programData({ so, ...o });
+  check("programdata: no authority is frozen, with the last-deploy slot", JSON.stringify(PD.parseProgramData(pd({ slot: 123456789 }))) === JSON.stringify({ slot: 123456789, authority: null }));
+  check("programdata: an authority is read from bytes 13..45", PD.parseProgramData(pd({ authority: A, slot: 7 })).authority === A);
+  check("programdata: a wrong tag, a short account, an option byte that is neither 0 nor 1: not program data", PD.parseProgramData(Buffer.alloc(45)) === null && PD.parseProgramData(pd({}).subarray(0, 44)) === null
+    && PD.parseProgramData((() => { const b = pd({}); b[12] = 2; return b; })()) === null && PD.parseProgramData(null) === null);
+  const progAcct = (pdAddr) => { const d = Buffer.alloc(36); d.writeUInt32LE(2, 0); d.set(M.b58decode(pdAddr), 4); return { owner: UPGRADEABLE, executable: true, data: d }; };
+  const pdAcct = (o) => ({ owner: UPGRADEABLE, executable: false, data: pd(o) });
+  const f1 = PD.factsOf(progAcct(addr("pd")), pdAcct({ slot: 9 })), f2 = PD.factsOf(progAcct(addr("pd")), pdAcct({ authority: A, slot: 10 }));
+  check("facts: upgradeable loader, frozen without an authority, upgradeable with one", f1.loader === "upgradeable" && f1.frozen === "frozen" && f1.authority === null && f1.last_deploy_slot === 9 && f1.programdata === addr("pd")
+    && f2.frozen === "upgradeable" && f2.authority === A && f2.last_deploy_slot === 10);
+  check("facts: a closed program (no program-data account, or one of another owner, or emptied)", PD.factsOf(progAcct(addr("pd")), null).frozen === "closed" && PD.factsOf(progAcct(addr("pd")), { owner: M.SYSTEM, executable: false, data: pd({}) }).frozen === "closed"
+    && PD.factsOf(progAcct(addr("pd")), { owner: UPGRADEABLE, executable: false, data: Buffer.alloc(45) }).frozen === "closed" && PD.factsOf(progAcct(addr("pd")), null).program === true);
+  check("facts: loader v2 and v1 programs are frozen (no upgrade instruction); a buffer never finalized is not a program", PD.factsOf({ owner: LOADER_V2, executable: true, data: so }).frozen === "frozen"
+    && PD.factsOf({ owner: "BPFLoader1111111111111111111111111111111111", executable: true, data: so }).frozen === "frozen" && PD.factsOf({ owner: LOADER_V2, executable: false, data: so }).program === false);
+  const v4 = (status, slot = 55) => { const d = Buffer.alloc(48 + 40); d.writeBigUInt64LE(BigInt(slot), 0); d.set(M.b58decode(A), 8); d.writeBigUInt64LE(BigInt(status), 40); return { owner: "LoaderV411111111111111111111111111111111111", executable: true, data: d }; };
+  check("facts: loader v4: finalized is frozen, deployed is upgradeable by its authority, retracted is unknown; garbage is unknown, never frozen",
+    PD.factsOf(v4(2)).frozen === "frozen" && PD.factsOf(v4(1)).frozen === "upgradeable" && PD.factsOf(v4(1)).authority === A && PD.factsOf(v4(1)).last_deploy_slot === 55 && PD.factsOf(v4(0)).frozen === "unknown"
+    && PD.factsOf(v4(9)).frozen === "unknown" && PD.factsOf({ ...v4(2), data: Buffer.alloc(10) }).frozen === "unknown");
+  check("facts: a built-in program is unknown; a wallet, a token account, a buffer of the upgradeable loader, a missing account: not programs",
+    PD.factsOf({ owner: "NativeLoader1111111111111111111111111111111", executable: true, data: Buffer.from("system_program") }).frozen === "unknown" && PD.factsOf({ owner: "NativeLoader1111111111111111111111111111111", executable: true, data: Buffer.alloc(0) }).program === true
+    && PD.factsOf({ owner: M.SYSTEM, executable: false, data: Buffer.alloc(0) }).program === false && PD.factsOf({ owner: M.TOKEN_2022, executable: false, data: Buffer.alloc(165) }).program === false
+    && PD.factsOf({ owner: UPGRADEABLE, executable: false, data: (() => { const b = Buffer.alloc(37); b.writeUInt32LE(1, 0); return b; })() }).program === false && PD.factsOf(null).program === false
+    && PD.factsOf({ ...progAcct(addr("pd")), executable: false }, pdAcct({})).program === false);
+  // ---- the build-match rule (§3.3) ----
+  const z = (n) => Buffer.alloc(n);
+  check("build match: the build followed by zeros matches; one byte changed, a byte after the build, a truncated account do not", PD.bytesMatch(Buffer.concat([so, z(500)]), so) && PD.bytesMatch(so, so)
+    && !PD.bytesMatch(Buffer.concat([so.subarray(0, 5), Buffer.from([0]), so.subarray(6), z(9)]), so) && !PD.bytesMatch(Buffer.concat([so, z(3), Buffer.from([1])]), so) && !PD.bytesMatch(so.subarray(0, so.length - 1), so));
+  const soZ = Buffer.concat([so, z(16)]); // a build that itself ends in zeros (an ELF's last section header can)
+  check("build match: a build that ends in zeros matches an account at least its size, not a shorter one", PD.bytesMatch(Buffer.concat([soZ, z(100)]), soZ) && PD.bytesMatch(soZ, soZ) && !PD.bytesMatch(soZ.subarray(0, soZ.length - 4), soZ)
+    && PD.digest(soZ).sha256 === PD.digest(so).sha256 && PD.digest(soZ).size === so.length + 16);
+  check("build match: stated over digests, the same answers", PD.digestsMatch(PD.digest(Buffer.concat([so, z(50)])), PD.digest(so)) && !PD.digestsMatch(PD.digest(so), PD.digest(soZ)) && !PD.digestsMatch(null, PD.digest(so)));
+  {
+    const w = newWorld(), rpc = await startFakeRpc(w), call = async (m, p) => (await (await fetch(rpc.url, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: m, params: p }) })).json()).result;
+    setProgram(w, addr("p-up"), { so, authority: A, slot: 5 }); setProgram(w, addr("p-v2"), { so, loader: LOADER_V2 }); setProgram(w, addr("p-closed"), { so, closed: true });
+    const up = await PD.readProgram(call, addr("p-up")), n0 = w.calls, again = await PD.readProgram(call, addr("p-up"), { known: up }), n1 = w.calls - n0;
+    check("reader: an upgradeable program's facts and the digest of its code; an unchanged slot saves the large read", up.frozen === "upgradeable" && up.code.sha256 === PD.digest(so).sha256 && up.code.size === so.length + 300 && n1 === 2 && again.code.sha256 === up.code.sha256);
+    setProgram(w, addr("p-up"), { so: Buffer.concat([so, Buffer.from("v2")]), authority: A, slot: 6 });
+    const after = await PD.readProgram(call, addr("p-up"), { known: up });
+    check("reader: after an upgrade (a new slot) the code is read again", after.last_deploy_slot === 6 && after.code.sha256 !== up.code.sha256);
+    const v2 = await PD.readProgram(call, addr("p-v2")), cl = await PD.readProgram(call, addr("p-closed")), none = await PD.readProgram(call, addr("nothing-here"));
+    check("reader: loader v2 (the code is the account), a closed program (no code), no account", v2.frozen === "frozen" && v2.code.sha256 === PD.digest(so).sha256 && cl.frozen === "closed" && cl.code === null && none.program === false);
+    check("checker's chain comparison (the same rule): match, differs after an upgrade, differs when closed or absent, not_checked when the node fails",
+      (await PD.chainMatch(call, addr("p-v2"), so)) === "match" && (await PD.chainMatch(call, addr("p-up"), so)) === "differs" && (await PD.chainMatch(call, addr("p-up"), Buffer.concat([so, Buffer.from("v2")]))) === "match"
+      && (await PD.chainMatch(call, addr("p-closed"), so)) === "differs" && (await PD.chainMatch(call, addr("nothing-here"), so)) === "differs" && (await PD.chainMatch(async () => { throw new Error("down"); }, addr("p-up"), so)) === "not_checked");
+    rpc.server.close();
+  }
+  // ---- tiers ----
+  const SL = ["P1", "P2", "P3", "P4", "P5"];
+  const pr = (slot, o = {}) => ({ slot, subject: "bytecode", flags: [], build: "match", adapter: slot ? "a".repeat(64) : null, ...o });
+  const all5 = SL.map((s) => pr(s)), tier = (frozen, properties) => PG.tierOf({ frozen, properties }, SL);
+  check("tier: frozen with all five slots proven of the bytecode on chain is pure", tier("frozen", all5).tier === "pure" && tier("frozen", all5).rank === 1 && tier("frozen", [...all5, pr(null)]).tier === "pure");
+  check("tier: the same proofs of an upgradeable program are \"proven but upgradeable\"; of one whose loader is not understood too; of a closed one nothing", tier("upgradeable", all5).tier === "proven_upgradeable" && tier("unknown", all5).tier === "proven_upgradeable" && tier("closed", all5).tier === "listed");
+  check("tier: four slots, or five with one only at model level, or one from a flagged statement, or one stale: frozen, partly proven", tier("frozen", all5.slice(1)).tier === "frozen_partly"
+    && tier("frozen", [...all5.slice(1), pr("P1", { subject: "model", build: null })]).tier === "frozen_partly" && tier("frozen", [...all5.slice(1), pr("P1", { flags: ["TRIVIAL"] })]).tier === "frozen_partly"
+    && tier("frozen", [...all5.slice(1), pr("P1", { flags: ["REFUTED"] })]).tier === "frozen_partly" && tier("frozen", [...all5.slice(1), pr("P1", { build: "stale" })]).tier === "frozen_partly");
+  check("tier: only custom or model-level properties: partly proven when frozen, proven but upgradeable otherwise", tier("frozen", [pr(null)]).tier === "frozen_partly" && tier("upgradeable", [pr(null, { subject: "model", build: null })]).tier === "proven_upgradeable");
+  check("tier: nothing proven, or only stale or flagged proofs: listed, unproven, frozen or not", tier("frozen", []).tier === "listed" && tier("upgradeable", []).tier === "listed" && tier("upgradeable", all5.map((p) => ({ ...p, build: "stale" }))).tier === "listed"
+    && tier("frozen", [pr("P1", { flags: ["TRIVIAL"] })]).tier === "listed" && tier("frozen", []).rank === 4);
+  check("tier: a slot name outside the standard is a custom property, and no standard means no pure tier", tier("frozen", SL.map((s) => pr(s + "x"))).tier === "frozen_partly" && PG.tierOf({ frozen: "frozen", properties: all5 }, []).tier === "frozen_partly");
+  // a project that wants the top row (§9.9)
+  const other = "b".repeat(64);
+  check("hostile: five slots proven with two adapters (custody of one vault, solvency of another) is not pure, and says so", tier("frozen", [...all5.slice(0, 4), pr("P5", { adapter: other })]).tier === "frozen_partly"
+    && tier("frozen", [...all5.slice(0, 4), pr("P5", { adapter: other })]).adapters_differ === true && tier("frozen", all5).adapter === "a".repeat(64) && tier("frozen", all5).adapters_differ === false);
+  check("hostile: slots whose records carry no adapter hash are not pure; a second set under another adapter does not spoil a complete one", tier("frozen", all5.map((p) => ({ ...p, adapter: null }))).tier === "frozen_partly"
+    && tier("frozen", [...all5, pr("P3", { adapter: other })]).tier === "pure" && tier("frozen", [...all5.map((p) => ({ ...p, adapter: other })), ...all5.slice(0, 2)]).adapter === other);
+  check("hostile: all five at model level, or all five flagged, or all five stale, on a frozen program: never pure", tier("frozen", all5.map((p) => ({ ...p, subject: "model", build: null }))).tier === "frozen_partly"
+    && tier("frozen", all5.map((p) => ({ ...p, flags: ["TRIVIAL"] }))).tier === "listed" && tier("frozen", all5.map((p) => ({ ...p, build: "stale" }))).tier === "listed");
+  check("hostile: nothing but the frozen fact and the properties is an input of the tier (a name, a description, a claimed tier are not)", PG.tierOf({ frozen: "upgradeable", properties: [], name: "Pure farm", tier: "pure", slots: { P1: "bytecode" }, description: "all five slots proven" }, SL).tier === "listed");
+  // what a frozen program still depends on
+  const tokenId = Buffer.from(M.b58decode(TOKEN)), t22 = Buffer.from(M.b58decode(M.TOKEN_2022));
+  check("scan: a build that names the token programs and makes cross-program calls (by symbol, or by the call's number); one that does neither", (() => {
+    const a = PD.scanBuild(Buffer.concat([Buffer.from("code"), tokenId, Buffer.from("sol_invoke_signed_c"), t22])), call = Buffer.alloc(16); call[8] = 0x85; call.writeUInt32LE(0xa22b9c85, 12);
+    const b = PD.scanBuild(call), c = PD.scanBuild(Buffer.concat([Buffer.from("plain code"), Buffer.alloc(64)]));
+    return a.cpi && a.names.join() === `${TOKEN},${M.TOKEN_2022}` && b.cpi && b.names.length === 0 && !c.cpi && c.names.length === 0 && PD.scanBuild(Buffer.concat([so, Buffer.from(M.b58decode(addr("x")))]), [addr("x"), M.SYSTEM]).names.join() === addr("x");
+  })());
+  const mint = (o, owner = TOKEN) => PD.parseMint({ owner, data: mintData(o) });
+  check("mint: authorities read (none, a mint authority, a freeze authority), supply and decimals", mint({}).mint_authority === null && mint({}).freeze_authority === null && mint({ mintAuthority: A }).mint_authority === A && mint({ freezeAuthority: A }).freeze_authority === A
+    && mint({ supply: 77n, decimals: 9 }).supply === "77" && mint({ decimals: 9 }).decimals === 9 && mint({}).program === "token");
+  check("mint: Token-2022 extensions by name (a permanent delegate, a transfer hook); a token account, a wallet, an uninitialised mint are not mints", (() => {
+    const m = mint({ extensions: [[12, 32], [14, 64], [18, 64]] }, M.TOKEN_2022), un = mintData({}); un[45] = 0;
+    return m.program === "token-2022" && m.extensions.join() === "permanent delegate,transfer hook,metadata pointer" && PD.parseMint({ owner: TOKEN, data: Buffer.alloc(165) }) === null && PD.parseMint({ owner: M.SYSTEM, data: mintData({}) }) === null
+      && PD.parseMint({ owner: TOKEN, data: un }) === null && PD.parseMint(null) === null;
+  })());
+  check("tier: slot levels and counts", JSON.stringify(tier("frozen", [pr("P1"), pr("P2", { subject: "model", build: null }), pr("P2", { build: "stale" }), pr(null)]).slots) === '{"P1":"bytecode","P2":"model","P3":null,"P4":null,"P5":null}'
+    && JSON.stringify(tier("frozen", [pr("P1"), pr("P2", { subject: "model", build: null }), pr("P2", { build: "stale" }), pr(null, { flags: ["TRIVIAL"] })]).counts) === '{"slots_bytecode":1,"slots":2,"bytecode":1,"model":1,"flagged":1,"stale":1}');
+  const row = (address, frozen, props, extra = {}) => { const t = PG.tierOf({ frozen, properties: props }, SL); return { address, tier_rank: t.rank, counts: t.counts, escrow: { sol: "0", lean: "0" }, listed_at: 1, ...extra }; };
+  const order = (rows) => rows.slice().sort(PG.compareRows).map((r) => r.address).join();
+  check("order: by tier first; a pure program with no bounty is above an upgradeable one with a large escrow", order([row("u", "upgradeable", all5, { escrow: { sol: "900000000000", lean: "0" } }), row("l", "frozen", [], { escrow: { sol: "999999999999999", lean: "0" } }), row("f", "frozen", all5.slice(2)), row("p", "frozen", all5)]) === "p,f,u,l");
+  check("order: within a tier, more slots of the bytecode, then more slots, then bytecode over model, then fewer flagged; escrow only breaks a tie",
+    order([row("a", "frozen", [pr("P1")]), row("b", "frozen", [pr("P1"), pr("P2")])]) === "b,a"
+    && order([row("a", "frozen", [pr("P1")]), row("b", "frozen", [pr("P1"), pr("P2", { subject: "model", build: null })])]) === "b,a"
+    && order([row("a", "frozen", [pr(null, { subject: "model", build: null })]), row("b", "frozen", [pr(null)])]) === "b,a"
+    && order([row("a", "frozen", [pr("P1"), pr(null, { flags: ["TRIVIAL"] })]), row("b", "frozen", [pr("P1")])]) === "b,a"
+    && order([row("a", "frozen", [pr("P1")], { escrow: { sol: "5", lean: "0" } }), row("b", "frozen", [pr("P1")], { escrow: { sol: "7", lean: "0" } })]) === "b,a"
+    && order([row("a", "frozen", [pr("P1")], { escrow: { sol: "999", lean: "0" } }), row("b", "frozen", [pr("P1"), pr("P2")])]) === "b,a"
+    && order([row("b", "frozen", [], { listed_at: 5 }), row("a", "frozen", [], { listed_at: 9 })]) === "b,a");
+  // ---- a lister's texts ----
+  check("listing texts: control, bidirectional and zero-width characters go, whitespace collapses, length is cut", PG.sanitise("  Lean‮ AMM​\n\tpool \u0007 ", 48) === "Lean AMM pool" && PG.sanitise("x".repeat(100), 48).length === 48 && PG.sanitise("   ", 48) === null && PG.sanitise(null, 48) === null
+    && PG.sanitise("<img src=x onerror=alert(1)>", 48) === "<img src=x onerror=alert(1)>");
+  const texts = (o) => throws(() => PG.listingTexts(o));
+  check("listing texts: claims are refused in a name or a description (audited, safe, guaranteed, risk free, verified, official)", ["Audited farm", "100% SAFE", "guaranteed yield", "risk-free", "Risk free", "the official pool", "verified", "Certified"].every((t) => !!texts({ name: t }) && !!texts({ description: t }))
+    && texts({ name: "Lean AMM", description: "A constant-product pool written in Lean." }) === null && texts({ name: "Safeguard vault" }) === null);
+  check("listing texts: a name with look-alike letters (Cyrillic, full-width) is refused; plain ASCII passes", !!texts({ name: "Jup\u0456ter" }) && !!texts({ name: "\uff2a\uff55\uff50iter" }) && texts({ name: "Jupiter (v6)" }) === null);
+  check("listing texts: a link must be https, with a host and no credentials; texts must be strings and not huge", !!texts({ url: "javascript:alert(1)" }) && !!texts({ url: "http://example.org" }) && !!texts({ url: "https://user:pw@example.org" }) && !!texts({ url: "https://localhost" })
+    && !!texts({ url: "not a link" }) && texts({ url: "https://amm.leanclient.app/x" }) === null && !!texts({ name: { a: 1 } }) && !!texts({ description: "d".repeat(2001) }) && PG.listingTexts({ url: "" }).url === null);
+
+  // ---- the backend: listing, facts, properties, tiers, stale ----
+  const main = newWorld(), mrpc = await startFakeRpc(main);
+  setProgram(main, addr("amm-program"), { so: Buffer.from("the mainnet AMM"), authority: addr("mainnet-authority"), slot: 380_000_000 }); // the same address as on devnet
+  setProgram(main, addr("old-program"), { so, loader: LOADER_V2 });
+  setProgram(main, addr("closed-program"), { so, closed: true });
+  setAccount(main, addr("a-wallet"), { owner: M.SYSTEM, lamports: 5 });
+  const data = mkdtempSync(path.join(scratch, "dir-"));
+  const denv = { MAINNET_RPC_URL: mrpc.url, PROGRAMS_REFRESH: "1", PROGRAMS_TICK: "150" };
+  let h = await boot({ port: 18410, farm: true, env: denv, dataDir: data });
+  let ipn = 0; // (a fresh address for each call unless one is given: listings are limited per address)
+  const post = (b, ip = `198.51.${100 + (++ipn >> 8)}.${ipn & 255}`) => api(h, "/api/programs", { method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": ip }, body: typeof b === "string" ? b : JSON.stringify(b) });
+  const rows = async () => (await api(h, "/api/programs")).json.programs, one = async (a, c = "") => (await api(h, `/api/programs/${a}${c ? `?cluster=${c}` : ""}`)).json;
+  const until = async (f, ms = 8000) => { for (const t0 = Date.now(); Date.now() - t0 < ms;) { const v = await f(); if (v) return v; await sleep(150); } return null; };
+  try {
+    await seed(h);
+    const farm = h.farmProgram, amm = addr("amm-program"), counter = addr("counter-program");
+    check("directory: empty at first, with the standard's five slots named", (await rows()).length === 0 && Object.keys((await api(h, "/api/programs")).json.standard.slots).join() === "P1,P2,P3,P4,P5" && (await api(h, `/api/programs/${farm}`)).status === 404);
+    // validation
+    check("listing: not JSON, no address, a bad address, an unknown cluster are refused (400), another content type 415", (await post("{")).status === 400 && (await post({ cluster: "devnet" })).status === 400 && (await post({ address: "xyz", cluster: "devnet" })).status === 400
+      && (await post({ address: farm, cluster: "testnet" })).status === 400 && (await post([farm])).status === 400 && (await api(h, "/api/programs", { method: "POST", headers: { "Content-Type": "text/plain" }, body: "{}" })).status === 415);
+    check("listing: a wallet, a bounty account, a token account, an address with nothing are not programs (400, nothing kept)", (await post({ address: addr("a-wallet"), cluster: "mainnet-beta" })).status === 400 && (await post({ address: h.B.counter, cluster: "devnet" })).status === 400
+      && (await post({ address: h.leanAcct, cluster: "devnet" })).status === 400 && /not an executable program/.test((await post({ address: addr("nothing"), cluster: "devnet" })).json.error) && (await rows()).length === 0);
+    check("listing: a program of the other cluster is not found on this one", (await post({ address: farm, cluster: "mainnet-beta" })).status === 400 && (await post({ address: addr("old-program"), cluster: "devnet" })).status === 400);
+    check("listing: a claim in the name, a link that is not https, a body over 4 KB are refused", (await post({ address: farm, cluster: "devnet", name: "Audited farm" })).status === 400 && (await post({ address: farm, cluster: "devnet", url: "http://x.org" })).status === 400
+      && (await post({ address: farm, cluster: "devnet", description: "d".repeat(5000) })).status === 413 && (await rows()).length === 0);
+    const l1 = await post({ address: farm, cluster: "devnet", name: "  Reference‮ farm\n", url: "https://farms.leanclient.app/", description: "<b>Stake</b> one token, earn another." });
+    check("listing: an executable program is listed, its texts cleaned and kept as text", l1.status === 200 && l1.json.already === false && l1.json.program.name === "Reference farm" && l1.json.program.description === "<b>Stake</b> one token, earn another." && l1.json.program.url === "https://farms.leanclient.app/");
+    const l2 = await post({ address: farm, cluster: "devnet", name: "Another name" });
+    check("listing: listing it again changes nothing", l2.status === 200 && l2.json.already === true && l2.json.program.name === "Reference farm" && (await rows()).length === 1);
+    for (const b of [{ address: amm, cluster: "devnet", name: "Lean AMM (devnet)" }, { address: counter, cluster: "devnet" }, { address: amm, cluster: "mainnet-beta", name: "Lean AMM" }, { address: addr("old-program"), cluster: "mainnet-beta" }, { address: addr("closed-program"), cluster: "mainnet-beta" }]) {
+      const r = await post(b, "198.51.100.2"); if (r.status !== 200) check(`listing ${JSON.stringify(b)}`, false, r.text);
+    }
+    const list = await rows(), by = (a, c) => list.find((r) => r.address === a && r.cluster === c);
+    // the three facts
+    const F = by(farm, "devnet"), Ad = by(amm, "devnet"), Am = by(amm, "mainnet-beta"), Cn = by(counter, "devnet"), Old = by(addr("old-program"), "mainnet-beta"), Cl = by(addr("closed-program"), "mainnet-beta");
+    check("facts: frozen (no authority) with the last-deploy slot and when it was read", F.facts.frozen === "frozen" && F.facts.authority === null && F.facts.last_deploy_slot === 299_000_000 && F.facts.loader === "upgradeable" && Math.abs(F.facts.read_at - Date.now() / 1000) < 60 && F.facts.read_slot > 0
+      && F.facts.code_sha256 === PD.digest(FARM_SO).sha256);
+    check("facts: upgradeable, with the authority's address", Ad.facts.frozen === "upgradeable" && Ad.facts.authority === addr("amm-upgrade-authority") && Am.facts.frozen === "upgradeable" && Am.facts.authority === addr("mainnet-authority") && Am.facts.last_deploy_slot === 380_000_000);
+    check("facts: loader v2 is frozen; a closed program is closed", Old.facts.frozen === "frozen" && Old.facts.loader === "v2" && Cl.facts.frozen === "closed" && Cl.facts.code_sha256 === null);
+    // properties and tiers
+    check("tier: the frozen farm with P1..P5 proven of its bytecode is pure, first in the list", list[0].address === farm && F.tier === "pure" && F.build_match === "match" && SL.every((s) => F.slots[s]?.level === "bytecode") && F.counts.properties === 5);
+    check("tier: the devnet AMM (one custom bytecode property, upgradeable) is proven but upgradeable; the counter (frozen, nothing proven, its pinned build on chain) is listed, unproven",
+      Ad.tier === "proven_upgradeable" && Ad.build_match === "match" && Ad.counts.bytecode === 1 && Ad.counts.slots === 0 && Cn.tier === "listed" && Cn.build_match === "match" && Cn.facts.frozen === "frozen" && Cn.counts.properties === 0);
+    check("tier: the mainnet program at the devnet AMM's address has none of its proofs or bounties (records are the market's cluster's)", Am.tier === "listed" && Am.counts.properties === 0 && Am.open_bounties === 0 && Am.build_match === "none" && Am.records_here === false);
+    // the hostile lister: a well-known name on its own program moves nothing
+    const hl = await post({ address: addr("closed-program"), cluster: "mainnet-beta", name: "Jupiter", description: "The leading aggregator. All five slots proven." });
+    check("hostile: a famous name and a description that claims proofs change no tier and no fact (the row is its address; its texts are returned apart)", hl.status === 200 && hl.json.already === true && Cl.tier === "listed" && Am.name === "Lean AMM" && Am.tier === "listed" && Am.counts.properties === 0
+      && (await post({ address: addr("old-program"), cluster: "mainnet-beta", name: "Jupiter", tier: "pure", slots: { P1: "bytecode" }, facts: { frozen: "frozen" } })).json.program.tier === "listed");
+    check("order: pure, then proven but upgradeable, then the unproven ones", list.map((r) => r.tier).join() === "pure,proven_upgradeable,listed,listed,listed,listed");
+    check("bounties: open bounties and their escrow by program (the farm's five, 0.5 SOL each; the counter's one)", F.open_bounties === 5 && F.escrow.sol === "2500000000" && Cn.open_bounties === 1 && Cn.escrow.sol === "3000000000" && Ad.open_bounties === 0);
+    const fd = await one(farm);
+    const p3 = fd.program.properties.find((p) => p.slot === "P3");
+    const rec = (await api(h, `/api/verdicts/${p3.record}`)).json, pfr = (await api(h, `/api/verdicts/${p3.preflight}`)).json;
+    check("program page: each property with its slot, level, the standard's title and its signed records (the accepted check and the preflight)", fd.program.properties.length === 5 && p3.standard === "farm-safety-v1" && p3.title === "Solvency" && p3.subject === "bytecode" && p3.build === "match" && p3.counts === true
+      && rec.signed === true && rec.result === "accepted" && rec.bounty === h.B.farmP3 && pfr.kind === "preflight" && JSON.parse(pfr.record).slot === "P3" && fd.program.bounties.length === 5 && p3.sponsor_title === "Reference farm: P3");
+    check("adapter: the pure row names its one adapter, and each property carries the adapter's hash and the sponsor's files in full (not the standard's own)", F.adapter === FARM_ADAPTER && fd.program.adapter === FARM_ADAPTER && p3.adapter === FARM_ADAPTER
+      && p3.files.map((x) => x.path).join() === "Bounty.lean,Bounty/Adapter.lean,Bounty/FarmSafety/Slots.lean" && /stakeVault := 3/.test(p3.files[1].text) && p3.files[1].sha256.length === 64);
+    // what the frozen farm depends on, read from the chain
+    const dep = await until(async () => { const d = (await one(farm)).program.depends; return d.calls.length === 2 && d.calls.every((c) => c.frozen) ? d : null; });
+    check("depends: the farm's build makes cross-program calls and names SPL Token (frozen) and Token-2022 (upgradeable, with its authority); the row carries that as a warning and stays pure", !!dep && dep.cpi === true
+      && dep.calls.find((c) => c.address === TOKEN).frozen === "frozen" && dep.calls.find((c) => c.address === M.TOKEN_2022).frozen === "upgradeable" && dep.calls.find((c) => c.address === M.TOKEN_2022).authority === addr("token-2022-authority")
+      && dep.calls[0].known_as === "SPL Token" && (await one(farm)).program.warnings.join() === "names_upgradeable_program" && (await one(farm)).program.tier === "pure" && !!(await until(async () => (await rows())[0].warnings.join() === "names_upgradeable_program")));
+    const addMint = (a, b) => api(h, `/api/programs/${a}/mints`, { method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": `198.51.99.${++ipn & 255}` }, body: JSON.stringify(b) });
+    const m1 = await addMint(farm, { cluster: "devnet", mint: addr("stake-mint") }), m2 = await addMint(farm, { cluster: "devnet", mint: addr("reward-mint") });
+    check("mints: a mint named for a program is read: its freeze authority, its mint authority, the token program; twice is once", m1.status === 200 && m2.status === 200 && m2.json.program.depends.mints.length === 2
+      && m2.json.program.depends.mints[0].freeze_authority === addr("a-freezer") && m2.json.program.depends.mints[0].mint_authority === null && m2.json.program.depends.mints[1].freeze_authority === null && m2.json.program.depends.mints[0].program === "token"
+      && (await addMint(farm, { cluster: "devnet", mint: addr("stake-mint") })).json.already === true && (await one(farm)).program.depends.mints.length === 2);
+    check("mints: a wallet, a program, a token account are not mints (400); a program that is not listed has none (404)", (await addMint(farm, { cluster: "devnet", mint: addr("sponsor-1") })).status === 400 && (await addMint(farm, { cluster: "devnet", mint: farm })).status === 400
+      && (await addMint(farm, { cluster: "devnet", mint: h.leanAcct })).status === 400 && (await addMint(addr("nobody"), { cluster: "devnet", mint: addr("stake-mint") })).status === 404 && (await addMint(farm, { cluster: "devnet", mint: "x" })).status === 400);
+    check("mints: naming a mint moves no tier and puts no warning on the row (that the program uses it is the namer's word)", (await one(farm)).program.tier === "pure" && (await one(farm)).program.warnings.join() === "names_upgradeable_program");
+    const ad = await one(amm);
+    check("program page: an address listed on both clusters: mainnet by default, the other named; ?cluster= picks", ad.program.cluster === "mainnet-beta" && ad.also.join() === "devnet" && (await one(amm, "devnet")).program.cluster === "devnet" && (await one(amm, "devnet")).program.properties[0].title === "A swap never lowers k"
+      && (await one(amm, "devnet")).program.properties[0].slot === null && (await one(amm, "devnet")).program.properties[0].flags.join() === "UNMODELLED_SYSCALL:0x9377323c,NO_SANITY");
+    // a package that names the standard without the checker's tag gets no slot
+    {
+      const w2 = await buildWorld(undefined, { farm: true }); void w2;
+      const prop = (await one(counter)).program;
+      check("standard: a program with no accepted record has no slot", SL.every((s) => prop.slots[s] === null));
+    }
+    // stale: the AMM is upgraded on devnet
+    const before = (await one(amm, "devnet")).program.facts;
+    setProgram(h.w, amm, { so: Buffer.concat([PACKAGES.amm["program.so"], Buffer.from(" upgraded")]), authority: addr("amm-upgrade-authority"), slot: 300_500_000 });
+    const st = await until(async () => { const p = (await one(amm, "devnet")).program; return p.facts.last_deploy_slot === 300_500_000 ? p : null; });
+    check("stale: after an upgrade the next reading has the new slot and code, the property is stale and no longer counts, and the row falls to listed, unproven", !!st && st.facts.code_sha256 !== before.code_sha256 && st.properties[0].build === "stale" && st.properties[0].counts === false
+      && st.build_match === "stale" && st.tier === "listed" && st.counts.stale === 1 && st.facts.code_changed_at >= before.read_at);
+    check("stale: the mainnet row of that address is untouched, and the farm is still pure", (await one(amm, "mainnet-beta")).program.facts.last_deploy_slot === 380_000_000 && (await one(farm)).program.tier === "pure");
+    // the authority is given up: frozen, though its proofs are still stale
+    setProgram(h.w, amm, { so: Buffer.concat([PACKAGES.amm["program.so"], Buffer.from(" upgraded")]), authority: null, slot: 300_500_000 });
+    check("facts: when the authority is given up the next reading says frozen", !!(await until(async () => (await one(amm, "devnet")).program.facts.frozen === "frozen")));
+    // a frozen program's code that was never the pinned build
+    setProgram(h.w, farm, { so: Buffer.concat([FARM_SO, Buffer.from("!")]), authority: null, slot: 299_000_001 });
+    const fs = await until(async () => { const p = (await one(farm)).program; return p.tier !== "pure" ? p : null; });
+    check("hostile: a frozen program with other code than the proofs' build (clean proofs, a drain on chain) is not pure: every slot stale, the row listed, unproven", !!fs && fs.tier === "listed" && fs.properties.every((p) => p.build === "stale") && fs.facts.frozen === "frozen");
+    setProgram(h.w, farm, { so: FARM_SO, authority: null, slot: 299_000_002 });
+    check("stale: and pure again once the chain runs that build", !!(await until(async () => (await one(farm)).program.tier === "pure")));
+    // a closed program
+    setProgram(h.w, counter, { so, closed: true });
+    check("facts: a program closed after listing reads closed", !!(await until(async () => (await one(counter)).program.facts.frozen === "closed")));
+    // limits, the owner's hand, CORS
+    let last = 200; for (let i = 0; i < 9; i++) last = (await post({ address: addr(`nothing-${i}`), cluster: "devnet" }, "198.51.100.77")).status;
+    check("listing: the ninth attempt in ten minutes from one address is refused (429)", last === 429 && (await post({ address: farm, cluster: "devnet" }, "198.51.100.78")).status === 200);
+    setAccount(h.w, addr("stake-mint"), { owner: TOKEN, lamports: 1_461_600, data: mintData({ freezeAuthority: null }) });
+    check("mints: read again on the timer (the freeze authority given up shows at the next reading)", !!(await until(async () => (await one(farm)).program.depends.mints[0].freeze_authority === null)));
+    const set = (b, hd = auth) => api(h, "/internal/programs", { method: "PUT", headers: { ...hd, "Content-Type": "application/json" }, body: JSON.stringify(b) });
+    check("owner: hiding a row needs the bearer token; hidden, it is off the list and cannot be listed again; shown again, it is back", (await set({ address: amm, cluster: "mainnet-beta", hidden: true }, {})).status === 404
+      && (await set({ address: amm, cluster: "mainnet-beta", hidden: true })).status === 200 && !(await rows()).some((r) => r.address === amm && r.cluster === "mainnet-beta") && (await one(amm)).program.cluster === "devnet"
+      && (await post({ address: amm, cluster: "mainnet-beta" }, "198.51.100.79")).status === 403 && (await set({ address: amm, cluster: "mainnet-beta", hidden: false, name: "Lean AMM (mainnet)" })).status === 200
+      && (await one(amm, "mainnet-beta")).program.name === "Lean AMM (mainnet)");
+    const cors = async (o) => (await fetch(h.base + "/api/programs", { headers: { Origin: o } })).headers.get("access-control-allow-origin");
+    check("CORS: farms.leanclient.app, proofs.leanclient.app and the vercel.app name are allowed, another site is not", (await cors("https://farms.leanclient.app")) === "https://farms.leanclient.app" && (await cors("https://proofs.leanclient.app")) === "https://proofs.leanclient.app"
+      && (await cors("https://lean-proof-market.vercel.app")) === "https://lean-proof-market.vercel.app" && (await cors("https://evil.example")) === null);
+    const n = (await rows()).length;
+    // a restart from the volume
+    h.child.kill(); await sleep(300);
+    h = { ...h, ...(await boot({ port: 18411, env: denv, dataDir: data, world: h })), rpc: h.rpc };
+    const back = await rows();
+    check("restart: the named mints come back too", (await one(farm)).program.depends.mints.map((x) => x.address).join() === `${addr("stake-mint")},${addr("reward-mint")}`);
+    check("restart: the listings, the owner's changes and the last facts read come back from the volume", back.length === n && back[0].address === farm && back[0].tier === "pure" && back.find((r) => r.address === amm && r.cluster === "mainnet-beta").name === "Lean AMM (mainnet)"
+      && back.find((r) => r.address === counter).facts.frozen === "closed");
+  } finally { h.child.kill(); h.rpc.server.close(); mrpc.server.close(); }
+
+  // ---- a hostile project's records, one at a time: none makes a frozen program pure ----
+  let port = 18420;
+  for (const [hostile, want, why] of [["adapter", "frozen_partly", "P5 proven with another adapter than P1..P4"], ["trivial", "frozen_partly", "P4's statement flagged TRIVIAL by the preflight"],
+    ["standard", "frozen_partly", "P3's record tagged with another standard"], ["model", "frozen_partly", "P2 proven at model level only"]]) {
+    const x = await boot({ port: port++, farm: true, hostile, env: denv });
+    try {
+      await seed(x);
+      const r = await api(x, "/api/programs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address: x.farmProgram, cluster: "devnet", name: "Reference farm" }) });
+      const p = r.json?.program;
+      check(`hostile: ${why}: the frozen farm is not pure (${want})`, r.status === 200 && p.tier === want && p.adapter === null && p.facts.frozen === "frozen" && p.build_match === "match"
+        && (hostile !== "adapter" || (p.adapters_differ === true && p.warnings.includes("slots_with_different_adapters") && p.counts.slots_bytecode === 5))
+        && (hostile !== "trivial" || (p.slots.P4 === null && p.properties.find((q) => q.slot === "P4").counts === false))
+        && (hostile !== "standard" || (p.slots.P3 === null && p.properties.some((q) => q.slot === null && q.sponsor_title === "Reference farm: P3")))
+        && (hostile !== "model" || (p.slots.P2.level === "model" && p.counts.slots_bytecode === 4)), JSON.stringify([p?.tier, p?.slots, p?.warnings]));
+    } finally { x.child.kill(); x.rpc.server.close(); }
+  }
 }
 
 // ------------------------------------------------------------------ the watchdog

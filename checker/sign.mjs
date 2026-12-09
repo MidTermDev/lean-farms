@@ -23,6 +23,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import * as C from './common.mjs';
+import * as Std from './standards.mjs';
+import { chainMatch as chainMatchOf } from '../server/programdata.mjs';
 
 const E = process.env;
 const cfg = {
@@ -128,7 +130,10 @@ export async function preflight(pkgPath, job = {}) {
   const started = now(), flags = [];
   const base = { v: 1, kind: 'preflight', cluster: cfg.cluster, statement_hash: '', env_hash: envHash, build_hash: '', program: '', x_s_sha256: '',
     kernel_print: '', flags, sanity: { satisfiable: false, discriminates: false }, tools: {}, chain_match: 'none', result: 'refused', reason: '' };
-  const done = (o) => publish({ ...base, ...o, started, finished: now(), checker_commit: commit(), prev: prevHash() }).signed;
+  const done = (o) => {
+    const r = { ...base, ...o, started, finished: now(), checker_commit: commit(), prev: prevHash() };
+    return publish(Object.fromEntries((r.standard ? C.PREFLIGHT_KEYS_STD : C.PREFLIGHT_KEYS).map((k) => [k, r[k]]))).signed;
+  };
   let files, bj;
   try { files = C.readPackage(pkgPath); bj = C.bountyJson(files); } catch (e) { return done({ reason: `package: ${e.message}` }); }
   base.statement_hash = C.manifestHash(files);
@@ -170,19 +175,35 @@ export async function preflight(pkgPath, job = {}) {
     const xsBytes = readFileSync(xs);
     base.x_s_sha256 = C.hex(C.sha256(xsBytes));
     writeFileSync(join(cfg.state, 'xs', `${base.statement_hash}.ndjson`), xsBytes);
-    return done({ result: 'ok' });
+    const tag = standardOf(files, out, xs, !!so);
+    if (tag.named && !tag.standard) flags.push('STANDARD_NOT_RECOGNISED');
+    return done({ result: 'ok', ...(tag.standard && { standard: tag.standard, slot: tag.slot, adapter: tag.adapter }) });
   } finally { rmSync(out, { recursive: true, force: true }); }
 }
-// Program data on chain = program.so followed by zeros?
+// Program on chain = program.so followed by zeros? (the rule and the reader the backend's directory uses too)
 async function chainMatch(program, so) {
   if (!program || !cfg.rpc || E.LPM_CHAIN_FIXTURE) return 'not_checked';
+  return chainMatchOf((m, p) => C.rpc(cfg.rpc, m, p), program, so);
+}
+// Standard statements (§9.4): { named, standard, slot }. A package gets a slot only if it carries a standard's
+// pinned files unchanged (standards.mjs, on the bytes) and Bounty.Target applies the slot's constant as those files
+// declare it: read from the built library inside the sandbox (standard.json, which also says which module declares
+// the constant), and read again here from the export the kernels just accepted.
+function standardOf(files, out, xs, pinsBuild) {
+  const { named, carried } = Std.candidates(files);
+  if (!carried.length) return { named: named.length > 0 };
+  let built = null, exported = null;
+  try { built = JSON.parse(readFileSync(join(out, 'standard.json'), 'utf8')); } catch {}
+  const d = mkdtempSync(join(tmpdir(), 'lpm-h-'));
+  chmodSync(d, 0o755);
   try {
-    const a = await C.rpc(cfg.rpc, 'getAccountInfo', [program, { encoding: 'jsonParsed' }]);
-    const pd = a?.value?.data?.parsed?.info?.programData;
-    if (!pd) return 'differs';
-    const d = Buffer.from((await C.rpc(cfg.rpc, 'getAccountInfo', [pd, { encoding: 'base64' }])).value.data[0], 'base64').subarray(45);
-    return d.length >= so.length && d.subarray(0, so.length).equals(so) && d.subarray(so.length).every((x) => x === 0) ? 'match' : 'differs';
-  } catch { return 'not_checked'; }
+    copyFileSync(xs, join(d, 'xs.ndjson')); chmodSync(join(d, 'xs.ndjson'), 0o644);
+    const r = C.sandbox(['lean', '--run', '/checker/Standard.lean', 'export', '/in/e/xs.ndjson'], { input: { e: d }, timeout: 600 });
+    if (r.rc === 0) try { exported = JSON.parse(r.out.trim().split('\n').pop()); } catch {}
+  } finally { rmSync(d, { recursive: true, force: true }); }
+  const all = Std.load();
+  for (const id of carried) { const slot = Std.slotOf(all[id], built, exported, pinsBuild); if (slot) return { named: true, standard: id, slot, adapter: Std.adapterHash(all[id], files, built, pinsBuild) }; }
+  return { named: true };
 }
 
 // ---- the check (§3.5 S1-S5) ----

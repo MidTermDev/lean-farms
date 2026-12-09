@@ -1,0 +1,19 @@
+{
+ "demo-std-v0": {
+  "title": "A stand-in standard for the checker's tests",
+  "dir": "Bounty/DemoStd",
+  "files": {
+   "Bounty/DemoStd/Defs.lean": "73f635f073dd9925c1aed595cc7cafbcc3fba770d8274bd0c1cdf379d2550cd3",
+   "Bounty/DemoStd/Slots.lean": "eed659bff7296d5bbb45c2e603df30e35b3158da10eb685283bca07628250c48"
+  },
+  "arity": 2,
+  "build": {
+   "arg": 0,
+   "const": "Spec.Built.prog"
+  },
+  "slots": {
+   "S1": { "const": "DemoStd.S1", "title": "Stand-in slot 1", "text": "" },
+   "S2": { "const": "DemoStd.S2", "title": "Stand-in slot 2", "text": "" }
+  }
+ }
+}

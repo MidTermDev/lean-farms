@@ -2,7 +2,7 @@
 # Runs inside the sandbox (sandbox.sh) only. Builds the job's workspace from /in/pkg (the statement package, its
 # files already checked) and, for a check, /in/sol (the archive's files, already checked), with the checker's own
 # lakefile and toolchain file and no network, then exports.
-#   build.sh statement  Bounty (and Bounty.Sanity) → out/xs.ndjson, out/sanity-*.ndjson; the vacuity probes
+#   build.sh statement  Bounty (and Bounty.Sanity) → out/xs.ndjson, out/sanity-*.ndjson, out/standard.json; the vacuity probes
 #   build.sh solution   Solution → out/solution.ndjson
 # The checker's files are at /checker (this directory) and /compare/Compare.lean, read-only.
 set -u
@@ -40,6 +40,8 @@ if [ "$mode" = statement ]; then
     [ -f Bounty/Sanity.lean ] || break
     lake env leanexport Bounty.Sanity -- "Bounty.Sanity.$t" > "/job/out/sanity-$t.ndjson" 2>/dev/null || rm -f "/job/out/sanity-$t.ndjson"
   done
+  # what Bounty.Target is an application of, for standard statements (§9.4): checker code, its answer a file of its own
+  lake env lean --run /checker/Standard.lean env > /job/out/standard.json 2>/dev/null || rm -f /job/out/standard.json
   echo "build: ok"
   # vacuity probes: Lean core automation on Target and on its negation, 120 s each
   for p in trivial refuted; do

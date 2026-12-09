@@ -14,8 +14,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const TOKEN = "test-token-" + "x".repeat(20);
 
-export async function boot({ port = 18000 + Math.floor(Math.random() * 900), reveal = 7200, env = {}, world = null, quiet = true, dataDir = null } = {}) {
-  const W = world || (await buildWorld());
+export async function boot({ port = 18000 + Math.floor(Math.random() * 900), reveal = 7200, env = {}, world = null, quiet = true, dataDir = null, farm = false, hostile = null } = {}) {
+  const W = world || (await buildWorld(undefined, { farm, hostile }));
   const rpc = await startFakeRpc(W.w);
   const data = dataDir || mkdtempSync(path.join(process.env.SCRATCH || tmpdir(), "lpm-data-"));
   const envs = path.join(data, "envs.json");
@@ -46,11 +46,13 @@ const auth = { Authorization: `Bearer ${TOKEN}` };
 export const gz = (bytes) => ({ method: "POST", headers: { "Content-Type": "application/gzip" }, body: bytes });
 
 /** The packages of every bounty, the revealed archives, then the checker. */
-export async function seed(h, { archives = ["counter:1", "deposit:0", "amm:0", "amm:1"] } = {}) {
-  for (const name of Object.keys(h.B)) { const r = await api(h, "/api/statements", gz(h.pk[name].gz)); if (r.status !== 200) throw new Error(`statement ${name}: ${r.text}`); }
+export async function seed(h, { archives = ["counter:1", "deposit:0", "amm:0", "amm:1", ...Object.keys(h.subs).filter((k) => k.startsWith("farm"))] } = {}) {
+  // (uploads are limited per address: the seed comes from a few, as sponsors and provers would)
+  let n = 0; const from = (o) => ({ ...o, headers: { ...o.headers, "X-Real-IP": `192.0.2.${1 + (n++ >> 3)}` } });
+  for (const name of Object.keys(h.B)) { const r = await api(h, "/api/statements", from(gz(h.pk[name].gz))); if (r.status !== 200) throw new Error(`statement ${name}: ${r.text}`); }
   for (const k of archives) {
     const s = h.subs[k];
-    const r = await api(h, `/api/submissions/${s.bounty}/${s.index}/archive`, gz(s.archive));
+    const r = await api(h, `/api/submissions/${s.bounty}/${s.index}/archive`, from(gz(s.archive)));
     if (r.status !== 200) throw new Error(`archive ${k}: ${r.text}`);
   }
   await runChecker(h);

@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Lean Proof Market · bounties for Lean proofs about Solana programs</title>
-<meta name="description" content="Protocols escrow SOL or $LEAN for a Lean proof of an invariant of their Solana program. An automatic checker re-checks every proof with two kernels; the first proof that passes is paid.">
-<meta property="og:title" content="Lean Proof Market">
-<meta property="og:description" content="Bounties for Lean proofs about Solana programs, checked by two kernels.">
+<title>Lean Farms · what is proven about Solana protocols, read from the chain</title>
+<meta name="description" content="A directory of Solana programs ranked by evidence: whether the code can still be changed, whether the code on chain is the build its proofs were checked against, and which properties a Lean proof establishes. With bounties for the proofs that are missing.">
+<meta property="og:title" content="Lean Farms">
+<meta property="og:description" content="Frozen or not, build match, properties proven in Lean: a directory of Solana programs ranked by evidence, and bounties for the proofs that are missing.">
 <meta name="theme-color" content="#0002fd">
 <link rel="icon" href="logo.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -109,6 +109,74 @@
   .brow .rw small, .brow small { color: var(--ink-3); font-size: 12px; }
   .brow .k { display: none; font-size: 11px; color: var(--ink-3); font-family: var(--pixel); text-transform: uppercase; }
   .empty-state { background: var(--paper); color: var(--ink-2); padding: 34px; text-align: center; }
+
+  /* the directory */
+  .dlist { display: grid; gap: 12px; }
+  .drow { display: grid; grid-template-columns: minmax(0, 1.5fr) 168px 128px 128px 150px 130px; gap: 16px; align-items: center; background: var(--paper); color: var(--ink); padding: 16px 20px; text-decoration: none; transition: transform .08s, box-shadow .08s; }
+  a.drow:hover { transform: translate(-2px,-2px); box-shadow: 6px 6px 0 var(--deep); }
+  .drow.headrow { background: none; color: var(--on-3); padding-block: 0; font-size: 11px; }
+  .drow.headrow span { font-family: var(--pixel); text-transform: uppercase; letter-spacing: .03em; }
+  .drow .title { display: grid; gap: 6px; min-width: 0; }
+  .drow .title b { font: 600 18px/1.25 var(--display); letter-spacing: -.01em; overflow-wrap: anywhere; }
+  .drow .meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; color: var(--ink-3); font-size: 13px; }
+  .drow .meta code { font-size: 12px; }
+  .drow small { color: var(--ink-3); font-size: 12px; display: block; }
+  .drow .k { display: none; font-size: 11px; color: var(--ink-3); font-family: var(--pixel); text-transform: uppercase; margin-bottom: 4px; }
+  .tier { display: inline-block; font: 12px/1 var(--pixel); text-transform: uppercase; letter-spacing: .03em; padding: 7px 9px; white-space: nowrap; background: var(--paper-2); color: var(--ink-2); }
+  .tier.pure { background: var(--ok); color: #fff; } :root[data-theme="night"] .tier.pure { color: #03042a; }
+  .tier.frozen_partly { background: color-mix(in srgb, var(--ok) 16%, var(--paper)); color: var(--ok-ink); }
+  .tier.proven_upgradeable { background: color-mix(in srgb, var(--warn) 16%, var(--paper)); color: var(--warn-ink); }
+  .fact { font-weight: 600; font-size: 14px; white-space: nowrap; }
+  .fact.good::before, .fact.warn::before, .fact.bad::before, .fact.none::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 7px; background: currentColor; }
+  .fact.none { color: var(--ink-3); font-weight: 500; }
+  .slots { display: inline-flex; gap: 4px; }
+  .slot { font: 11px/1 var(--pixel); width: 26px; height: 24px; display: inline-grid; place-items: center; background: var(--paper-2); color: var(--ink-3); }
+  .slot.bytecode { background: var(--ok); color: #fff; } :root[data-theme="night"] .slot.bytecode { color: #03042a; }
+  .slot.model { background: transparent; color: var(--model); box-shadow: inset 0 0 0 1.5px var(--model); }
+  details.more { margin-top: 26px; }
+  details.more > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 10px; color: var(--on); font: 600 20px var(--display); letter-spacing: -.01em; padding: 6px 0 14px; }
+  details.more > summary::-webkit-details-marker { display: none; }
+  details.more > summary::before { content: "+"; font: 16px var(--pixel); width: 26px; height: 26px; display: inline-grid; place-items: center; border: 1px solid var(--on-line); }
+  details.more[open] > summary::before { content: "–"; }
+  details.more > summary small { font: 400 14px var(--sans); color: var(--on-3); letter-spacing: 0; }
+  .read { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  .read .panel p, .read .panel li { font-size: 15px; color: var(--ink-2); margin: 0; }
+  .read .panel ul { margin: 0; padding-left: 18px; display: grid; gap: 7px; }
+  .read .panel b { color: var(--ink); font-weight: 600; }
+  .read dl { margin: 0; display: grid; gap: 10px; }
+  .read dt { display: flex; gap: 8px; align-items: center; font-weight: 600; color: var(--ink); font-size: 15px; }
+  .read dd { margin: 3px 0 0; font-size: 14.5px; color: var(--ink-2); }
+  .listform { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .listform .wide { grid-column: 1 / -1; }
+  .field textarea { min-width: 0; border: 2px solid var(--paper-3); background: var(--paper); color: var(--ink); padding: 10px 12px; font: 15px var(--sans); resize: vertical; min-height: 64px; }
+  .field textarea:focus { outline: none; border-color: var(--accent); }
+  /* a program */
+  .fgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+  .fcard { padding: 20px; display: grid; gap: 12px; align-content: start; min-width: 0; }
+  .fcard .tag { font-size: 12px; color: var(--accent); }
+  .fcard .verdict { font: 650 30px/1.05 var(--display); letter-spacing: -.02em; }
+  .fcard .verdict.good { color: var(--ok-ink); } .fcard .verdict.warn { color: var(--warn-ink); } .fcard .verdict.bad { color: var(--bad-ink); } .fcard .verdict.none { color: var(--ink-3); }
+  .fcard p { margin: 0; font-size: 14px; color: var(--ink-2); }
+  .readat { font-size: 12.5px; color: var(--ink-3); border-top: 1px solid var(--paper-3); padding-top: 10px; }
+  .prop { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 14px; align-items: start; padding: 14px 0; border-top: 1px solid var(--paper-3); }
+  .prop:first-of-type { border-top: 0; }
+  .prop .slot { width: 40px; height: 32px; font-size: 13px; }
+  .prop b { font-weight: 600; font-size: 16px; }
+  .prop p { margin: 3px 0 0; font-size: 14px; color: var(--ink-2); }
+  .prop .links { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 13px; margin-top: 7px; align-items: center; }
+  .prop .side2 { text-align: right; display: grid; gap: 6px; justify-items: end; }
+  .stale { font: 11px/1 var(--pixel); text-transform: uppercase; padding: 5px 7px; background: color-mix(in srgb, var(--bad) 13%, var(--paper)); color: var(--bad-ink); white-space: nowrap; }
+  .selfd { color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; } .selfd i { font: 10px/1 var(--pixel); text-transform: uppercase; font-style: normal; color: var(--ink-3); border: 1px solid var(--paper-3); padding: 3px 5px; margin-left: 4px; white-space: nowrap; }
+  .bhead .selfd { color: var(--on-2); font-size: 17px; } .bhead .selfd i { color: var(--on-3); border-color: var(--on-line); }
+  .bhead h1.addr { font: 500 clamp(17px, 2.6vw, 30px)/1.2 var(--mono); letter-spacing: -.01em; overflow-wrap: anywhere; }
+  .drow .title b.mono { font: 500 17px/1.25 var(--mono); letter-spacing: -.01em; }
+  .panel > *, .prop > * { min-width: 0; }
+  details.file { border: 1px solid var(--paper-3); min-width: 0; max-width: 100%; overflow: hidden; }
+  details.file > summary { cursor: pointer; padding: 9px 12px; font-size: 13.5px; color: var(--ink-2); overflow-wrap: anywhere; }
+  details.file > pre.src { max-height: 420px; }
+  details.file > p { padding: 0 12px; }
+  .placeholder { border: 2px dashed var(--on-line); padding: 34px; color: var(--on-2); text-align: center; display: grid; gap: 8px; justify-items: center; }
+  .placeholder b { font: 600 22px var(--display); color: var(--on); }
 
   /* the bounty page */
   .back { color: var(--on-2); text-decoration: none; font-size: 14px; display: inline-flex; gap: 6px; margin-bottom: 14px; }
@@ -232,7 +300,11 @@
   .how b { color: var(--ink); font-weight: 600; }
 
   @media (max-width: 1000px) {
-    .bgrid, .twocol { grid-template-columns: 1fr; }
+    .bgrid, .twocol, .fgrid, .read { grid-template-columns: 1fr; }
+    .drow { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 16px; }
+    .drow.headrow { display: none; }
+    .drow .title { grid-column: 1 / -1; }
+    .drow .k { display: block; }
     .side { position: static; order: -1; }
     .grid3 { grid-template-columns: 1fr; }
   }
@@ -252,6 +324,12 @@
     .connect { padding: 0 10px; font-size: 14px; } .connect.on { font-size: 12px; }
     #theme { display: none; }
     .panel { padding: 16px; }
+    .drow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding: 14px 16px; }
+    .drow > div { min-width: 0; } .drow .tier { white-space: normal; line-height: 1.3; } .drow .fact { white-space: normal; }
+    .listform { grid-template-columns: 1fr; }
+    .prop { grid-template-columns: 40px minmax(0, 1fr); }
+    .prop .side2 { grid-column: 2; text-align: left; justify-items: start; }
+    .fcard .verdict { font-size: 26px; }
     .card { box-shadow: 6px 6px 0 var(--deep); }
     .stat { min-width: 0; flex: 1 1 40%; }
     .tline li { grid-template-columns: 1fr; gap: 2px; }
@@ -266,11 +344,12 @@
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="lc" viewBox="0 0 643 602"><path fill="currentColor" shape-rendering="crispEdges" d="M172 0h109v34h-109zM108 34h173v33h-173zM74 67h172v33h-172zM37 100h176v30h-176zM37 130h135v36h-135zM342 130h232v36h-232zM0 166h140v31h-140zM315 166h293v31h-293zM0 197h140v34h-140zM281 197h362v34h-362zM0 231h140v29h-140zM246 231h163v29h-163zM539 231h104v29h-104zM0 260h140v37h-140zM213 260h163v37h-163zM539 260h104v37h-104zM0 297h140v70h-140zM213 297h129v70h-129zM0 367h140v32h-140zM0 399h376v34h-376zM0 433h376v31h-376zM539 433h104v31h-104zM37 464h372v34h-372zM506 464h137v34h-137zM37 498h606v12h-606zM213 510h395v28h-395zM281 538h293v31h-293zM315 569h224v33h-224z"/></symbol></svg>
 
 <header class="nav" id="nav">
-  <div class="beta" role="note"><strong>Devnet beta:</strong> test tokens only. Checking is by invitation for now.</div>
+  <div class="beta" role="note"><strong>Devnet beta:</strong> the proof bounties run on devnet with test tokens, and checking is by invitation for now. Mainnet programs are only read.</div>
   <div class="wrap">
-    <a class="brand" href="#" aria-label="Lean Proof Market"><svg viewBox="0 0 643 602" aria-hidden="true"><use href="#lc"/></svg><span>Proofs</span></a>
+    <a class="brand" href="#" aria-label="Lean Farms"><svg viewBox="0 0 643 602" aria-hidden="true"><use href="#lc"/></svg><span>Farms</span></a>
     <nav class="tabs" aria-label="Pages">
-      <a href="#" data-view="browse">Bounties</a>
+      <a href="#" data-view="dir">Directory</a>
+      <a href="#bounties" data-view="browse">Bounties</a>
       <a href="#post" data-view="post">Post</a>
       <a href="#mine" data-view="mine">Mine</a>
       <a href="#checker" data-view="checker">Checker</a>
@@ -285,11 +364,101 @@
 </header>
 
 <main class="wrap" id="main">
+  <!-- ======================= the directory (the front page) ======================= -->
+  <section class="view" id="view-dir">
+    <div class="vhead">
+      <div>
+        <h1>What is proven, read from the chain.</h1>
+        <p>Anyone can list a Solana program. For each one this page reads three things: whether its code can still be changed, whether the code on chain is the build its proofs were checked against, and which properties a Lean proof establishes. Rows are ranked by that evidence and nothing else. <a href="#read">How to read this</a>.</p>
+      </div>
+      <div class="stats">
+        <div class="stat"><span class="tag">listed</span><b id="dsListed">–</b></div>
+        <div class="stat"><span class="tag">frozen</span><b id="dsFrozen">–</b></div>
+        <div class="stat"><span class="tag">with proofs</span><b id="dsProven">–</b></div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <input class="search" id="dq" placeholder="Search a name or an address" autocomplete="off" spellcheck="false">
+      <div class="seg" id="dCluster" role="group" aria-label="Cluster"><button data-v="" aria-pressed="true">All clusters</button><button data-v="mainnet-beta">Mainnet</button><button data-v="devnet">Devnet</button></div>
+      <a class="connect" href="#list" style="text-decoration:none;display:inline-grid;place-items:center">List a program</a>
+    </div>
+    <div class="dlist" id="dlist"></div>
+    <details class="more" id="dmore"><summary>Listed, unproven <small id="dmoreN"></small></summary><div class="dlist" id="dlistUnproven"></div></details>
+
+    <div class="sec" id="read"><h2>How to read this</h2>
+      <div class="read">
+        <div class="card panel"><h3><span class="tag">three facts</span>What each row says</h3>
+          <dl>
+            <div><dt><span class="fact good">Frozen</span></dt><dd>No key can replace the program's code: its upgrade authority is gone, or its loader has no upgrade instruction. <b>Upgradeable</b> means the named authority can replace the code at any time, so whatever is proven holds for the code that is there now and for no later one. The page reads the program's own accounts, and says when.</dd></div>
+            <div><dt><span class="fact good">Build match</span></dt><dd>The bytes on chain are the build the proofs were checked against (the same file, followed only by zeros). If the program is upgraded afterwards, its proofs are marked <span class="stale">stale</span> at the next reading and stop counting.</dd></div>
+            <div><dt><span class="slots"><span class="slot bytecode">P1</span><span class="slot model">P2</span><span class="slot">P3</span></span></dt><dd>Properties proven in Lean and accepted by the checker (a sandboxed build, then two independent kernels). A filled square is a proof about the <b>deployed bytecode</b>; an outlined one is about a <b>Lean model</b> of the program, and tying the model to the bytes is the sponsor's argument, not something checked here. Every proof links to its signed record.</dd></div>
+          </dl>
+        </div>
+        <div class="card panel"><h3><span class="tag">standard</span>The five slots</h3>
+          <p>A fixed list (<span id="stdTitle">Farm Safety Standard v1</span>), so that a filled square means the same statement for every protocol. A statement fills a slot only when it is the standard's own definition, unchanged, applied to the pinned build; the checker decides that, not the title a sponsor gives.</p>
+          <dl id="stdSlots"></dl>
+          <p id="stdPinned" class="note"></p>
+          <p><b>The adapter.</b> Each protocol tells the standard what its statements are about: which account is the vault, how a position's stake is read. That is the adapter, and a filled square means "the standard holds <b>for this adapter</b>". A protocol that points the adapter at the wrong vault has true proofs about the wrong thing. The checker cannot judge that, so a program's page shows the adapter's files in full, with their hash; all five slots must use the same one.</p>
+          <p>Anything else that is proven is listed as a <b>custom property</b>, in the sponsor's words.</p>
+        </div>
+        <div class="card panel"><h3><span class="tag">ranking</span>The tiers</h3>
+          <dl>
+            <div><dt><span class="tier pure">Pure</span></dt><dd>Frozen, build match, and all five slots proven of the bytecode, with one adapter. Proofs about a model never count towards it.</dd></div>
+            <div><dt><span class="tier frozen_partly">Frozen, partly proven</span></dt><dd>Frozen, with at least one property proven.</dd></div>
+            <div><dt><span class="tier proven_upgradeable">Proven, upgradeable</span></dt><dd>Something is proven of the code on chain now; an authority can still replace that code.</dd></div>
+            <div><dt><span class="tier">Listed, unproven</span></dt><dd>Nothing proven that applies to the code on chain. Open bounties show where a proof is being paid for.</dd></div>
+          </dl>
+          <p>Inside a tier: more slots of the standard, bytecode before model-level, statements the preflight did not flag as trivial or refuted. The escrow of a program's bounties only breaks ties: payment buys no rank.</p>
+        </div>
+        <div class="card panel" style="grid-column:1/-1"><h3><span class="tag">threat model</span>Who this page assumes it is dealing with</h3>
+          <p>Assume the project behind a row is a capable attacker who wants the top tier for a program with a hidden way to take deposits. The page is built so that nothing such a project controls moves its row:</p>
+          <ul>
+            <li><b>Names, descriptions, links and titles count for nothing.</b> They are shown as <i>self-described</i>. A program's identity is its address: check it against the one you mean to use, because anyone can list any program under any name.</li>
+            <li><b>Only two sources feed a tier:</b> accounts this site reads from the chain itself, again on a timer, and records the checker signed after rebuilding the proof and re-checking it with two kernels.</li>
+            <li><b>A slot fills only</b> when the statement is the standard's own pinned text applied to the exact bytes on chain, the preflight did not find it trivial or refuted, and it is about the bytecode. A package that copies the standard's name, or changes one of its files, gets nothing.</li>
+            <li><b>What such a project can still do:</b> choose an adapter that leaves the real funds out (read the adapter on the program's page); depend on a program or a token someone else controls (the page lists the programs named in the code and whether they can change, and for any mint named: its freeze and mint authorities); hide a call target that is computed at run time (the scan cannot see it; the statements say what is assumed about calls); or rely on something outside every statement.</li>
+          </ul>
+        </div>
+        <div class="card panel" id="assumptions"><h3><span class="tag">limits</span>What a proof assumes, and what it does not cover</h3>
+          <p>A proof here is a theorem about a statement, under stated assumptions. It is not an audit and not a promise about a protocol.</p>
+          <ul>
+            <li><b>The sBPF model.</b> Bytecode statements speak of the program's instructions under lean-solana-kit's model of sBPF v3. The model is tested against the Agave validator, not proven equal to it, and has no compute meter. <a href="https://github.com/MidTermDev/lean-solana-kit/blob/main/Spec/Sbpf.lean" target="_blank" rel="noopener">The model</a></li>
+            <li><b>The SPL Token specification.</b> What a token transfer does is taken from a specification of the token program, not from that program's own bytecode. <a href="https://github.com/MidTermDev/lean-solana-kit/blob/main/Kit/Token.lean" target="_blank" rel="noopener">The token call specifications</a></li>
+            <li><b>The runtime's behaviour at a cross-program call.</b> How accounts are handed to a called program and what comes back is assumed as the kit states it. <a href="https://github.com/MidTermDev/lean-solana-kit/blob/main/Spec/Cpi.lean" target="_blank" rel="noopener">The CPI assumptions</a></li>
+            <li><b>The statement itself.</b> A proof establishes exactly its statement, with the adapter the protocol supplied (which account is the vault, how a position is read). Read the statement: each property links to it.</li>
+          </ul>
+          <p><b>Not covered:</b> price risk; the tokens themselves (a freeze authority can lock a vault, a mint authority can dilute, Token-2022 extensions can take or block transfers: the page shows these for the mints someone named, and cannot know it was shown every mint); other programs a protocol calls, beyond what the statements assume; whether the adapter is the right one; front ends; keys; the validator software; and anything else outside the statements listed on a program's page.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="sec" id="list"><h2>List a program</h2>
+      <div class="card panel">
+        <p class="note">Listing is open to anyone and runs no code: the address is read from the chain, and must be an executable program. The name, link and description are yours: they are shown as self-described, and they change nothing about the row.</p>
+        <div class="listform">
+          <div class="field"><label for="lpAddr">Program address</label><input id="lpAddr" spellcheck="false" autocomplete="off" placeholder="base58"></div>
+          <div class="field"><label for="lpCluster">Cluster</label><select id="lpCluster"><option value="mainnet-beta">Mainnet</option><option value="devnet">Devnet</option></select></div>
+          <div class="field"><label for="lpName">Name (optional, 48 characters)</label><input id="lpName" maxlength="48" autocomplete="off"></div>
+          <div class="field"><label for="lpUrl">Link (optional, https)</label><input id="lpUrl" maxlength="200" autocomplete="off" placeholder="https://"></div>
+          <div class="field wide"><label for="lpDesc">What it is (optional, 280 characters)</label><textarea id="lpDesc" maxlength="280"></textarea></div>
+        </div>
+        <div id="lpMsg"></div>
+        <button class="go" id="lpGo" type="button">List it</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= one program ======================= -->
+  <section class="view" id="view-program"><div id="program"></div></section>
+
+  <!-- ======================= the reference farm's app (comes with the farm) ======================= -->
+  <section class="view" id="view-farm"><div id="farm"></div></section>
+
   <!-- ======================= browse ======================= -->
   <section class="view" id="view-browse">
     <div class="vhead">
       <div>
-        <h1>Proofs, paid for.</h1>
+        <h1>Proof bounties.</h1>
         <p>Protocols escrow SOL or $LEAN for a Lean proof of an invariant of their program. A checker rebuilds each proof in a sandbox and re-checks it with two kernels; the first proof of exactly the frozen statement is paid.</p>
       </div>
       <div class="stats">
@@ -381,9 +550,10 @@
 
 <footer>
   <div class="wrap">
-    <span>Lean Proof Market · open source · proofs checked by Lean's kernel and nanoda</span>
+    <span>Lean Farms · open source · proofs checked by Lean's kernel and nanoda</span>
     <nav aria-label="More">
-      <a href="https://github.com/MidTermDev/lean-proof-market" target="_blank" rel="noopener">GitHub</a>
+      <a href="#read">How to read this</a>
+      <a href="https://github.com/MidTermDev/lean-farms" target="_blank" rel="noopener">GitHub</a>
       <a href="https://amm.leanclient.app" target="_blank" rel="noopener">Lean AMM</a>
       <a href="https://leanclient.app/verify" target="_blank" rel="noopener">Lean Verify</a>
       <a href="https://leanclient.app/" target="_blank" rel="noopener">Lean Client</a>

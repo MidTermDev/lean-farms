@@ -20,7 +20,23 @@ const SOL = 1_000_000_000n, LEANU = 1_000_000n;
 export function newWorld() {
   return { accounts: new Map(), txs: [], slot: 300_000_000, sent: [] };
 }
-export function setAccount(w, address, { owner, lamports, data = Buffer.alloc(0) }) { w.accounts.set(address, { owner, lamports: BigInt(lamports), data: Buffer.from(data) }); }
+export function setAccount(w, address, { owner, lamports, data = Buffer.alloc(0), executable = false }) { w.accounts.set(address, { owner, lamports: BigInt(lamports), data: Buffer.from(data), executable }); }
+export const UPGRADEABLE = "BPFLoaderUpgradeab1e11111111111111111111111", LOADER_V2 = "BPFLoader2111111111111111111111111111111111";
+/** A program-data account's bytes: tag 3, the last-deploy slot, the authority (null: none), the code, `pad` zeros. */
+export function programData({ so, authority = null, slot = 1, pad = 300 }) {
+  const h = Buffer.alloc(45); h.writeUInt32LE(3, 0); h.writeBigUInt64LE(BigInt(slot), 4);
+  if (authority) { h[12] = 1; h.set(M.b58decode(authority), 13); }
+  return Buffer.concat([h, Buffer.from(so), Buffer.alloc(pad)]);
+}
+/** A deployed program of the upgradeable loader (its program and program-data accounts), or with `loader: LOADER_V2`
+ * the code in the program account itself. `closed`: the program-data account is gone. */
+export function setProgram(w, address, { so, authority = null, slot = 1, loader = UPGRADEABLE, closed = false, pad = 300 }) {
+  if (loader !== UPGRADEABLE) return setAccount(w, address, { owner: loader, lamports: 1_000_000, data: Buffer.from(so), executable: true });
+  const pd = addr(`programdata:${address}`), d = Buffer.alloc(36); d.writeUInt32LE(2, 0); d.set(M.b58decode(pd), 4);
+  setAccount(w, address, { owner: UPGRADEABLE, lamports: 1_141_440, data: d, executable: true });
+  if (closed) w.accounts.delete(pd); else setAccount(w, pd, { owner: UPGRADEABLE, lamports: 1_000_000, data: programData({ so, authority, slot, pad }) });
+  return pd;
+}
 export function tokenAccount(mint, owner, amount) {
   const b = Buffer.alloc(165); b.set(M.b58decode(mint), 0); b.set(M.b58decode(owner), 32); b.writeBigUInt64LE(BigInt(amount), 64); b[108] = 1; return b;
 }
@@ -97,6 +113,7 @@ export async function packages() {
 
 // ------------------------------------------------------------------ the checker's records (§3.8)
 
+export const FARM_ADAPTER = createHash("sha256").update("the fixture farm's adapter").digest("hex");
 export function checker(name = "checker") {
   const key = keyOf(name);
   let prev = "0".repeat(64);
@@ -112,7 +129,7 @@ export function checker(name = "checker") {
     preflight: (f) => signRec({ v: 1, kind: "preflight", cluster: "devnet", statement_hash: f.statementHash, env_hash: f.envHash, build_hash: f.buildHash ?? "", program: f.program ?? "",
       x_s_sha256: sha256(Buffer.from(f.statementHash)).toString("hex"), kernel_print: f.print, flags: f.flags || [], sanity: { satisfiable: !!f.satisfiable, discriminates: false },
       tools: { lint: "accept", build: "ok", leanchecker: "accept", nanoda: "accept", compare: "accept", con_ron: "accepted" }, chain_match: f.chainMatch ?? "none",
-      result: f.result ?? "ok", reason: f.reason ?? "", started: f.t, finished: f.t + 40, checker_commit: "c0ffee1" }),
+      ...(f.standard && { standard: f.standard, slot: f.slot, adapter: f.adapter ?? FARM_ADAPTER }), result: f.result ?? "ok", reason: f.reason ?? "", started: f.t, finished: f.t + 40, checker_commit: "c0ffee1" }),
     check: (f) => signRec({ v: 1, kind: "check", cluster: "devnet", market: f.market, config: f.config, bounty: f.bounty, index: f.index, commitment: f.commitment,
       payee: f.payee, archive_sha256: f.archive ?? "", statement_hash: f.statementHash, env_hash: f.envHash, build_hash: f.buildHash ?? "", result: f.result, reason: f.reason ?? "",
       tools: f.result === "lapsed" ? {} : { leanchecker: "accept", nanoda: f.result === "accepted" ? "accept" : "refuse", compare: f.result === "accepted" ? "accept" : "reject", con_ron: f.result === "accepted" ? "accepted" : "declined" },
@@ -124,10 +141,32 @@ export function checker(name = "checker") {
 
 export const ENV_HASH = "5d0c2b1e6f3a49d8b7c6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4";
 
-export async function buildWorld(T = Math.floor(Date.now() / 1000)) {
+export const TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+// the farm's fixture build: it calls other programs, and names the two token programs
+export const FARM_SO = Buffer.concat([Buffer.from("\x7fELF fixture build of lean_farms.so ".repeat(50)), Buffer.from(M.b58decode(TOKEN)), Buffer.from(" sol_invoke_signed_c "), Buffer.from(M.b58decode(M.TOKEN_2022)), Buffer.from(" end")]);
+/** A token mint's bytes (SPL Token: 82; Token-2022 with `extensions` [[type, length]]: padded to 165, then TLV). */
+export function mintData({ mintAuthority = null, freezeAuthority = null, supply = 1_000_000n, decimals = 6, extensions = null }) {
+  const b = Buffer.alloc(82);
+  if (mintAuthority) { b.writeUInt32LE(1, 0); b.set(M.b58decode(mintAuthority), 4); }
+  b.writeBigUInt64LE(BigInt(supply), 36); b[44] = decimals; b[45] = 1;
+  if (freezeAuthority) { b.writeUInt32LE(1, 46); b.set(M.b58decode(freezeAuthority), 50); }
+  if (!extensions) return b;
+  const tlv = Buffer.concat(extensions.map(([t, n]) => { const h = Buffer.alloc(4 + n); h.writeUInt16LE(t, 0); h.writeUInt16LE(n, 2); return h; }));
+  return Buffer.concat([b, Buffer.alloc(83), Buffer.from([1]), tlv]);
+}
+export const farmPackage = (slot, program, so = FARM_SO) => ({ ...toyStatement(), "Bounty.lean": `import Bounty.Built\nimport Bounty.FarmSafety.Slots\n\n/-- Farm Safety ${slot} of the pinned build. -/\ndef Bounty.Target : Prop := FarmSafety.${slot} Spec.Built.prog Bounty.Adapter.farm\n`,
+  "Bounty/FarmSafety/Slots.lean": "-- (the fixture's stand-in for the standard's files)\n",
+  "Bounty/Adapter.lean": "import Bounty.FarmSafety.Slots\n\nnamespace Bounty.Adapter\n\n/-- Which accounts the standard's statements are about, for this farm. -/\ndef farm : FarmSafety.Adapter where\n  stakeVault := 3\n  rewardVault := 4\n  position := 1\n\nend Bounty.Adapter\n", "program.so": so, "README.md": `# Reference farm: ${slot}\n\nThe farm's deployed build, slot ${slot} of the standard.\n`,
+  "bounty.json": JSON.stringify({ version: 1, env: "lean-4.36.0-kit-0.2.0", cluster: "devnet", program, verify: null, campaign: "Farm Safety Standard v1" }) });
+
+/** `farm`: also a frozen farm program with the standard's five slots proven of its build (five open bounties, each
+ * with an accepted record), the deployed AMM and counter programs, so that the directory has every tier. */
+export async function buildWorld(T = Math.floor(Date.now() / 1000), { farm = false, hostile = null } = {}) {
   const w = newWorld(), market = addr("market"), config = addr("config"), treasury = addr("treasury"), tconfig = addr("tconfig");
   const leanMint = addr("lean-mint"), leanAcct = addr("treasury-lean"), admin = addr("admin"), tadmin = addr("treasury-admin");
   const ck = checker(), pk = await packages();
+  const farmProgram = addr("farm-program"), farmSlots = farm ? ["P1", "P2", "P3", "P4", "P5"] : [];
+  for (const n of farmSlots) { const gz = pkgTar(farmPackage(n, farmProgram)), p = await checkPackage(readTar(gunzipSync(gz))); pk[`farm${n}`] = { gz, statementHash: p.statementHash, buildHash: p.buildHash, meta: p.meta }; }
   const delay = 172800, grace = 604800, rentB = M.BOUNTY_RENT;
   setAccount(w, config, { owner: market, lamports: M.rent(M.CONFIG_SIZE), data: encodeConfig({ admin, checker: ck.key.publicKey, feeVault: tconfig, leanMint, delay, grace }) });
   const tFees = 50_000_000n + 120_000_000n; // released fee + earlier fees
@@ -141,7 +180,8 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000)) {
   setAccount(w, addr("pool"), { owner: addr("amm-program"), lamports: 2_672_640, data: pool });
 
   const sponsor = addr("sponsor-1"), sponsor2 = addr("sponsor-2");
-  const B = { counter: addr("bounty-counter"), vault: addr("bounty-vault"), amm: addr("bounty-amm"), deposit: addr("bounty-deposit"), zero: addr("bounty-zero") };
+  const B = { counter: addr("bounty-counter"), vault: addr("bounty-vault"), amm: addr("bounty-amm"), deposit: addr("bounty-deposit"), zero: addr("bounty-zero"),
+    ...Object.fromEntries(farmSlots.map((n) => [`farm${n}`, addr(`bounty-farm-${n}`)])) };
   const records = [], subs = {}, preflightT = T - 7 * 86400;
   // preflights first, in this order
   const prints = {
@@ -152,8 +192,15 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000)) {
     zero: "def Bounty.Target : Prop := forall (n : Nat), Eq (HAdd.hAdd 0 n) n",
   };
   const flags = { counter: [], vault: ["MODEL_LEVEL", "NO_SANITY"], amm: ["UNMODELLED_SYSCALL:0x9377323c", "NO_SANITY"], deposit: ["MODEL_LEVEL", "NO_SANITY"], zero: ["MODEL_LEVEL", "TRIVIAL", "NO_SANITY"] };
+  for (const n of farmSlots) { prints[`farm${n}`] = `def Bounty.Target : Prop := FarmSafety.${n} Spec.Built.prog Bounty.Adapter.farm`; flags[`farm${n}`] = []; }
   for (const name of Object.keys(B)) records.push({ kind: "preflight", statementHash: pk[name].statementHash, rec: ck.preflight({ statementHash: pk[name].statementHash, envHash: ENV_HASH,
-    buildHash: pk[name].buildHash, program: pk[name].meta.program, print: prints[name], flags: flags[name], satisfiable: name === "counter", chainMatch: pk[name].buildHash ? "match" : "none", t: preflightT }) });
+    buildHash: pk[name].buildHash, program: pk[name].meta.program, print: prints[name], flags: flags[name], satisfiable: name === "counter" || name.startsWith("farm"), chainMatch: pk[name].buildHash ? "match" : "none",
+    // `hostile`: what a project after a top row might get the checker to sign, one at a time: "adapter" (P5 proven
+    // with another adapter than P1..P4), "trivial" (P4's statement flagged TRIVIAL), "standard" (P3 tagged with
+    // another standard), "model" (P2 at model level)
+    ...(name.startsWith("farm") && { standard: hostile === "standard" && name === "farmP3" ? "farm-safety-v0" : "farm-safety-v1", slot: name.slice(4),
+      ...(hostile === "adapter" && name === "farmP5" && { adapter: "b".repeat(64) }) }),
+    ...(hostile === "trivial" && name === "farmP4" && { flags: ["TRIVIAL"] }), ...(hostile === "model" && name === "farmP2" && { flags: ["MODEL_LEVEL"] }), t: preflightT }) });
 
   const post = (name, { kind = M.SOL, sp = sponsor, time, reward, refundTo, vault, bump = 0, expiry }) => {
     const b = B[name], p = pk[name];
@@ -223,5 +270,22 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000)) {
   acct("zero", { expiry: T + 3 * 86400 }, BigInt(rentB) + 2n * SOL / 100n);
   for (const n of ["counter", "zero"]) { const a = w.accounts.get(B[n]); a.data = Buffer.from(encodeBounty({ ...M.decodeBounty(a.data), feeVault: tconfig })); }
 
-  return { w, T, market, config, treasury, tconfig, leanMint, leanAcct, admin, ck, pk, B, subs, records, sponsor };
+  if (farm) {
+    // the programs themselves: the farm frozen, the AMM upgradeable, the counter frozen; each runs its pinned build
+    setProgram(w, farmProgram, { so: FARM_SO, authority: null, slot: 299_000_000 });
+    setProgram(w, TOKEN, { so: Buffer.from("the token program"), loader: LOADER_V2 });
+    setProgram(w, M.TOKEN_2022, { so: Buffer.from("the token-2022 program"), authority: addr("token-2022-authority"), slot: 290_000_000 });
+    setAccount(w, addr("stake-mint"), { owner: TOKEN, lamports: 1_461_600, data: mintData({ freezeAuthority: addr("a-freezer") }) });
+    setAccount(w, addr("reward-mint"), { owner: TOKEN, lamports: 1_461_600, data: mintData({}) });
+    setProgram(w, addr("amm-program"), { so: PACKAGES.amm["program.so"], authority: addr("amm-upgrade-authority"), slot: 298_000_000 });
+    setProgram(w, addr("counter-program"), { so: PACKAGES.counter["program.so"], authority: null, slot: 297_000_000 });
+    farmSlots.forEach((n, i) => {
+      const name = `farm${n}`;
+      post(name, { time: T - 4 * 3600 + i, reward: SOL / 2n, expiry: T + 30 * 86400 });
+      submit(name, 0, "prover-f", T - 45 * 60 + i);
+      verdict(name, 0, "accepted");
+      acct(name, { expiry: T + 30 * 86400, submissions: 1, feeVault: tconfig }, BigInt(rentB) + SOL / 2n);
+    });
+  }
+  return { w, T, market, config, treasury, tconfig, leanMint, leanAcct, admin, ck, pk, B, subs, records, sponsor, farmProgram };
 }

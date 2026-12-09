@@ -45,7 +45,7 @@ export function startFakeRpc(w, port = 0) {
   const account = (a, slice) => {
     if (!a) return null;
     const data = slice ? a.data.subarray(slice.offset, slice.offset + slice.length) : a.data;
-    return { owner: a.owner, lamports: Number(a.lamports), data: [data.toString("base64"), "base64"], executable: false, rentEpoch: 0, space: a.data.length };
+    return { owner: a.owner, lamports: Number(a.lamports), data: [data.toString("base64"), "base64"], executable: !!a.executable, rentEpoch: 0, space: a.data.length };
   };
   const methods = {
     getAccountInfo: ([k, o]) => ({ context: { slot: w.slot }, value: account(w.accounts.get(k), o?.dataSlice) }),

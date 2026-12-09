@@ -55,7 +55,9 @@ async function shot(tab, name, full = true) {
   console.log(`${name}.png`);
 }
 
-const views = [["browse", "#"], ["bounty-bytecode", `#b/${B.counter}`], ["bounty-model-lean", `#b/${B.vault}`], ["bounty-awarded", `#b/${B.amm}`], ["bounty-closed", `#b/${B.deposit}`],
+const farm = addr("farm-program"), ammDev = addr("amm-program"), ammMain = addr("mainnet-amm");
+const views = [["directory", "#"], ["program-pure", `#p/${farm}/devnet`], ["program-upgradeable", `#p/${ammDev}/devnet`], ["program-mainnet", `#p/${ammMain}`], ["program-unlisted", `#p/${addr("not-listed")}`], ["farm-placeholder", `#farm/${farm}`],
+  ["browse", "#bounties"], ["bounty-bytecode", `#b/${B.counter}`], ["bounty-model-lean", `#b/${B.vault}`], ["bounty-awarded", `#b/${B.amm}`], ["bounty-closed", `#b/${B.deposit}`],
   ["checker", "#checker"], ["treasury", "#treasury"], ["post", "#post"]];
 for (const vp of ["desktop", "mobile"]) {
   const { ctx, tab } = await open(vp, "blue", false);
@@ -68,8 +70,49 @@ for (const vp of ["desktop", "mobile"]) {
 }
 { // night, two pages
   const { ctx, tab } = await open("desktop", "night", false);
-  for (const [name, hash] of [["browse", "#"], ["bounty-bytecode", `#b/${B.counter}`]]) { await tab.goto(`${page0}/${hash}`); await tab.waitForTimeout(1200); await shot(tab, `${name}-desktop-night`); }
+  for (const [name, hash] of [["directory", "#"], ["program-pure", `#p/${farm}/devnet`], ["browse", "#bounties"], ["bounty-bytecode", `#b/${B.counter}`]]) { await tab.goto(`${page0}/${hash}`); await tab.waitForTimeout(1200); await shot(tab, `${name}-desktop-night`); }
   await ctx.close();
+}
+
+// the directory: what the rows say, the wording, listing a program
+for (const vp of ["desktop", "mobile"]) {
+  const { ctx, tab } = await open(vp, "blue", false);
+  const errors = []; tab.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  await tab.goto(`${page0}/`); await tab.waitForTimeout(1500);
+  const rowsText = await tab.locator("#dlist a.drow").allTextContents();
+  check(`${vp}: the directory's first row is the pure farm; the upgradeable AMM follows; unproven rows are folded below`, /Reference farm/.test(rowsText[0] || "") && /Pure/i.test(rowsText[0]) && /Frozen/.test(rowsText[0]) && /Build match/.test(rowsText[0])
+    && /Lean AMM \(devnet\)/.test(rowsText[1] || "") && /Upgradeable/.test(rowsText[1]) && rowsText.length === 2 && !(await tab.locator("#dlistUnproven").isVisible()) && (await tab.locator("#dlistUnproven a.drow").count()) === 4);
+  const unproven = await tab.locator("#dlistUnproven a.drow").evaluateAll((els) => els.map((e) => e.textContent));
+  check(`${vp}: every row leads with its address and marks its name self-described; a second program listed under the farm's name is another address in the unproven fold, not beside it`,
+    rowsText.every((t) => /self-described|no name given/.test(t)) && rowsText[0].includes(farm.slice(0, 6)) && unproven.some((t) => /Reference farm/.test(t) && /Tokenz/.test(t) && /Listed, unproven/i.test(t)) && /names upgradeable code/.test(rowsText[0]));
+  check(`${vp}: no horizontal overflow on the directory`, await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth && ![...document.querySelectorAll("#view-dir *")].some((e) => e.getBoundingClientRect().right > innerWidth + 1)));
+  const words = await tab.evaluate(() => document.getElementById("main").innerText);
+  check(`${vp}: the directory makes no claim of "audited", "risk free", "guaranteed" or "safe"`, !/\baudited\b|risk[ -]free|\bguaranteed?\b|\bsafe\b|\bsecure\b/i.test(words.replace(/Farm Safety Standard v1/g, "").replace(/not an audit/gi, "")));
+  check(`${vp}: "How to read this" names the three assumptions, each with a link, and says price risk is not covered`, (await tab.locator("#assumptions li a").count()) >= 3 && /price risk/.test(await tab.locator("#assumptions").innerText()) && /sBPF model/.test(await tab.locator("#assumptions").innerText()));
+  await tab.goto(`${page0}/#p/${farm}/devnet`); await tab.waitForTimeout(1200);
+  const page = await tab.locator("#program").innerText();
+  check(`${vp}: the farm's page: frozen, build match, five properties each with its signed record, devnet beta`, /Frozen/.test(page) && /Build match/.test(page) && /5 properties/.test(page) && (await tab.locator("#program .prop [data-record]").count()) === 10 && /Devnet beta/.test(page) && /Read .* ago/.test(page));
+  check(`${vp}: the farm's page leads with the address, shows the adapter's file in full with its hash, and says Pure is about this adapter`, (await tab.locator("#program h1").innerText()).trim() === farm && /self-described/.test(page) && /stakeVault := 3/.test(page) && /Adapter hash/.test(page) && /for this adapter/i.test(page));
+  check(`${vp}: the farm's page lists the programs named in the code with whether they can change, and the named mint's freeze authority as a warning`, /Token-2022/.test(page) && /upgradeable/.test(page) && /SPL Token/.test(page) && /Freeze authority/.test(page) && /can freeze any account/.test(page));
+  await tab.locator("#program .prop [data-record]").first().click(); await tab.waitForSelector("#recordDialog[open]", { timeout: 5000 }).catch(() => {});
+  check(`${vp}: a property opens its signed record (accepted, signed by the checker key)`, /"result": "accepted"/.test(await tab.locator("#recBody").innerText()) && /yes/.test(await tab.locator("#recBody").innerText()));
+  await tab.keyboard.press("Escape");
+  await tab.goto(`${page0}/#p/${ammMain}`); await tab.waitForTimeout(1200);
+  const mp = await tab.locator("#program").innerText();
+  check(`${vp}: the mainnet AMM's page reads upgradeable, with its authority, and shows no proof`, /Upgradeable/.test(mp) && /Upgrade authority/.test(mp) && /0 properties/.test(mp) && /Listed, unproven/i.test(mp) && !/Devnet beta/.test(mp));
+  check(`${vp}: no horizontal overflow on a program page`, await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await tab.goto(`${page0}/#p/${farm}/devnet`); await tab.waitForTimeout(1200);
+  const wide = await tab.evaluate(() => [...document.querySelectorAll("#program *")].filter((e) => !e.closest("pre") && e.getBoundingClientRect().right > innerWidth + 1).map((e) => `${e.tagName}.${e.className}`).slice(0, 5));
+  check(`${vp}: nothing on the farm's page reaches past the screen's edge`, wide.length === 0); if (wide.length) console.log(wide.join(" "));
+  // listing: a refusal is said, a program is listed and its page opens
+  await tab.goto(`${page0}/#list`); await tab.waitForTimeout(800);
+  await tab.fill("#lpAddr", addr("a-wallet-not-a-program")); await tab.selectOption("#lpCluster", "devnet"); await tab.click("#lpGo");
+  await tab.waitForSelector("#lpMsg .msg.bad", { timeout: 10000 }).catch(() => {});
+  check(`${vp}: listing an address that is not a program is refused, in words`, /not an executable program/.test(await tab.locator("#lpMsg").innerText()));
+  await ctx.close();
+  const real = errors.filter((e) => !/Failed to load resource|ERR_FAILED|net::/.test(e));
+  check(`${vp}: no console errors on the directory pages`, real.length === 0);
+  if (real.length) console.log(real.join("\n"));
 }
 
 // the flows, with the test wallet

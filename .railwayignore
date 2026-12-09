@@ -8,4 +8,5 @@
 !/checker
 /checker/*
 !/checker/envs.json
+!/checker/standards.json
 /server/test

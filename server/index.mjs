@@ -7,8 +7,10 @@
 //           POST /api/submissions/:bounty/:index/archive (a .tar.gz)          GET /api/verdicts?bounty=&after=
 //           GET  /api/verdicts/:hash  /api/logs/:hash  /api/archives/:sha256  /api/treasury   POST /api/rpc
 //           GET  /api/allowed?wallet=
+//           GET  /api/programs  /api/programs/:address?cluster=   POST /api/programs (JSON: a listing)   (§9)
+//           POST /api/programs/:address/mints (JSON: { cluster, mint })
 // Internal (Authorization: Bearer CHECKER_TOKEN): GET /internal/jobs?role=build|sign&limit=  GET /internal/files/:sha256
-//           POST /internal/jobs/:id/export   POST /internal/jobs/:id/result   PUT /internal/allow
+//           POST /internal/jobs/:id/export   POST /internal/jobs/:id/result   PUT /internal/allow   PUT /internal/programs
 //
 // The allow-list (DESIGN.md §3.11): every upload is stored, but a job for the checker is made, and handed out, only
 // when the wallets behind it are on the list: a statement package's by a signature over its statement hash (headers
@@ -20,7 +22,9 @@
 // TREASURY_CONFIG, REVEAL_WINDOW (s), DATA_DIR, CHECKER_TOKEN, RECEIPT_KEY (a 64-hex seed or a keypair file; else a
 // key made on first start and kept in DATA_DIR/receipt.seed), ALLOWED_ORIGINS, ALLOW_LIST, LISTING_MIN_SOL,
 // LISTING_MIN_LEAN, ENVS_FILE, POLL_MS, CRANK_KEY, BUYBACK_KEY, RELEASE_EVERY, BUYBACK_EVERY (the cranks' periods, s;
-// the cranks can also run apart from the backend: scripts/crank.mjs).
+// the cranks can also run apart from the backend: scripts/crank.mjs). The directory (§9): MAINNET_RPC_URL and
+// DEVNET_RPC_URL (the read-only node of the cluster the market is not on; public by default), STANDARDS_FILE,
+// PROGRAMS_REFRESH (s between two readings of a program, 600), PROGRAMS_MAX (2000).
 
 import http from "node:http";
 import { randomBytes, timingSafeEqual, createHash } from "node:crypto";
@@ -31,6 +35,7 @@ import { rpcClient, eventsOf, signer, checkRecord, signedBytes, sha256, verify58
 import * as M from "../web/src/market.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "../web/src/pkg.js";
 import { startCranks } from "./crank.mjs";
+import { createDirectory, CLUSTERS } from "./programs.mjs";
 
 const env = process.env;
 const PORT = Number(env.PORT || 8080);
@@ -41,7 +46,7 @@ const MARKET = env.MARKET_PROGRAM || "", CONFIG = env.MARKET_CONFIG || "";
 const TREASURY = env.TREASURY_PROGRAM || "", TCONFIG = env.TREASURY_CONFIG || "";
 const R = Number(env.REVEAL_WINDOW || (CLUSTER === "devnet" ? 600 : 7200));
 const DATA = env.DATA_DIR || "./data";
-const ORIGINS = (env.ALLOWED_ORIGINS || "https://proofs.leanclient.app").split(",").map((o) => o.trim()).filter(Boolean);
+const ORIGINS = (env.ALLOWED_ORIGINS || "https://farms.leanclient.app,https://proofs.leanclient.app,https://lean-proof-market.vercel.app").split(",").map((o) => o.trim()).filter(Boolean);
 const LISTING = { sol: BigInt(env.LISTING_MIN_SOL || 100_000_000), lean: BigInt(env.LISTING_MIN_LEAN || 10_000_000_000) };
 const POLL_MS = Number(env.POLL_MS || 10000);
 const TOKEN = env.CHECKER_TOKEN || "";
@@ -101,6 +106,7 @@ function apply(x) {
     }
     case "log": S.logs.add(x.hash); return;
     case "allow": if (!ALLOW_FIXED) S.allow = new Set(x.wallets); return;
+    default: DIR.apply(x);
   }
 }
 
@@ -332,6 +338,26 @@ function configView() {
     receipt_key: receiptKey.publicKey, checker_commit: S.records.at(-1)?.checker_commit ?? null, indexed_through: S.indexedAt, records: S.records.length };
 }
 
+// ------------------------------------------------------------------ the directory of programs (§9)
+
+// The other cluster is read through a node of its own: public, read-only, and sent nothing but account reads.
+const PUBLIC_RPC = { "mainnet-beta": "https://api.mainnet-beta.solana.com", devnet: "https://api.devnet.solana.com" };
+const STANDARD = (() => {
+  for (const f of [env.STANDARDS_FILE, new URL("../checker/standards.json", import.meta.url).pathname]) if (f && existsSync(f)) try {
+    const [id, s] = Object.entries(JSON.parse(readFileSync(f, "utf8")))[0];
+    return { id, title: s.title, pinned: Object.keys(s.files || {}).length > 0, paths: Object.keys(s.files || {}), slots: Object.fromEntries(Object.entries(s.slots).map(([k, v]) => [k, { title: v.title, text: v.text }])) };
+  } catch {}
+  return null;
+})();
+const DIR = createDirectory({
+  cluster: CLUSTER, isKey: M.isKey, now, record: (e) => record(e), standard: STANDARD,
+  rpcs: Object.fromEntries(CLUSTERS.map((c) => [c, c === CLUSTER ? RPC : rpcClient(env[c === "devnet" ? "DEVNET_RPC_URL" : "MAINNET_RPC_URL"] || PUBLIC_RPC[c], { timeout: 30000 })])),
+  records: () => S.records, recordBy: S.recordBy, statements: S.statements, bounties: () => [...S.bounties.values()].filter((b) => b.post || b.account).map((b) => bountyView(b)),
+  fileBytes: (h) => (hasFile(h) ? readFileSync(fileOf(h)) : null), refreshMs: Number(env.PROGRAMS_REFRESH || 600) * 1000, maxPrograms: Number(env.PROGRAMS_MAX || 2000),
+});
+let listings = 0, listingsSince = 0; // listings accepted in the current hour, from everyone
+const dirCache = { at: 0, body: null };
+
 // ------------------------------------------------------------------ files on the volume, by sha256
 
 const fileOf = (h) => `${DATA}/files/${h}`;
@@ -547,7 +573,7 @@ function postResult(job, body) {
   if (r.kind === "preflight" && r.statement_hash !== job.statement_hash) throw refuse(400, "the record is about another statement");
   record({ t: "rec", r: { hash, text, signature: body.signature, signed: true, kind: r.kind, result: r.result ?? null, reason: r.reason ?? null,
     bounty: r.bounty ?? null, index: r.index ?? null, statement_hash: r.statement_hash ?? null, log_sha256: r.log_sha256 ?? null, kernel_print: r.kernel_print ?? null,
-    subject: r.subject ?? null, flags: r.flags ?? null, build_hash: r.build_hash ?? null, checker_commit: r.checker_commit ?? null, at: now() } });
+    subject: r.subject ?? null, flags: r.flags ?? null, build_hash: r.build_hash ?? null, standard: r.standard ?? null, slot: r.slot ?? null, checker_commit: r.checker_commit ?? null, at: now() } });
   if (r.result === "error" && job.attempts < 5) updateJob(job, { state: "queued", attempts: job.attempts + 1, not_before: now() + 300 });
   else updateJob(job, { state: "done", finished: now() });
   return { ok: true, hash };
@@ -713,7 +739,7 @@ const HEX = /^[0-9a-f]{64}$/;
 
 async function route(req, res, url, ip) {
   const p = url.pathname, q = url.searchParams, get = req.method === "GET";
-  if (p === "/health") return send(res, 200, { ok: true, indexed_through: S.indexedAt, bounties: S.bounties.size, records: S.records.length, upstream: RPC.host });
+  if (p === "/health") return send(res, 200, { ok: true, indexed_through: S.indexedAt, bounties: S.bounties.size, records: S.records.length, programs: DIR.size(), upstream: RPC.host });
   if (p.startsWith("/api/") && get && p !== "/api/rpc" && tooMany(ip, "api", 600)) return send(res, 429, { error: "too many requests: wait a minute" });
   if (p === "/api/config" && get) return send(res, 200, configView(), "application/json", "public, max-age=10");
   if (p === "/api/bounties" && get) {
@@ -801,6 +827,38 @@ async function route(req, res, url, ip) {
     return send(res, 200, { treasury: t, fees, buybacks: S.treasuryEvents.filter((e) => e.name === "Buyback").map((e) => ({ sig: e.sig, time: e.time, amount: e.amount, min_out: e.minOut, received: e.received })),
       funded: S.treasuryEvents.filter((e) => e.name === "Fund").map((e) => ({ sig: e.sig, time: e.time, amount: e.amount, bounty: e.accounts.bounty })), bounties }, "application/json", "public, max-age=10");
   }
+  if (p === "/api/programs" && get) {
+    // derived from the records and the bounties on every read: kept for five seconds
+    if (Date.now() - dirCache.at > 5000) { dirCache.body = JSON.stringify(DIR.list()); dirCache.at = Date.now(); }
+    return send(res, 200, dirCache.body, "application/json", "public, max-age=5");
+  }
+  if ((m = /^\/api\/programs\/([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(p)) && get) {
+    const c = q.get("cluster"), r = DIR.get(m[1], CLUSTERS.includes(c) ? c : null);
+    return r ? send(res, 200, r, "application/json", "public, max-age=5") : send(res, 404, { error: "not listed", listed: false });
+  }
+  if (p === "/api/programs" && req.method === "POST") {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "Content-Type: application/json" });
+    const raw = await readBody(req, 4096, 10000);
+    if (raw == null) return send(res, 413, { error: "too large" });
+    let body; try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
+    // each attempt costs reads of a public node: 8 in ten minutes from one address, 120 listings an hour from everyone
+    if (!attempt(`list|${ip}`, 8)) return send(res, 429, { error: "too many listings from here: wait a few minutes" });
+    if (Date.now() - listingsSince > 3600000) { listings = 0; listingsSince = Date.now(); }
+    if (listings >= 120) return send(res, 429, { error: "many programs were listed in the last hour: try again later" });
+    const r = await DIR.post(body);
+    if (!r.already) { listings++; dirCache.at = 0; }
+    return send(res, 200, r);
+  }
+  if ((m = /^\/api\/programs\/([1-9A-HJ-NP-Za-km-z]{32,44})\/mints$/.exec(p)) && req.method === "POST") {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "Content-Type: application/json" });
+    const raw = await readBody(req, 1024, 10000);
+    if (raw == null) return send(res, 413, { error: "too large" });
+    let body; try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
+    if (!attempt(`list|${ip}`, 8)) return send(res, 429, { error: "too many requests from here: wait a few minutes" });
+    const r = await DIR.addMint(m[1], body);
+    dirCache.at = 0;
+    return send(res, 200, r);
+  }
   if (p === "/api/rpc" && req.method === "POST") {
     if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "Content-Type: application/json" });
     res.setTimeout(20000, () => res.destroy());
@@ -825,6 +883,13 @@ async function route(req, res, url, ip) {
       let body; try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
       return send(res, 200, setAllow(body?.wallets));
     }
+    if (p === "/internal/programs" && req.method === "PUT") {
+      // the owner's hand on the directory: { address, cluster, hidden?, name?, url?, description? }
+      const raw = await readBody(req, 4096, 10000);
+      let body; try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
+      dirCache.at = 0;
+      return send(res, 200, DIR.set(body));
+    }
     if ((m = /^\/internal\/files\/([0-9a-f]{64})$/.exec(p)) && get) {
       if (!hasFile(m[1])) return send(res, 404, { error: "no such file" });
       res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": statSync(fileOf(m[1])).size });
@@ -845,7 +910,7 @@ async function route(req, res, url, ip) {
     }
     return send(res, 404, { error: "not found" });
   }
-  if (p === "/") return send(res, 200, "Lean Proof Market backend: /api/config, /api/bounties, /api/verdicts, POST /api/rpc\n", "text/plain");
+  if (p === "/") return send(res, 200, "Lean Farms backend (the directory and the proof bounties): /api/config, /api/programs, /api/bounties, /api/verdicts, POST /api/rpc\n", "text/plain");
   send(res, 404, { error: "not found" });
 }
 
@@ -871,3 +936,4 @@ replay();
 server.listen(PORT, () => console.log(`lean-proof-market backend on :${PORT}, ${CLUSTER}, upstream ${RPC.host}, receipt key ${receiptKey.publicKey}, checking ${S.allow === null ? "open" : `by allow-list (${S.allow.size} wallets${ALLOW_FIXED ? ", fixed" : ""})`}`));
 if (MARKET && CONFIG) { keepIndexing(); setInterval(keepIndexing, POLL_MS); }
 startCranks({ S, RPC, M, MARKET, CONFIG, TREASURY, TCONFIG, CLUSTER, env });
+DIR.start(Number(env.PROGRAMS_TICK || 3000));

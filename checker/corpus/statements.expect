@@ -7,3 +7,11 @@ syscall    ok       UNMODELLED_SYSCALL
 trivial    ok       TRIVIAL
 refuted    ok       REFUTED
 lint       refused
+# standard statements (corpus/standards.json, a stand-in standard): "standard=ID:SLOT" must be the record's tag,
+# "standard=none" means the record must carry no standard and no slot
+std-bytecode       ok   standard=demo-std-v0:S2
+std-model          ok   MODEL_LEVEL standard=demo-std-v0:S1
+std-forged-files   ok   STANDARD_NOT_RECOGNISED standard=none
+std-forged-shadow  ok   STANDARD_NOT_RECOGNISED standard=none
+std-forged-wrap    ok   STANDARD_NOT_RECOGNISED standard=none
+std-forged-build   ok   STANDARD_NOT_RECOGNISED standard=none

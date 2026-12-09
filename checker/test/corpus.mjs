@@ -27,7 +27,7 @@ const key58 = () => C.b58enc(randomBytes(32));
 const market = key58(), config = key58(), R = 600;
 const envHash = JSON.parse(readFileSync(join(root, 'envs.json'), 'utf8'))[0].digest.replace('sha256:', '');
 const fixture = { now: Math.floor(Date.now() / 1000), accounts: {}, submits: {} };
-const ENV = { ...process.env, LPM_ALLOW: 'open', LPM_KEY: join(root, 'keys', 'test-checker.json'), LPM_STATE: join(scratch, 'state'), LPM_MARKET: market,
+const ENV = { ...process.env, LPM_ALLOW: 'open', LPM_STANDARDS: join(corpus, 'standards.json'), LPM_KEY: join(root, 'keys', 'test-checker.json'), LPM_STATE: join(scratch, 'state'), LPM_MARKET: market,
   LPM_CONFIG: config, LPM_REVEAL: String(R), LPM_CHAIN_FIXTURE: join(scratch, 'chain.json'), LPM_BACKEND_KEY: C.b58enc(backend.pub) };
 
 // ---- a ustar writer, for packages and crafted archives ----
@@ -65,15 +65,18 @@ for (const [name, expResult, ...expFlags] of expects) {
 }
 const needed = new Set();
 for (const g of ['honest', 'malicious', 'signer']) for (const n of readdirSync(join(corpus, g)).sort()) if (!only || only.includes(n)) needed.add(parseCase(join(corpus, g, n)).statement);
-for (const [name, expResult, ...expFlags] of expects) {
+for (const [name, expResult, ...expAll] of expects) {
+  // "standard=ID:SLOT" (or "standard=none") is the record's standard tag; the other words are flags
+  const expFlags = expAll.filter((f) => !f.startsWith('standard=')), expStd = expAll.find((f) => f.startsWith('standard='))?.slice(9);
   if (only && !only.includes(name) && !needed.has(name)) continue;
   const t = Date.now(), r = run('node', [join(root, 'sign.mjs'), 'preflight', pkgs[name]]);
   let s; try { s = JSON.parse(r.out); } catch { report(`statement/${name}`, expResult, 'crash', r.err.trim().split('\n').pop(), t); continue; }
   stmt[name] = s.record;
-  const flagsOk = expFlags.every((f) => s.record.flags.some((x) => x === f || x.startsWith(f + ':')));
+  const gotStd = s.record.standard ? `${s.record.standard}:${s.record.slot}` : 'none';
+  const flagsOk = expFlags.every((f) => s.record.flags.some((x) => x === f || x.startsWith(f + ':'))) && (expStd == null ? gotStd === 'none' : gotStd === expStd);
   const verified = run('node', [join(root, 'sign.mjs'), 'verify', write(join(scratch, 'pf', `${name}.json`), JSON.stringify(s))]).rc === 0;
-  report(`statement/${name}`, expResult + (expFlags.length ? '' : ''), flagsOk && verified ? s.record.result : `${s.record.result}?`, s.record.reason || `flags ${s.record.flags.join(' ')}`, t,
-    expFlags.length ? ` (want ${expFlags.join(' ')})` : '');
+  report(`statement/${name}`, expResult + (expFlags.length ? '' : ''), flagsOk && verified ? s.record.result : `${s.record.result}?`, s.record.reason || `flags ${s.record.flags.join(' ')}${gotStd === 'none' ? '' : ` standard ${gotStd}`}`, t,
+    expAll.length ? ` (want ${expAll.join(' ')})` : '');
   if (name === 'helpers') sampleOut['preflight-ok.json'] = s;
   if (name === 'lint') sampleOut['preflight-refused.json'] = s;
 }

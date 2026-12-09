@@ -184,8 +184,11 @@ export const CHECK_KEYS = ['v', 'kind', 'cluster', 'market', 'config', 'bounty',
   'checker_commit', 'prev'];
 export const PREFLIGHT_KEYS = ['v', 'kind', 'cluster', 'statement_hash', 'env_hash', 'build_hash', 'program', 'x_s_sha256',
   'kernel_print', 'flags', 'sanity', 'tools', 'chain_match', 'result', 'reason', 'started', 'finished', 'checker_commit', 'prev'];
+// a preflight record of a standard statement (§9.4) carries three more keys, after chain_match: the standard, the
+// slot, and the hash of the instantiation (the adapter); every other record is as before
+export const PREFLIGHT_KEYS_STD = PREFLIGHT_KEYS.flatMap((k) => (k === 'chain_match' ? [k, 'standard', 'slot', 'adapter'] : [k]));
 export function recordBytes(rec) {
-  const keys = rec.kind === 'check' ? CHECK_KEYS : rec.kind === 'preflight' ? PREFLIGHT_KEYS : fail('record kind');
+  const keys = rec.kind === 'check' ? CHECK_KEYS : rec.kind === 'preflight' ? ('standard' in rec ? PREFLIGHT_KEYS_STD : PREFLIGHT_KEYS) : fail('record kind');
   if (Object.keys(rec).join() !== keys.join()) fail(`record keys must be, in order: ${keys.join(',')}`);
   return Buffer.from(JSON.stringify(rec), 'utf8');
 }

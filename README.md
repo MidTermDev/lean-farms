@@ -1,6 +1,17 @@
-# Lean Proof Market
+# Lean Farms
 
-Bounties for Lean proofs about Solana programs. A sponsor escrows SOL or $LEAN for a proof of a statement about its
+A directory of Solana programs ranked by what is proven about them, and the bounties that pay for the proofs.
+
+**The directory** (the front page of https://farms.leanclient.app): anyone lists a program's address, on mainnet or
+devnet. For each one the backend reads, and keeps reading, three facts: whether the code can still be changed (is
+there an upgrade authority), whether the code on chain is the build its proofs were checked against, and which
+properties a Lean proof, accepted by the checker, establishes. Rows are ranked by that evidence alone; the top tier,
+*Pure*, is a frozen program whose five standard properties are proven of its deployed bytecode. The page says what
+is proven and under which assumptions; it does not say a protocol is good to use, and price risk is outside every
+statement. [DESIGN.md §9](DESIGN.md).
+
+**The proof bounties** (first built as *Lean Proof Market*; on-chain strings and service names keep that name):
+bounties for Lean proofs about Solana programs. A sponsor escrows SOL or $LEAN for a proof of a statement about its
 program (about the deployed bytecode under lean-solana-kit's sBPF model, or about a Lean model of the program); an
 automatic checker rebuilds every submitted proof in a sandbox, re-checks it with two kernels against exactly the
 frozen statement, and awards the first one that passes. The design, as built, is in [DESIGN.md](DESIGN.md).
@@ -9,23 +20,26 @@ frozen statement, and awards the first one that passes. The design, as built, is
 |---|---|
 | `Market/`, `Treasury/` | the two on-chain programs, written in Lean (`make`, `make test`, `make proofs`) |
 | `checker/` | the build host, the signer, the sandbox, the corpus of honest and malicious submissions |
-| `server/` | the backend: indexer, public API, uploads, the checker's job queue, the RPC relay |
-| `web/` | the app (static, bundled with esbuild) |
+| `server/` | the backend: the directory (chain facts, tiers), indexer, public API, uploads, the checker's job queue, the RPC relay |
+| `web/` | the app (static, bundled with esbuild): the directory, program pages, the bounties |
 | `scripts/` | devnet setup, the end-to-end run, the cranks, the watchdog |
 | `deploy/` | the devnet deployment's settings and systemd units |
 
 ## Devnet deployment
 
-**Devnet beta: test tokens only. Checking is by invitation for now.**
+**Devnet beta: the bounties run on devnet with test tokens, and checking is by invitation for now. Mainnet programs
+are only read (their accounts, through a public node); nothing here transacts on mainnet.**
 
 | | |
 |---|---|
-| App | https://proofs.leanclient.app (also https://lean-proof-market.vercel.app) |
-| API | https://lpm-api-production.up.railway.app (`/api/config`, `/api/bounties`, `/api/verdicts`, `/health`) |
+| App | https://farms.leanclient.app (the same app at https://proofs.leanclient.app and https://lean-proof-market.vercel.app) |
+| API | https://lpm-api-production.up.railway.app (`/api/programs`, `/api/config`, `/api/bounties`, `/api/verdicts`, `/health`) |
 | Cluster | Solana devnet; programs, configs, the test $LEAN mint and the pool are in [devnet.json](devnet.json) |
 | Checker key | `EASWoU2JNbjh8PBjzU98WkBfaisLCoiXD6JCxAiykk7w` |
 
-Anyone can browse, post a bounty and submit a proof. The checker, though, builds code only from wallets on an
+Anyone can list a program (the form on the front page, or
+`curl -X POST -H 'Content-Type: application/json' -d '{"address":"…","cluster":"mainnet-beta"}' https://lpm-api-production.up.railway.app/api/programs`),
+browse, post a bounty and submit a proof. The checker, though, builds code only from wallets on an
 allow-list (the owner's and invited testers'): its sandbox still runs on a shared machine, so until it has a server
 of its own every other upload is stored and shown as *waiting for the checker (devnet beta: checking is by
 invitation)*. A statement package is tied to a wallet by that wallet's signature over the package's hash (the app
@@ -38,9 +52,10 @@ What runs where:
 * **App**: Vercel project `lean-proof-market`, deployed from `web/` (`vercel deploy --cwd web --prod`); `web/config.js`
   names the API.
 * **Backend**: Railway project `lean-proof-market`, service `lpm-api`, a volume at `/data`, built from the repository
-  root with the `Dockerfile` (`railway up --service lpm-api --ci`; `.railwayignore` sends only `server/`, `web/src`
-  and `checker/envs.json`). It holds no wallet key: its one secret is the bearer token the checker uses
-  (`CHECKER_TOKEN`), and the key that signs upload receipts is made on its volume. It reads devnet's public RPC.
+  root with the `Dockerfile` (`railway up --service lpm-api --ci`; `.railwayignore` sends only `server/`, `web/src`,
+  `checker/envs.json` and `checker/standards.json`). It holds no wallet key: its one secret is the bearer token the checker uses
+  (`CHECKER_TOKEN`), and the key that signs upload receipts is made on its volume. It reads devnet's public RPC, and for
+  the directory's mainnet rows mainnet's public RPC (account reads only; `MAINNET_RPC_URL` names another node).
 * **Checker, cranks, watchdog**: systemd services on the checker machine, `lpm-buildhost`, `lpm-signer`, `lpm-crank`
   and `lpm-watch`, in one slice (`lpm.slice`: 24 GB at most, sandbox containers included, low CPU weight, one
   sandbox at a time, no network inside it). `deploy/install.sh` installs them from a checkout of a commit;
@@ -60,8 +75,8 @@ against a local backend and are counted, not checked).
 ```
 make test                      # the programs in LiteSVM (Rust)
 node tests/market-js.mjs web/src/market-fixtures.json
-node server/test/run.mjs       # the backend on a fixture chain, the allow-list included
-node checker/test/api.mjs      # the checker's two processes against a mock backend, the allow-list included
+node server/test/run.mjs       # the backend on a fixture chain: the allow-list, the directory (facts, tiers, stale proofs)
+node checker/test/api.mjs      # the checker's two processes against a mock backend: the allow-list, standard statements
 checker/test/isolation.sh      # what the sandbox blocks
 node checker/test/corpus.mjs   # every honest and malicious case through the real pipeline
 scripts/e2e.sh local           # everything together on a local validator
