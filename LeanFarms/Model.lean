@@ -356,6 +356,7 @@ structure StakeStep (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chai
   farm : IsFarm adapter pid c f
   vault : v = (c f).key 16
   signed : sg u
+  userKey : ¬ IsPda pid u
   posAcc : (c p).owner = pid ∧ (c p).len = 96
   posCase : (c p).u64 0 = 0 ∨ ((c p).u64 0 = posMagic ∧ (c p).key 8 = f ∧ (c p).key 40 = u)
   keys : f ≠ p ∧ f ≠ t ∧ f ≠ v ∧ p ≠ t ∧ p ≠ v
@@ -424,7 +425,7 @@ theorem lift_stake (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hloa
     split
     · rfl
     · rw [rp 72 (by decide), rp 80 (by decide), rp 88 (by decide)]; rfl
-  refine ⟨hfarm, ?_, (hsg _).mpr ⟨2, F2, hd.userSigned, rfl⟩, ⟨hpo, hpl⟩, ?_,
+  refine ⟨hfarm, ?_, (hsg _).mpr ⟨2, F2, hd.userSigned, rfl⟩, hm.keysHeld _ ⟨2, F2, hd.userSigned, rfl⟩, ⟨hpo, hpl⟩, ?_,
     ⟨key_ne hm F0 F1 (by decide), key_ne hm F0 F3 (by decide), key_ne hm F0 F4 (by decide), key_ne hm F1 F3 (by decide),
       key_ne hm F1 F4 (by decide)⟩, (ld_len hload F3).trans hd.tokLen, f', ?_, ?_, ?_, ?_,
     ⟨⟨p'.1.trans hpo, p'.2.1.trans hpl, ?_⟩, ?_, ?_⟩, ?_, ?_, ?_, ?_,
@@ -493,6 +494,7 @@ the farm starts with nothing accrued, nothing staked and nothing paid. -/
 structure OpenStep (pid : Key) (sg : Key → Prop) (slot : UInt64) (c c' : Chain) (f u t v sv A : Key) : Prop where
   wasNew : (c f).owner = pid ∧ (c f).len = 152 ∧ (c f).u64 0 = 0
   unsigned : ¬ sg A
+  funder : sg u ∧ ¬ IsPda pid u
   pda : createProgramAddress [tagBytes tagAuth, f, ⟨#[(c' f).u8 8]⟩] pid = some A
   stakeVault : IsVault (c sv) A
   rewardVault : IsVault (c v) A
@@ -547,7 +549,8 @@ theorem lift_open (hm : Machine s pid) (hsg : ∀ k, sg k ↔ Signed s k) (hload
     subst this
     exact hflag hd.authUnsigned
   obtain ⟨b, hb, hmv⟩ := hd.funded
-  refine ⟨⟨ho, hlen, ?_⟩, fun h => huns ((hsg _).mp h), ?_,
+  refine ⟨⟨ho, hlen, ?_⟩, fun h => huns ((hsg _).mp h),
+    ⟨(hsg _).mpr ⟨1, F1, hd.funderSigned, rfl⟩, hm.keysHeld _ ⟨1, F1, hd.funderSigned, rfl⟩⟩, ?_,
     vault_of_ok hload F7 hd.tokenProgram hd.stakeVaultOk, vault_of_ok hload F3 hd.tokenProgram hd.rewardVaultOk,
     ⟨key_ne hm F7 F3 (by decide), key_ne hm F0 F2 (by decide), key_ne hm F0 F3 (by decide), key_ne hm F0 F7 (by decide),
       key_ne hm F7 F2 (by decide)⟩, (ld_len hload F2).trans hd.tokLen,

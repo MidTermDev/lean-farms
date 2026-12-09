@@ -1,0 +1,418 @@
+import LeanFarms.Model
+
+/-!
+# The farm's invariant
+
+`Inv pid c`: what holds of every chain that can come about. For every farm: its two vaults are two different token
+accounts the program holds, under the address the farm's seeds derive; its schedule is sane; its positions' stakes
+are within its total; its positions' exact reward claims, with what it has paid and what it carries, are within
+what the schedule has released. And for every token account: the stakes of the positions whose farm keeps its
+stakes there, plus what the farms that keep their rewards there have left of their budgets, are within its balance.
+-/
+
+namespace LeanFarms
+
+open LeanSVM Kit FarmSafety
+
+/-! ## Sums over lists -/
+
+theorem sum_map_congr {α : Type} {g g' : α → Nat} {ps : List α} (h : ∀ q ∈ ps, g' q = g q) :
+    (ps.map g').sum = (ps.map g).sum := by rw [List.map_congr_left h]
+
+theorem sum_map_le {α : Type} {g g' : α → Nat} : ∀ {ps : List α}, (∀ q ∈ ps, g' q ≤ g q) →
+    (ps.map g').sum ≤ (ps.map g).sum
+  | [], _ => Nat.le_refl _
+  | a :: l, h => by
+    simp only [List.map_cons, List.sum_cons]
+    exact Nat.add_le_add (h a (List.mem_cons_self ..)) (sum_map_le fun q hq => h q (List.mem_cons_of_mem _ hq))
+
+/-- A sum in which one element's term changed. -/
+theorem sum_map_update {α : Type} {g g' : α → Nat} {p0 : α} : ∀ {ps : List α}, ps.Nodup → p0 ∈ ps →
+    (∀ q ∈ ps, q ≠ p0 → g' q = g q) → (ps.map g').sum + g p0 = (ps.map g).sum + g' p0
+  | [], _, h, _ => nomatch h
+  | a :: l, hn, hin, h => by
+    simp only [List.map_cons, List.sum_cons]
+    obtain ⟨hal, hl⟩ := List.nodup_cons.mp hn
+    rcases List.mem_cons.mp hin with rfl | hin'
+    · have : (l.map g').sum = (l.map g).sum :=
+        sum_map_congr fun q hq => h q (List.mem_cons_of_mem _ hq) (fun e => hal (e ▸ hq))
+      omega
+    · have ha : g' a = g a := h a (List.mem_cons_self ..) (fun e => hal (e ▸ hin'))
+      have := sum_map_update hl hin' fun q hq => h q (List.mem_cons_of_mem _ hq)
+      omega
+
+theorem sum_filter_add {α : Type} (P : α → Bool) (g : α → Nat) : ∀ ps : List α,
+    (ps.map g).sum = ((ps.filter P).map g).sum + ((ps.filter fun x => !P x).map g).sum
+  | [] => rfl
+  | a :: l => by
+    have ih := sum_filter_add P g l
+    cases hP : P a <;> simp [hP] <;> omega
+
+/-! ## The records' fields -/
+
+def aRate (a : Account) : Nat := (a.u64 80).toNat
+def aStart (a : Account) : Nat := (a.u64 88).toNat
+def aEnd (a : Account) : Nat := (a.u64 96).toNat
+def aScale (a : Account) : Nat := (a.u64 104).toNat
+def aLast (a : Account) : Nat := (a.u64 112).toNat
+def aAcc (a : Account) : Nat := (a.u64 120).toNat
+def aCarry (a : Account) : Nat := (a.u64 128).toNat
+def aTotal (a : Account) : Nat := (a.u64 136).toNat
+def aPaid (a : Account) : Nat := (a.u64 144).toNat
+def qAmt (a : Account) : Nat := (a.u64 72).toNat
+def qMark (a : Account) : Nat := (a.u64 80).toNat
+def qRew (a : Account) : Nat := (a.u64 88).toNat
+
+/-- The budget: `rate * (end - start)`. -/
+def aFunded (a : Account) : Nat := aRate a * (aEnd a - aStart a)
+
+/-- A position as `(amount, mark, rewards)`. -/
+def tri (a : Account) : Nat × Nat × Nat := (qAmt a, qMark a, qRew a)
+
+/-- A position record of the farm `f`. -/
+def PosOf (pid : Key) (c : Chain) (f p : Key) : Prop := IsPosRec pid c p ∧ (c p).key 8 = f
+
+theorem farmMagic_ne : farmMagic ≠ 0 := by decide
+theorem posMagic_ne : posMagic ≠ 0 := by decide
+
+/-- What holds of a farm. -/
+structure FarmInv (pid : Key) (c : Chain) (f : Key) : Prop where
+  vaultsNe : (c f).key 16 ≠ (c f).key 48
+  svHeld : Held pid (c ((c f).key 16))
+  rvHeld : Held pid (c ((c f).key 48))
+  auth : ∃ A : Key, createProgramAddress [tagBytes tagAuth, f, ⟨#[(c f).u8 8]⟩] pid = some A ∧
+    tokenOwner (c ((c f).key 16)) = A ∧ tokenOwner (c ((c f).key 48)) = A
+  scale : 0 < aScale (c f)
+  start_le : aStart (c f) ≤ aLast (c f)
+  le_end : aLast (c f) ≤ aEnd (c f)
+  staked : ∀ ps : List Key, ps.Nodup → (∀ p ∈ ps, PosOf pid c f p) →
+    (ps.map fun p => qAmt (c p)).sum ≤ aTotal (c f)
+  rewards : ∀ ps : List Key, ps.Nodup → (∀ p ∈ ps, PosOf pid c f p) →
+    claims (aScale (c f)) (aAcc (c f)) (ps.map fun p => tri (c p)) + aScale (c f) * (aPaid (c f) + aCarry (c f)) ≤
+      aScale (c f) * (aRate (c f) * (aLast (c f) - aStart (c f)))
+
+/-- What holds of every chain that can come about. -/
+structure Inv (pid : Key) (c : Chain) : Prop where
+  posFarm : ∀ p, IsPosRec pid c p → IsFarm adapter pid c ((c p).key 8)
+  farm : ∀ f, IsFarm adapter pid c f → FarmInv pid c f
+  vault : ∀ (v : Key) (ps fs : List Key), ps.Nodup → fs.Nodup →
+    (∀ p ∈ ps, IsPosRec pid c p ∧ (c ((c p).key 8)).key 16 = v) →
+    (∀ f ∈ fs, IsFarm adapter pid c f ∧ (c f).key 48 = v) →
+    (ps.map fun p => qAmt (c p)).sum + (fs.map fun f => aFunded (c f) - aPaid (c f)).sum ≤ tokenAmount (c v)
+
+/-! ## At the start, and under everything else -/
+
+theorem zero_u64 {a : Account} (h : a.Zero) (hl : 8 ≤ a.len.toNat) : a.u64 0 = 0 := by
+  have : a.u64 0 = ({ mem := fun _ => 0 } : SvmState).readU64 0 :=
+    readU64_eq_of_mem (s := { mem := a.data }) fun j hj => h _ (UInt64.lt_iff_toNat_lt.mpr (by
+      rw [UInt64.toNat_add, UInt64.toNat_ofNat']; simp; omega))
+  rw [this]; rfl
+
+theorem inv_init {pid : Key} {c : Chain} (h : ∀ k, (c k).owner = pid → (c k).Zero) : Inv pid c := by
+  have nof : ∀ f, ¬ IsFarm adapter pid c f := fun f ⟨ho, hl, ht⟩ =>
+    farmMagic_ne (ht.symm.trans (zero_u64 (h f ho) (by rw [hl]; decide)))
+  have nop : ∀ p, ¬ IsPosRec pid c p := fun p ⟨ho, hl, ht⟩ =>
+    posMagic_ne (ht.symm.trans (zero_u64 (h p ho) (by rw [hl]; decide)))
+  refine ⟨fun p hp => absurd hp (nop p), fun f hf => absurd hf (nof f), fun v ps fs _ _ hps hfs => ?_⟩
+  have e1 : ps = [] := by
+    cases ps with
+    | nil => rfl
+    | cons a l => exact absurd (hps a (List.mem_cons_self ..)).1 (nop a)
+  have e2 : fs = [] := by
+    cases fs with
+    | nil => rfl
+    | cons a l => exact absurd (hfs a (List.mem_cons_self ..)).1 (nof a)
+  subst e1 e2
+  exact Nat.zero_le _
+
+/-! ## Reading fields of an account that is another but for some bytes -/
+
+section
+variable {a b : Account} {rs : List (Nat × Nat)}
+
+theorem SameExcept.f64 (h : SameExcept a b rs) {L : UInt64} (hl : a.len = L) (o : UInt64)
+    (ho : o.toNat + 8 ≤ L.toNat := by decide)
+    (hr : ∀ r ∈ rs, o.toNat + 8 ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat := by decide) : a.u64 o = b.u64 o :=
+  h.u64 (by rw [hl]; exact ho) hr
+
+theorem SameExcept.f32 (h : SameExcept a b rs) {L : UInt64} (hl : a.len = L) (o : UInt64)
+    (ho : o.toNat + 4 ≤ L.toNat := by decide)
+    (hr : ∀ r ∈ rs, o.toNat + 4 ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat := by decide) : a.u32 o = b.u32 o :=
+  h.u32 (by rw [hl]; exact ho) hr
+
+theorem SameExcept.f8 (h : SameExcept a b rs) {L : UInt64} (hl : a.len = L) (o : UInt64)
+    (ho : o.toNat + 1 ≤ L.toNat := by decide)
+    (hr : ∀ r ∈ rs, o.toNat + 1 ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat := by decide) : a.u8 o = b.u8 o :=
+  h.u8 (by rw [hl]; exact ho) hr
+
+theorem SameExcept.fkey (h : SameExcept a b rs) {L : UInt64} (hl : a.len = L) (o : UInt64)
+    (ho : o.toNat + 32 ≤ L.toNat := by decide)
+    (hr : ∀ r ∈ rs, o.toNat + 32 ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat := by decide) : a.key o = b.key o :=
+  h.key (by rw [hl]; exact ho) hr
+
+theorem SameExcept.symm (h : SameExcept a b rs) : SameExcept b a rs :=
+  ⟨h.1.symm, h.2.1.symm, fun i hi hr => (h.2.2 i (h.2.1 ▸ hi) hr).symm⟩
+
+end
+
+/-- A farm account: the program's, 152 bytes, tagged. `IsFarm adapter pid c f` is `FarmAcc pid (c f)`. -/
+def FarmAcc (pid : Key) (a : Account) : Prop := a.owner = pid ∧ a.len = 152 ∧ a.u64 0 = farmMagic
+
+/-- A position account: the program's, 96 bytes, tagged. `IsPosRec pid c p` is `PosAcc pid (c p)`. -/
+def PosAcc (pid : Key) (a : Account) : Prop := a.owner = pid ∧ a.len = 96 ∧ a.u64 0 = posMagic
+
+theorem farmAcc_iff {pid : Key} {a b : Account} {rs : List (Nat × Nat)} (h : SameExcept a b rs)
+    (hr : ∀ r ∈ rs, (0 : UInt64).toNat + 8 ≤ r.1 ∨ r.1 + r.2 ≤ (0 : UInt64).toNat := by decide) :
+    FarmAcc pid a ↔ FarmAcc pid b :=
+  ⟨fun ⟨h1, h2, h3⟩ => ⟨h.1 ▸ h1, h.2.1 ▸ h2, (h.f64 h2 0 (by decide) hr) ▸ h3⟩,
+   fun ⟨h1, h2, h3⟩ => ⟨h.1.symm ▸ h1, h.2.1.symm ▸ h2, (h.symm.f64 h2 0 (by decide) hr) ▸ h3⟩⟩
+
+theorem posAcc_iff {pid : Key} {a b : Account} {rs : List (Nat × Nat)} (h : SameExcept a b rs)
+    (hr : ∀ r ∈ rs, (0 : UInt64).toNat + 8 ≤ r.1 ∨ r.1 + r.2 ≤ (0 : UInt64).toNat := by decide) :
+    PosAcc pid a ↔ PosAcc pid b :=
+  ⟨fun ⟨h1, h2, h3⟩ => ⟨h.1 ▸ h1, h.2.1 ▸ h2, (h.f64 h2 0 (by decide) hr) ▸ h3⟩,
+   fun ⟨h1, h2, h3⟩ => ⟨h.1.symm ▸ h1, h.2.1.symm ▸ h2, (h.symm.f64 h2 0 (by decide) hr) ▸ h3⟩⟩
+
+/-- Every field of a farm record read from the same bytes. -/
+structure FarmEq (a b : Account) : Prop where
+  bump : a.u8 8 = b.u8 8
+  sv : a.key 16 = b.key 16
+  rv : a.key 48 = b.key 48
+  rate : aRate a = aRate b
+  start : aStart a = aStart b
+  end_ : aEnd a = aEnd b
+  scale : aScale a = aScale b
+  last : aLast a = aLast b
+  acc : aAcc a = aAcc b
+  carry : aCarry a = aCarry b
+  total : aTotal a = aTotal b
+  paid : aPaid a = aPaid b
+
+theorem farmEq_of_same {a b : Account} (h : a.Same b) (hl : a.len = 152) : FarmEq a b := by
+  have h' := SameExcept.of_same h []
+  refine ⟨h'.f8 hl 8, h'.fkey hl 16, h'.fkey hl 48, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · unfold aRate; rw [h'.f64 hl 80]
+  · unfold aStart; rw [h'.f64 hl 88]
+  · unfold aEnd; rw [h'.f64 hl 96]
+  · unfold aScale; rw [h'.f64 hl 104]
+  · unfold aLast; rw [h'.f64 hl 112]
+  · unfold aAcc; rw [h'.f64 hl 120]
+  · unfold aCarry; rw [h'.f64 hl 128]
+  · unfold aTotal; rw [h'.f64 hl 136]
+  · unfold aPaid; rw [h'.f64 hl 144]
+
+theorem FarmEq.funded {a b : Account} (h : FarmEq a b) : aFunded a = aFunded b := by
+  unfold aFunded; rw [h.rate, h.end_, h.start]
+
+/-- Every field of a position record read from the same bytes. -/
+structure PosEq (a b : Account) : Prop where
+  farm : a.key 8 = b.key 8
+  owner : a.key 40 = b.key 40
+  amt : qAmt a = qAmt b
+  mark : qMark a = qMark b
+  rew : qRew a = qRew b
+
+theorem posEq_of_same {a b : Account} (h : a.Same b) (hl : a.len = 96) : PosEq a b := by
+  have h' := SameExcept.of_same h []
+  refine ⟨h'.fkey hl 8, h'.fkey hl 40, ?_, ?_, ?_⟩
+  · unfold qAmt; rw [h'.f64 hl 72]
+  · unfold qMark; rw [h'.f64 hl 80]
+  · unfold qRew; rw [h'.f64 hl 88]
+
+theorem PosEq.tri {a b : Account} (h : PosEq a b) : tri a = tri b := by
+  unfold LeanFarms.tri; rw [h.amt, h.mark, h.rew]
+
+/-- A token account that is the same: held as before, with the same owner, mint and balance. -/
+theorem held_of_same {pid : Key} {a b : Account} {rs : List (Nat × Nat)} (h : SameExcept a b rs)
+    (hr : ∀ r ∈ rs, r = (64, 8)) (hb : Held pid b) :
+    Held pid a ∧ tokenOwner a = tokenOwner b ∧ tokenMint a = tokenMint b := by
+  obtain ⟨⟨ho, hl, hs⟩, hp, hd, hc⟩ := hb
+  have hl' : a.len = 165 := h.2.1.trans hl
+  have r : ∀ (o : UInt64) (n : Nat), (o.toNat + n ≤ 64 ∨ 72 ≤ o.toNat) → ∀ r ∈ rs, o.toNat + n ≤ r.1 ∨ r.1 + r.2 ≤ o.toNat :=
+    fun o n hh r' hin => by rw [hr r' hin]; exact hh
+  have e1 : tokenOwner a = tokenOwner b := h.fkey hl' 32 (by decide) (r _ _ (by decide))
+  have e2 : tokenMint a = tokenMint b := h.fkey hl' 0 (by decide) (r _ _ (by decide))
+  refine ⟨⟨⟨h.1.trans ho, hl', ?_⟩, e1 ▸ hp, ?_, ?_⟩, e1, e2⟩
+  · rw [h.f8 hl' 108 (by decide) (r _ _ (by decide))]; exact hs
+  · rw [h.f32 hl' 72 (by decide) (r _ _ (by decide))]; exact hd
+  · rw [h.f32 hl' 129 (by decide) (r _ _ (by decide))]; exact hc
+
+theorem amount_of_same {a b : Account} (h : a.Same b) (hl : b.len = 165) : tokenAmount a = tokenAmount b := by
+  unfold tokenAmount; rw [(SameExcept.of_same h []).f64 (h.2.1.trans hl) 64]
+
+/-! ## Everything else keeps the invariant -/
+
+section
+variable {pid : Key} {c c' : Chain}
+
+theorem env_same (he : Env pid c c') {k : Key} (ho : (c' k).owner = pid) (hl : 8 ≤ (c' k).len.toNat)
+    (ht : (c' k).u64 0 ≠ 0) : (c' k).Same (c k) := by
+  by_cases h : (c k).owner = pid
+  · exact he.owned k h
+  · exact absurd (zero_u64 (he.fresh k h ho) hl) ht
+
+theorem env_farm (he : Env pid c c') {f : Key} : FarmAcc pid (c' f) ↔ FarmAcc pid (c f) := by
+  constructor
+  · intro h
+    have hs := env_same he h.1 (by rw [h.2.1]; decide) (by rw [h.2.2]; exact farmMagic_ne)
+    exact (farmAcc_iff (SameExcept.of_same hs [])).mp h
+  · intro h
+    exact (farmAcc_iff (SameExcept.of_same (he.owned f h.1) [])).mpr h
+
+theorem env_pos (he : Env pid c c') {p : Key} : PosAcc pid (c' p) ↔ PosAcc pid (c p) := by
+  constructor
+  · intro h
+    have hs := env_same he h.1 (by rw [h.2.1]; decide) (by rw [h.2.2]; exact posMagic_ne)
+    exact (posAcc_iff (SameExcept.of_same hs [])).mp h
+  · intro h
+    exact (posAcc_iff (SameExcept.of_same (he.owned p h.1) [])).mpr h
+
+theorem inv_env (hi : Inv pid c) (he : Env pid c c') : Inv pid c' := by
+  have fe : ∀ f, FarmAcc pid (c f) → FarmEq (c' f) (c f) := fun f h =>
+    farmEq_of_same (he.owned f h.1) ((he.owned f h.1).2.1.trans h.2.1)
+  have pe : ∀ p, PosAcc pid (c p) → PosEq (c' p) (c p) := fun p h =>
+    posEq_of_same (he.owned p h.1) ((he.owned p h.1).2.1.trans h.2.1)
+  have posOf : ∀ f p, PosOf pid c' f p → PosOf pid c f p := fun f p ⟨h1, h2⟩ =>
+    ⟨env_pos he |>.mp h1, (pe p (env_pos he |>.mp h1)).farm ▸ h2⟩
+  refine ⟨fun p hp => ?_, fun f hf => ?_, fun v ps fs hps hfs h1 h2 => ?_⟩
+  · have hp' := (env_pos he).mp hp
+    rw [(pe p hp').farm]
+    exact (env_farm he).mpr (hi.posFarm p hp')
+  · have hf' := (env_farm he).mp hf
+    have I := hi.farm f hf'
+    have E := fe f hf'
+    obtain ⟨A, hA, o1, o2⟩ := I.auth
+    obtain ⟨hs1, -, hs3, -⟩ := he.held _ I.svHeld
+    obtain ⟨hr1, -, hr3, -⟩ := he.held _ I.rvHeld
+    refine ⟨by rw [E.sv, E.rv]; exact I.vaultsNe, by rw [E.sv]; exact hs1, by rw [E.rv]; exact hr1,
+      ⟨A, by rw [E.bump]; exact hA, by rw [E.sv, hs3]; exact o1, by rw [E.rv, hr3]; exact o2⟩,
+      by rw [E.scale]; exact I.scale, by rw [E.start, E.last]; exact I.start_le,
+      by rw [E.last, E.end_]; exact I.le_end, fun ps hn hps => ?_, fun ps hn hps => ?_⟩
+    · rw [E.total, sum_map_congr (g := fun p => qAmt (c p)) fun q hq => (pe q (posOf f q (hps q hq)).1).amt]
+      exact I.staked ps hn fun q hq => posOf f q (hps q hq)
+    · rw [E.scale, E.acc, E.paid, E.carry, E.rate, E.last, E.start,
+        List.map_congr_left (g := fun p => tri (c p)) fun q hq => (pe q (posOf f q (hps q hq)).1).tri]
+      exact I.rewards ps hn fun q hq => posOf f q (hps q hq)
+  · have h1' : ∀ p ∈ ps, IsPosRec pid c p ∧ (c ((c p).key 8)).key 16 = v := fun p hp => by
+      obtain ⟨a, b⟩ := h1 p hp
+      have a' := (env_pos he).mp a
+      rw [(pe p a').farm, (fe _ (hi.posFarm p a')).sv] at b
+      exact ⟨a', b⟩
+    have h2' : ∀ f ∈ fs, IsFarm adapter pid c f ∧ (c f).key 48 = v := fun f hf => by
+      obtain ⟨a, b⟩ := h2 f hf
+      have a' := (env_farm he).mp a
+      rw [(fe f a').rv] at b
+      exact ⟨a', b⟩
+    have := hi.vault v ps fs hps hfs h1' h2'
+    have e1 : (ps.map fun p => qAmt (c' p)).sum = (ps.map fun p => qAmt (c p)).sum :=
+      sum_map_congr fun q hq => (pe q (h1' q hq).1).amt
+    have e2 : (fs.map fun f => aFunded (c' f) - aPaid (c' f)).sum = (fs.map fun f => aFunded (c f) - aPaid (c f)).sum :=
+      sum_map_congr fun f hf => by rw [(fe f (h2' f hf).1).funded, (fe f (h2' f hf).1).paid]
+    rw [e1, e2]
+    -- the balance does not go down: `v` is a vault of some farm, or both lists are empty
+    rcases ps with _ | ⟨p, ps'⟩
+    · rcases fs with _ | ⟨f, fs'⟩
+      · exact Nat.zero_le _
+      · obtain ⟨a, b⟩ := h2' f (List.mem_cons_self ..)
+        have := (he.held v (b ▸ (hi.farm f a).rvHeld)).2.2.2
+        omega
+    · obtain ⟨a, b⟩ := h1' p (List.mem_cons_self ..)
+      have := (he.held v (b ▸ (hi.farm _ (hi.posFarm p a)).svHeld)).2.2.2
+      omega
+
+end
+
+/-! ## What a step leaves alone -/
+
+/-- What a Stake, a Claim or an Exit on the farm `f`, the position `p` and the token accounts `t`, `v` leaves of
+every other record and token account. -/
+structure Touch (pid : Key) (c c' : Chain) (f p t v : Key) : Prop where
+  farmAcc : ∀ k, FarmAcc pid (c' k) ↔ FarmAcc pid (c k)
+  posAcc : ∀ k, k ≠ p → (PosAcc pid (c' k) ↔ PosAcc pid (c k))
+  farmEq : ∀ g, FarmAcc pid (c g) → g ≠ f → FarmEq (c' g) (c g)
+  posEq : ∀ q, PosAcc pid (c q) → q ≠ p → PosEq (c' q) (c q)
+  held : ∀ k, Held pid (c k) → Held pid (c' k) ∧ tokenOwner (c' k) = tokenOwner (c k) ∧ tokenMint (c' k) = tokenMint (c k)
+  amount : ∀ k, k ≠ t → k ≠ v → (c k).len = 165 → tokenAmount (c' k) = tokenAmount (c k)
+
+theorem touch_of {pid : Key} {c c' : Chain} {f p t v A : Key} {amt : Nat} {rsF : List (Nat × Nat)}
+    (hf : (c f).len = 152) (hf' : SameExcept (c' f) (c f) rsF)
+    (hrF : ∀ r ∈ rsF, (0 : UInt64).toNat + 8 ≤ r.1 ∨ r.1 + r.2 ≤ (0 : UInt64).toNat)
+    (hp : (c p).len = 96) (hp' : (c' p).len = 96) (ht : (c t).len = 165) (hv : (c v).len = 165)
+    (mv : TokMove c c' t v A amt ∨ TokMove c c' v t A amt)
+    (rest : ∀ k, k ≠ f → k ≠ p → k ≠ t → k ≠ v → (c' k).Same (c k)) : Touch pid c c' f p t v := by
+  have st : SameExcept (c' t) (c t) [(64, 8)] := mv.elim (fun m => m.src) (fun m => m.dst)
+  have sv : SameExcept (c' v) (c v) [(64, 8)] := mv.elim (fun m => m.dst) (fun m => m.src)
+  have nf : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 152 → ¬ FarmAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
+  have np : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 96 → ¬ PosAcc pid a := fun h1 h2 h => h2 (h1 ▸ h.2.1)
+  have nh : ∀ {a : Account} {L : UInt64}, a.len = L → L ≠ 165 → ¬ Held pid a := fun h1 h2 h => h2 (h1 ▸ h.1.2.1)
+  refine ⟨fun k => ?_, fun k hk => ?_, fun g hg hgf => ?_, fun q hq hqp => ?_, fun k hk => ?_, fun k h1 h2 hl => ?_⟩
+  · by_cases e1 : k = f
+    · subst e1; exact farmAcc_iff hf' hrF
+    by_cases e2 : k = p
+    · subst e2; exact ⟨fun h => absurd h (nf hp' (by decide)), fun h => absurd h (nf hp (by decide))⟩
+    by_cases e3 : k = t
+    · subst e3; exact ⟨fun h => absurd h (nf (st.2.1.trans ht) (by decide)), fun h => absurd h (nf ht (by decide))⟩
+    by_cases e4 : k = v
+    · subst e4; exact ⟨fun h => absurd h (nf (sv.2.1.trans hv) (by decide)), fun h => absurd h (nf hv (by decide))⟩
+    exact farmAcc_iff (SameExcept.of_same (rest k e1 e2 e3 e4) [])
+  · by_cases e1 : k = f
+    · subst e1; exact ⟨fun h => absurd h (np (hf'.2.1.trans hf) (by decide)), fun h => absurd h (np hf (by decide))⟩
+    by_cases e3 : k = t
+    · subst e3; exact ⟨fun h => absurd h (np (st.2.1.trans ht) (by decide)), fun h => absurd h (np ht (by decide))⟩
+    by_cases e4 : k = v
+    · subst e4; exact ⟨fun h => absurd h (np (sv.2.1.trans hv) (by decide)), fun h => absurd h (np hv (by decide))⟩
+    exact posAcc_iff (SameExcept.of_same (rest k e1 hk e3 e4) [])
+  · have e2 : g ≠ p := fun e => nf hp (by decide) (e ▸ hg)
+    have e3 : g ≠ t := fun e => nf ht (by decide) (e ▸ hg)
+    have e4 : g ≠ v := fun e => nf hv (by decide) (e ▸ hg)
+    exact farmEq_of_same (rest g hgf e2 e3 e4) ((rest g hgf e2 e3 e4).2.1.trans hg.2.1)
+  · have e1 : q ≠ f := fun e => np hf (by decide) (e ▸ hq)
+    have e3 : q ≠ t := fun e => np ht (by decide) (e ▸ hq)
+    have e4 : q ≠ v := fun e => np hv (by decide) (e ▸ hq)
+    exact posEq_of_same (rest q e1 hqp e3 e4) ((rest q e1 hqp e3 e4).2.1.trans hq.2.1)
+  · by_cases e3 : k = t
+    · subst e3; exact held_of_same st (by simp) hk
+    by_cases e4 : k = v
+    · subst e4; exact held_of_same sv (by simp) hk
+    have e1 : k ≠ f := fun e => nh hf (by decide) (e ▸ hk)
+    have e2 : k ≠ p := fun e => nh hp (by decide) (e ▸ hk)
+    exact held_of_same (SameExcept.of_same (rest k e1 e2 e3 e4) []) (by simp) hk
+  · have e1 : k ≠ f := fun e => by rw [e, hf] at hl; exact absurd hl (by decide)
+    have e2 : k ≠ p := fun e => by rw [e, hp] at hl; exact absurd hl (by decide)
+    exact amount_of_same (rest k e1 e2 h1 h2) hl
+
+theorem claims_map_le {α : Type} {S acc : Nat} {g g' : α → Nat × Nat × Nat} {ps : List α}
+    (h : ∀ q ∈ ps, S * (g' q).2.2 + (g' q).1 * (acc - (g' q).2.1) ≤ S * (g q).2.2 + (g q).1 * (acc - (g q).2.1)) :
+    claims S acc (ps.map g') ≤ claims S acc (ps.map g) := by
+  unfold claims
+  rw [List.map_map, List.map_map]
+  exact sum_map_le h
+
+section
+variable {pid : Key} {c c' : Chain} {f p t v : Key}
+
+/-- A farm other than the one the step is about keeps its invariant. -/
+theorem farmInv_other (T : Touch pid c c' f p t v) (hpf : (c' p).key 8 = f) {g : Key} (hg : FarmAcc pid (c g))
+    (hgf : g ≠ f) (I : FarmInv pid c g) : FarmInv pid c' g := by
+  have E := T.farmEq g hg hgf
+  have posOf : ∀ q, PosOf pid c' g q → PosOf pid c g q ∧ PosEq (c' q) (c q) := fun q ⟨h1, h2⟩ => by
+    have hq : q ≠ p := fun e => hgf (by rw [← h2, e, hpf])
+    have h1' := (T.posAcc q hq).mp h1
+    have e := T.posEq q h1' hq
+    exact ⟨⟨h1', e.farm ▸ h2⟩, e⟩
+  obtain ⟨A, hA, o1, o2⟩ := I.auth
+  obtain ⟨hs1, hs2, -⟩ := T.held _ I.svHeld
+  obtain ⟨hr1, hr2, -⟩ := T.held _ I.rvHeld
+  refine ⟨by rw [E.sv, E.rv]; exact I.vaultsNe, by rw [E.sv]; exact hs1, by rw [E.rv]; exact hr1,
+    ⟨A, by rw [E.bump]; exact hA, by rw [E.sv, hs2]; exact o1, by rw [E.rv, hr2]; exact o2⟩,
+    by rw [E.scale]; exact I.scale, by rw [E.start, E.last]; exact I.start_le,
+    by rw [E.last, E.end_]; exact I.le_end, fun ps hn hps => ?_, fun ps hn hps => ?_⟩
+  · rw [E.total, sum_map_congr (g := fun q => qAmt (c q)) fun q hq => (posOf q (hps q hq)).2.amt]
+    exact I.staked ps hn fun q hq => (posOf q (hps q hq)).1
+  · rw [E.scale, E.acc, E.paid, E.carry, E.rate, E.last, E.start,
+      List.map_congr_left (g := fun q => tri (c q)) fun q hq => (posOf q (hps q hq)).2.tri]
+    exact I.rewards ps hn fun q hq => (posOf q (hps q hq)).1
+
+end
+
+end LeanFarms
