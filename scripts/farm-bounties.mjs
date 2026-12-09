@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// The reference farm's five source-level statements through the public path (DESIGN.md §9.10), as anyone would:
+// The reference farm's seven source-level statements through the public path (DESIGN.md §9.10), as anyone would:
 // upload each statement package (signed by the sponsor's wallet), wait for the checker's preflight, post a small
 // SOL bounty that names the farm program and the pinned build, commit the proof from the prover's wallet, reveal
 // the archive, and wait for the checker's verdict. Nothing here talks to the checker: only the public API and the
 // chain. It can be run again: what is done is kept in DIR/state.json.
 //   node scripts/farm-packages.mjs DIR && node scripts/farm-bounties.mjs DIR
 // API, RPC, KEYS (default ~/.config/lean-proof-market/devnet: seed-sponsor.json, seed-prover.json), REWARD (lamports
-// of each bounty, default 0.01 SOL), SLOTS (default P1,P2,P3,P4,P5). Devnet only.
+// of each bounty, default 0.01 SOL), SLOTS (default P1 … P7). Devnet only.
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -23,7 +23,7 @@ const API = E.API || 'https://lpm-api-production.up.railway.app', rpc = rpcClien
 const keys = E.KEYS || `${homedir()}/.config/lean-proof-market/devnet`;
 const sponsor = signer(join(keys, 'seed-sponsor.json')), prover = signer(join(keys, 'seed-prover.json'));
 const market = dev.programs.market, config = dev.market_config, program = dev.programs.lean_farms;
-const REWARD = BigInt(E.REWARD || 10_000_000), slots = (E.SLOTS || 'P1,P2,P3,P4,P5').split(',');
+const REWARD = BigInt(E.REWARD || 10_000_000), slots = (E.SLOTS || 'P1,P2,P3,P4,P5,P6,P7').split(',');
 const stateFile = join(dir, 'state.json'), state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : {};
 const save = () => writeFileSync(stateFile, JSON.stringify(state, null, 1) + '\n');
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));

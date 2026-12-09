@@ -6,7 +6,8 @@ A directory of Solana programs ranked by what is proven about them, and the boun
 devnet. For each one the backend reads, and keeps reading, three facts: whether the code can still be changed (is
 there an upgrade authority), whether the code on chain is the build its proofs were checked against, and which
 properties a Lean proof, accepted by the checker, establishes. Rows are ranked by that evidence alone; the top tier,
-*Pure*, is a frozen program whose five standard properties are proven of its deployed bytecode. The page says what
+*Pure*, is a frozen program whose seven standard properties are proven of its deployed bytecode (no program can
+reach it yet: one of the seven, exit, is proven of sources only so far). The page says what
 is proven and under which assumptions; it does not say a protocol is good to use, and price risk is outside every
 statement. [DESIGN.md §9](DESIGN.md).
 
@@ -22,7 +23,7 @@ frozen statement, and awards the first one that passes. The design, as built, is
 | `checker/` | the build host, the signer, the sandbox, the corpus of honest and malicious submissions |
 | `server/` | the backend: the directory (chain facts, tiers), indexer, public API, uploads, the checker's job queue, the RPC relay |
 | `web/` | the app (static, bundled with esbuild): the directory, program pages, the reference farm's app, the bounties |
-| `farm/` | the reference farm: a staking program with no owner, written in Lean, the Farm Safety Standard v1 and the proofs that the farm's source meets it ([farm/README.md](farm/README.md)) |
+| `farm/` | the reference farm: a staking program with no owner, written in Lean, the Farm Safety Standard v1.1 and the proofs that the farm's source meets it ([farm/README.md](farm/README.md)) |
 | `scripts/` | devnet setup, the end-to-end run, the cranks, the watchdog, the farm's devnet demo, its faucet and its statement packages |
 | `deploy/` | the devnet deployment's settings and systemd units |
 
@@ -49,9 +50,9 @@ asks the wallet to sign a message when you choose the package); a proof is tied 
 transaction. The rule is enforced by the backend's job queue and again by the build host and the signer themselves:
 [DESIGN.md §3.11](DESIGN.md).
 
-**The reference farm is under review: devnet beta, test tokens only.** Its five standard properties (P1 to P5) are
+**The reference farm is under review: devnet beta, test tokens only.** The standard's seven properties (P1 to P7) are
 proven of its Lean source; the proof that the deployed bytes do what the source says is in progress, so its row in
-the directory reads "Frozen, partly proven" with five source-level slots, as the directory computes it for any
+the directory reads "Frozen, partly proven" with seven source-level slots, as the directory computes it for any
 program. A visitor can get test stake tokens (1,000 per wallet per day), stake, claim, claim and exit, exit, and
 open a farm of their own: [DESIGN.md §9.10](DESIGN.md).
 

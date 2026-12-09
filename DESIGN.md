@@ -1354,10 +1354,32 @@ other code under a program's address. For a bytecode statement the build match c
 if the program runs the pinned bytes). A model-level statement has no such binding, which is why it is labelled,
 ranks below bytecode and never fills a slot towards the top tier.
 
-**Standard slots.** The Farm Safety Standard v1 is a fixed list of five properties (P1 no admin path, P2 custody,
-P3 solvency, P4 exit, P5 rewards bounded), stated once as Lean definitions over an adapter a protocol supplies. A
+**Standard slots.** The Farm Safety Standard v1.1 (`farm/standard/`, whose README is the source of truth for what
+follows) is a fixed list of seven properties, stated once as Lean definitions over an adapter a protocol supplies:
+P1 no admin path, P2 custody, P3 solvency, P4 exit, P5 rewards bounded by what was funded, P6 nothing else is moved
+(no step changes any account's lamports, owner or data length: a program that has it holds no SOL it could move
+and nothing in Token-2022), P7 rewards per staked unit (rewards reach positions through one figure per farm, in
+proportion to stake).
+
+*What all seven mean:* a program with P1 to P7 proven of its deployed, frozen bytecode keeps users' stake in SPL
+Token accounts only it can sign for, returns it only to the staker who signs, and always has it (P2, P3); cannot
+stop a staker from taking principal back, whatever happens to rewards (P4); has nobody who can change a farm's
+terms or reduce what someone else holds or is owed (P1); never owes or pays more reward than was really deposited
+(P5), and credits rewards through one figure per farm, in proportion to stake (P7); moves nothing else (P6).
+*What they do not mean:* nothing about price; nothing about the tokens (a mint authority can inflate a token, a
+freeze authority can freeze a vault or an account, and then even an exit fails); nothing about anything that is
+not an SPL Token account ("SPL Token custody only"); nothing about the chain beyond the model (no compute limits,
+no memory faults); nothing about whether rewards come at a fair pace. **And P4 is proven of sources only, never of
+bytecode: the standard has no `P4.of_build`. So no program can be Pure today, the reference farm included**; the
+page says so.
+
+v1 (five slots, 2026-12-09) was superseded the same day after a red-team review. It stays in
+`checker/standards.json` as a second entry marked `superseded_by`: the checker still recognises its statements
+(two were preflighted and proven before the change), the directory shows them under its name as statements of a
+superseded standard, and they fill no slot (`server/programs.mjs`: only the first entry of the file, the standard
+in force, has slots; run.mjs "hostile: all five are source-level statements of a superseded standard"). A
 badge must mean the standard's statement and not a statement named after it, so preflight tags a record
-`"standard": "farm-safety-v1", "slot": "P3"` only when both of these hold:
+`"standard": "farm-safety-v1.1", "slot": "P3"` only when both of these hold:
 
 * (a) **The files.** The package carries the standard's files, each byte for byte the pinned one, and nothing else
   in the standard's folder (`checker/standards.json`: package path → sha256; `standards.mjs` `candidates`, on the
@@ -1403,8 +1425,8 @@ cannot judge an adapter, so three things are done. A tagged record carries `adap
 arguments other than the build (each the name of a constant and the module declaring it; at source level the
 entrypoint's constant is among them) and over the package's Lean
 files that are neither the standard's nor generated (`adapterHash`); `Bounty.lean`, which differs from slot to slot,
-is left out only when every argument is a constant declared in another file, so that five statements over one
-adapter file have one hash, and an adapter written in place has a hash of its own. The top tier requires all five
+is left out only when every argument is a constant declared in another file, so that seven statements over one
+adapter file have one hash, and an adapter written in place has a hash of its own. The top tier requires all seven
 slots under one adapter hash (§9.5): custody of one vault and solvency of another is not the standard of anything.
 And the program page shows the adapter's files in full, with the hash, above everything else it derives.
 
@@ -1416,23 +1438,23 @@ was pinned: `init`, which the standard uses as a constructor's name (`Reach.init
 written inside `@[…]`, where the lint's list of allowed attributes decides, or after the command `attribute`,
 which stays refused, as do `initialize` and `builtin_initialize` (`checker/test/api.mjs` has the cases).
 
-**Pinning.** A standard with `"files": {}` fills no slot (the page says so). `farm-safety-v1` is pinned since
+**Pinning.** A standard with `"files": {}` fills no slot (the page says so). `farm-safety-v1.1` is pinned since
 2026-12-09 from `farm/standard/` (three files: `Bounty/FarmSafety.lean`, `Bounty/FarmSafety/Chain.lean`,
 `Bounty/FarmSafety/Standard.lean`):
 
 ```
-node checker/standards.mjs pin farm-safety-v1 farm/standard/FarmSafety
+node checker/standards.mjs pin farm-safety-v1.1 farm/standard/FarmSafety
 ```
 
 This copies the folder's `.lean` files and the root file beside it (`FarmSafety.lean`) as a package carries them
 (`Bounty/FarmSafety/…`, `Bounty/FarmSafety.lean`, their imports of `FarmSafety.…`
-rewritten to `Bounty.FarmSafety.…`) to `checker/standards/farm-safety-v1/`, refuses them if the statement lint
+rewritten to `Bounty.FarmSafety.…`) to `checker/standards/farm-safety-v1.1/`, refuses them if the statement lint
 would refuse a package carrying them or if they import anything of `Bounty` outside themselves, and writes their
-hashes into `checker/standards.json`. Then: check that the slot constants (`FarmSafety.P1` … `P5`), the build
+hashes into `checker/standards.json`. Then: check that the slot constants (`FarmSafety.P1` … `P7`), the build
 argument (`"build"`: the position of the program among the slot's explicit and implicit arguments, and the two
 constants that make a semantics) and `"arity"` in `standards.json` are the standard's; commit `checker/standards.json` and `checker/standards/`; run `node checker/test/corpus.mjs`;
 install the checker at that commit (`deploy/install.sh <commit>`) and redeploy the backend (it reads the titles and
-whether the standard is pinned from the same file). A sponsor then copies `checker/standards/farm-safety-v1/Bounty/`
+whether the standard is pinned from the same file). A sponsor then copies `checker/standards/farm-safety-v1.1/Bounty/`
 into the package unchanged; `node checker/standards.mjs carried PACKAGE` says whether the file rule holds.
 Tests use a stand-in standard (`checker/corpus/standards.json`, `LPM_STANDARDS`), never the production file.
 
@@ -1443,7 +1465,7 @@ no amount.
 
 | Tier | When |
 |---|---|
-| **Pure** | frozen, and each of the five slots has a counting property at bytecode level (so: build match), all five under one adapter hash. A source-level or model-level property never fills a slot towards it: only a statement about the exact bytes on chain can |
+| **Pure** | frozen, and each of the standard's seven slots has a counting property at bytecode level (so: build match), all seven under one adapter hash. (None can be today: P4 has no bytecode form yet, §9.4.) A source-level or model-level property never fills a slot towards it: only a statement about the exact bytes on chain can |
 | **Frozen, partly proven** | frozen, and at least one property counts |
 | **Proven, upgradeable** | at least one property counts, and the code can still be replaced (or that is not known) |
 | **Listed, unproven** | nothing counts (nothing proven, or only stale or flagged proofs), or the program is closed |
@@ -1462,7 +1484,7 @@ the $LEAN, the older listing, the address. Mutation-kill scores (the invariant-b
 | POST | `/api/programs` | §9.1 |
 | POST | `/api/programs/:address/mints` | `{cluster, mint}`: names a token mint for a listed program (§9.9); it must be a mint of SPL Token or Token-2022 on that cluster; at most eight per program |
 
-* **Directory** (`#`, the front page): the ranked rows (tier, frozen, build match, the five slots, open bounties and
+* **Directory** (`#`, the front page): the ranked rows (tier, frozen, build match, the seven slots, open bounties and
   escrow, cluster, "devnet beta" on devnet rows), the unproven rows folded under the proven ones, "How to read
   this" (`#read`), the listing form (`#list`).
 * **Program** (`#p/<address>`, `#p/<address>/<cluster>`): the three facts each with the time and slot of its
@@ -1549,7 +1571,7 @@ any callee can do); the directory will then have it as a proven property rather 
 this"):
 
 1. Choose an adapter that leaves the real funds out. The proofs are then true and beside the point. Mitigation:
-   the adapter in full on the page, one adapter for all five slots. Not decided mechanically; the standard's own
+   the adapter in full on the page, one adapter for all seven slots. Not decided mechanically; the standard's own
    definitions should make a degenerate adapter unprovable (for example by requiring the vault to be the account
    the program's transfers debit).
 2. Hide a call target computed at run time, or rely on a token with a freeze authority or a Token-2022 extension
@@ -1565,7 +1587,7 @@ this"):
 
 ### 9.10 The reference farm on devnet
 
-**Devnet beta, test tokens only; the farm program is under review.** Its five standard properties are proven of
+**Devnet beta, test tokens only; the farm program is under review.** The standard's seven properties are proven of
 its Lean source; the proof that the deployed bytes do what the source says is in progress (`farm/PROVING.md`), so
 the compiled program is tested, not proven. Deployed 2026-12-09.
 
@@ -1620,17 +1642,17 @@ grants and nothing more. The alternative, the key on the backend, would have put
 server for no gain. Devnet only: `scripts/faucet.mjs` stops on any other cluster.
 
 **The public path.** The farm's row is filled the way any project's would be (`scripts/farm-packages.mjs`,
-`scripts/farm-bounties.mjs`): five statement packages, one per slot, each
+`scripts/farm-bounties.mjs`): seven statement packages, one per slot, each
 `def Bounty.Target : Prop := FarmSafety.Pn (FarmSafety.ofSource LeanFarms.entrypoint) LeanFarms.adapter`, carrying
 the pinned standard, the farm's source byte for byte (`Bounty/LeanFarms/Program.lean`), the adapter with the two
 functions it reads cut unchanged out of the farm's files (`Bounty/LeanFarms/Adapter.lean`, the same bytes in the
-five: one adapter hash) and the build (`program.so`); uploaded by the seed sponsor, preflighted by the checker,
-posted as five small SOL bounties naming the program; the proofs (the farm's proof files, renamed into
+seven: one adapter hash) and the build (`program.so`); uploaded by the seed sponsor, preflighted by the checker,
+posted as seven small SOL bounties naming the program; the proofs (the farm's proof files, renamed into
 `Solution/`) committed and revealed by the seed prover and judged by the checker in its sandbox (about one minute
 to build and two for the kernels, within the sandbox's 16 GB and with no network: the kit and lean-svm are in the
-environment image). The records are tagged `level: "source"`, so the row reads *Frozen, partly proven* with five
-source-level slots and a build match; it becomes *Pure* only when five `ofBuild` statements of the same bytes are
-proven, which needs the bytecode refinement. The directory computes that tier for this program as for any other.
+environment image). The records are tagged `level: "source"`, so the row reads *Frozen, partly proven* with seven
+source-level slots and a build match; it becomes *Pure* only when seven `ofBuild` statements of the same bytes are
+proven, which needs the bytecode refinement and a bytecode form of P4 that the standard does not have yet. The directory computes that tier for this program as for any other.
 
 ---
 

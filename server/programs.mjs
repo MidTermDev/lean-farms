@@ -108,7 +108,9 @@ export const buildVerdict = (code, build) => (!code || !build ? null : digestsMa
 /** ctx: { cluster (the market's), rpcs: { cluster: { call } }, record(entry), isKey, now(), standard: { id, title,
  * slots: { name: { title, text } } } | null, records(): the signed records, recordBy: Map, statements: Map,
  * bounties(): the bounty views, fileBytes(sha256) → Buffer | null, refreshMs, maxPrograms }; the standard may carry
- * `paths`: the package paths of its pinned files (they are the standard's, not a protocol's adapter) */
+ * `paths`: the package paths of its pinned files (they are the standard's, not a protocol's adapter), and
+ * `superseded`: { id: { title, slots: { name: { title } } } }, the standards it replaced (their statements are
+ * shown under their name and fill no slot) */
 export function createDirectory(ctx) {
   const programs = new Map(), facts = new Map(), sets = new Map(), mints = new Map(); // key "cluster:address"
   // what a listed program depends on, read like the programs themselves and kept in memory only (read again after
@@ -217,10 +219,16 @@ export function createDirectory(ctx) {
       // a slot is the checker's tag, with the level it signed: what the slot is applied to (§9.4). "bytecode": the
       // pinned build; "source": a Lean source (the build a package pins beside it is compared with the chain and
       // proves nothing); "model". A tagged record without a level fills no slot.
-      const slot = ctx.standard && pf.standard === ctx.standard.id && slotNames.includes(pf.slot) && ["bytecode", "source", "model"].includes(pf.level) ? pf.slot : null;
+      // The level is honoured for any tagged record, of the standard in force or of another (so that a source-level
+      // statement of a superseded standard is never shown as bytecode); only the standard in force fills slots. A
+      // statement of a standard this one superseded is named as such: a custom property, never a slot.
+      const tagged = typeof pf.standard === "string" && ["bytecode", "source", "model"].includes(pf.level);
+      const slot = ctx.standard && tagged && pf.standard === ctx.standard.id && slotNames.includes(pf.slot) ? pf.slot : null;
+      const old = !slot && tagged && ctx.standard?.superseded?.[pf.standard]?.slots?.[pf.slot] ? ctx.standard.superseded[pf.standard] : null;
       const pinsBuild = !flags.includes("MODEL_LEVEL") && !!build;
-      const subject = slot ? (pf.level === "bytecode" && pinsBuild ? "bytecode" : pf.level === "source" ? "source" : "model") : pinsBuild ? "bytecode" : "model";
-      const prop = { statement_hash: r.statement_hash, standard: slot ? ctx.standard.id : null, slot, title: slot ? ctx.standard.slots[slot].title : st.title || "A custom property",
+      const subject = tagged ? (pf.level === "bytecode" && pinsBuild ? "bytecode" : pf.level === "source" ? "source" : "model") : pinsBuild ? "bytecode" : "model";
+      const prop = { statement_hash: r.statement_hash, standard: slot ? ctx.standard.id : null, slot, title: slot ? ctx.standard.slots[slot].title : old ? `${pf.slot} ${old.slots[pf.slot].title} (${old.title})` : st.title || "A custom property",
+        superseded: old ? { standard: pf.standard, slot: pf.slot, title: old.title } : null,
         sponsor_title: st.title || null, subject, flags: flags.filter((x) => x !== "MODEL_LEVEL"), record: r.hash, preflight: pfr.hash, bounty: r.bounty, index: r.index,
         build_hash: subject === "bytecode" || (subject === "source" && build) ? st.buildHash : null,
         build: subject === "bytecode" || (subject === "source" && build) ? buildVerdict(f?.code, build) ?? "stale" : null, proven_at: r.at ?? null,

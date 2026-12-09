@@ -5,7 +5,7 @@
 // the backend as a child process on a port above 18000.   node server/test/run.mjs
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -464,6 +464,16 @@ try {
     && Object.values(tier("frozen", all5.map((p) => ({ ...p, subject: "source" }))).slots).every((l) => l === "source") && tier("frozen", all5.map((p) => ({ ...p, subject: "source" }))).counts.slots_bytecode === 0
     && tier("frozen", [...all5.slice(1), pr("P1", { subject: "source" })]).tier === "frozen_partly" && tier("frozen", [pr("P1", { subject: "source", build: "stale" })]).tier === "listed"
     && tier("frozen", [pr("P1", { subject: "source", build: null })]).tier === "frozen_partly" && tier("frozen", [pr("P1", { subject: "source" }), pr("P1")]).slots.P1 === "bytecode");
+  {
+    // the standard in force has seven slots (the production file): Pure needs all seven of the bytecode
+    const real = JSON.parse(readFileSync(new URL("../../checker/standards.json", import.meta.url), "utf8")), [id7, s7] = Object.entries(real)[0], S7 = Object.keys(s7.slots);
+    const t7 = (props) => PG.tierOf({ frozen: "frozen", properties: props }, S7), all7 = S7.map((x) => pr(x));
+    check("standard in force: farm-safety-v1.1, seven slots P1..P7, pinned; v1 is kept as superseded", id7 === "farm-safety-v1.1" && S7.join() === "P1,P2,P3,P4,P5,P6,P7" && Object.keys(s7.files).length === 3
+      && real["farm-safety-v1"]?.superseded_by === "farm-safety-v1.1" && Object.keys(real["farm-safety-v1"].files).length === 3);
+    check("tier (seven slots): all seven of the bytecode under one adapter is pure; six of the bytecode and P4 of the source is not; the five slots of v1 alone are not; all seven at source level are not",
+      t7(all7).tier === "pure" && t7(all7.map((p) => (p.slot === "P4" ? { ...p, subject: "source" } : p))).tier === "frozen_partly" && t7(all7.map((p) => (p.slot === "P4" ? { ...p, subject: "source" } : p))).counts.slots_bytecode === 6
+      && t7(all7.slice(0, 5)).tier === "frozen_partly" && t7(all7.map((p) => ({ ...p, subject: "source" }))).tier === "frozen_partly" && t7(all7.map((p) => (p.slot === "P7" ? { ...p, adapter: other } : p))).tier === "frozen_partly");
+  }
   check("hostile: all five at model level, or all five flagged, or all five stale, on a frozen program: never pure", tier("frozen", all5.map((p) => ({ ...p, subject: "model", build: null }))).tier === "frozen_partly"
     && tier("frozen", all5.map((p) => ({ ...p, flags: ["TRIVIAL"] }))).tier === "listed" && tier("frozen", all5.map((p) => ({ ...p, build: "stale" }))).tier === "listed");
   check("hostile: nothing but the frozen fact and the properties is an input of the tier (a name, a description, a claimed tier are not)", PG.tierOf({ frozen: "upgradeable", properties: [], name: "Pure farm", tier: "pure", slots: { P1: "bytecode" }, description: "all five slots proven" }, SL).tier === "listed");
@@ -561,7 +571,7 @@ try {
     check("program page: each property with its slot, level, the standard's title and its signed records (the accepted check and the preflight)", fd.program.properties.length === 5 && p3.standard === "farm-safety-v1" && p3.title === "Solvency" && p3.subject === "bytecode" && p3.build === "match" && p3.counts === true
       && rec.signed === true && rec.result === "accepted" && rec.bounty === h.B.farmP3 && pfr.kind === "preflight" && JSON.parse(pfr.record).slot === "P3" && fd.program.bounties.length === 5 && p3.sponsor_title === "Reference farm: P3");
     check("adapter: the pure row names its one adapter, and each property carries the adapter's hash and the sponsor's files in full (not the standard's own)", F.adapter === FARM_ADAPTER && fd.program.adapter === FARM_ADAPTER && p3.adapter === FARM_ADAPTER
-      && p3.files.map((x) => x.path).join() === "Bounty.lean,Bounty/Adapter.lean,Bounty/FarmSafety/Slots.lean" && /stakeVault := 3/.test(p3.files[1].text) && p3.files[1].sha256.length === 64);
+      && p3.files.map((x) => x.path).join() === "Bounty.lean,Bounty/Adapter.lean" && /stakeVault := 3/.test(p3.files[1].text) && p3.files[1].sha256.length === 64);
     // what the frozen farm depends on, read from the chain
     const dep = await until(async () => { const d = (await one(farm)).program.depends; return d.calls.length === 2 && d.calls.every((c) => c.frozen) ? d : null; });
     check("depends: the farm's build makes cross-program calls and names SPL Token (frozen) and Token-2022 (upgradeable, with its authority); the row carries that as a warning and stays pure", !!dep && dep.cpi === true
@@ -630,7 +640,8 @@ try {
   let port = 18420;
   for (const [hostile, want, why] of [["adapter", "frozen_partly", "P5 proven with another adapter than P1..P4"], ["trivial", "frozen_partly", "P4's statement flagged TRIVIAL by the preflight"],
     ["standard", "frozen_partly", "P3's record tagged with another standard"], ["model", "frozen_partly", "P2 proven at model level only"],
-    ["source", "frozen_partly", "all five slots proven of the Lean source, the pinned build on chain"], ["nolevel", "frozen_partly", "P1's tag carries no level"]]) {
+    ["source", "frozen_partly", "all five slots proven of the Lean source, the pinned build on chain"], ["nolevel", "frozen_partly", "P1's tag carries no level"],
+    ["superseded", "frozen_partly", "all five are source-level statements of a superseded standard"]]) {
     const x = await boot({ port: port++, farm: true, hostile, env: denv });
     try {
       await seed(x);
@@ -643,6 +654,8 @@ try {
         && (hostile !== "model" || (p.slots.P2.level === "model" && p.counts.slots_bytecode === 4))
         && (hostile !== "source" || (Object.values(p.slots).every((v) => v.level === "source") && p.counts.slots_bytecode === 0 && p.counts.slots_source === 5 && p.counts.slots === 5 && p.counts.bytecode === 0
           && p.properties.every((q) => q.subject === "source" && q.build === "match" && q.counts === true)))
+        && (hostile !== "superseded" || (Object.values(p.slots).every((v) => v === null) && p.counts.slots === 0 && p.counts.bytecode === 0 && p.counts.source === 5
+          && p.properties.every((q) => q.slot === null && q.subject === "source" && q.superseded?.standard === "farm-safety-v0" && /superseded/.test(q.title))))
         && (hostile !== "nolevel" || (p.slots.P1 === null && p.counts.slots_bytecode === 4 && p.properties.some((q) => q.slot === null && q.sponsor_title === "Reference farm: P1"))), JSON.stringify([p?.tier, p?.slots, p?.warnings]));
     } finally { x.child.kill(); x.rpc.server.close(); }
   }

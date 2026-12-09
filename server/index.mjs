@@ -356,8 +356,11 @@ const FARMS = createFarms({ program: FARM_PROGRAM, demo: env.FARM_DEMO || "", st
 const PUBLIC_RPC = { "mainnet-beta": "https://api.mainnet-beta.solana.com", devnet: "https://api.devnet.solana.com" };
 const STANDARD = (() => {
   for (const f of [env.STANDARDS_FILE, new URL("../checker/standards.json", import.meta.url).pathname]) if (f && existsSync(f)) try {
-    const [id, s] = Object.entries(JSON.parse(readFileSync(f, "utf8")))[0];
-    return { id, title: s.title, pinned: Object.keys(s.files || {}).length > 0, paths: Object.keys(s.files || {}), slots: Object.fromEntries(Object.entries(s.slots).map(([k, v]) => [k, { title: v.title, text: v.text }])) };
+    // the first entry is the standard in force; the others are standards it superseded (still recognised by the
+    // checker: their statements are shown under their name, and fill no slot)
+    const all = Object.entries(JSON.parse(readFileSync(f, "utf8"))), [id, s] = all[0], slotsOf = (x) => Object.fromEntries(Object.entries(x.slots).map(([k, v]) => [k, { title: v.title, text: v.text }]));
+    return { id, title: s.title, pinned: Object.keys(s.files || {}).length > 0, paths: [...new Set(all.flatMap(([, x]) => Object.keys(x.files || {})))], slots: slotsOf(s),
+      superseded: Object.fromEntries(all.slice(1).map(([i, x]) => [i, { title: x.title, slots: slotsOf(x) }])) };
   } catch {}
   return null;
 })();

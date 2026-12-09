@@ -1,0 +1,68 @@
+{
+ "farm-safety-v1": {
+  "title": "Farm Safety Standard v1",
+  "dir": "Bounty/FarmSafety",
+  "files": {
+   "Bounty/FarmSafety/Slots.lean": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "slots": {
+   "P1": {
+    "const": "FarmSafety.P1",
+    "title": "No admin path",
+    "text": "No admin path."
+   },
+   "P2": {
+    "const": "FarmSafety.P2",
+    "title": "Custody",
+    "text": "Custody."
+   },
+   "P3": {
+    "const": "FarmSafety.P3",
+    "title": "Solvency",
+    "text": "Solvency."
+   },
+   "P4": {
+    "const": "FarmSafety.P4",
+    "title": "Exit",
+    "text": "Exit."
+   },
+   "P5": {
+    "const": "FarmSafety.P5",
+    "title": "Rewards bounded",
+    "text": "Rewards bounded."
+   }
+  }
+ },
+ "farm-safety-v0": {
+  "title": "Farm Safety Standard v0 (superseded)",
+  "dir": "Bounty/FarmSafety",
+  "files": {},
+  "slots": {
+   "P1": {
+    "const": "FarmSafety.P1",
+    "title": "Old slot 1",
+    "text": ""
+   },
+   "P2": {
+    "const": "FarmSafety.P2",
+    "title": "Old slot 2",
+    "text": ""
+   },
+   "P3": {
+    "const": "FarmSafety.P3",
+    "title": "Old slot 3",
+    "text": ""
+   },
+   "P4": {
+    "const": "FarmSafety.P4",
+    "title": "Old slot 4",
+    "text": ""
+   },
+   "P5": {
+    "const": "FarmSafety.P5",
+    "title": "Old slot 5",
+    "text": ""
+   }
+  }
+ }
+}

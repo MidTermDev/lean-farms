@@ -198,9 +198,10 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000), { farm = fal
     // `hostile`: what a project after a top row might get the checker to sign, one at a time: "adapter" (P5 proven
     // with another adapter than P1..P4), "trivial" (P4's statement flagged TRIVIAL), "standard" (P3 tagged with
     // another standard), "model" (P2 at model level), "source" (all five slots applied to the program's Lean
-    // source, each package pinning the build that is on chain), "nolevel" (P1's tag carries no level)
+    // source, each package pinning the build that is on chain), "nolevel" (P1's tag carries no level), "superseded" (all five are source-level statements of a
+    // standard the one in force replaced)
     ...(name.startsWith("farm") && { standard: hostile === "standard" && name === "farmP3" ? "farm-safety-v0" : "farm-safety-v1", slot: name.slice(4),
-      ...(hostile === "adapter" && name === "farmP5" && { adapter: "b".repeat(64) }), ...(hostile === "source" && { level: "source" }), ...(hostile === "nolevel" && name === "farmP1" && { level: null }) }),
+      ...(hostile === "adapter" && name === "farmP5" && { adapter: "b".repeat(64) }), ...(hostile === "source" && { level: "source" }), ...(hostile === "nolevel" && name === "farmP1" && { level: null }), ...(hostile === "superseded" && { standard: "farm-safety-v0", level: "source" }) }),
     ...(hostile === "trivial" && name === "farmP4" && { flags: ["TRIVIAL"] }), ...(hostile === "model" && name === "farmP2" && { flags: ["MODEL_LEVEL"] }), t: preflightT }) });
 
   const post = (name, { kind = M.SOL, sp = sponsor, time, reward, refundTo, vault, bump = 0, expiry }) => {

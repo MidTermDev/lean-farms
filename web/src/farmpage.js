@@ -61,7 +61,7 @@ export function farmPage(x) {
   }
 
   const WORDING = `<div class="kindband" style="border-left-color:var(--warn)"><div><b>Devnet beta, test tokens only. The farm program is under review.</b>
-    <p>Its five standard properties are proven of its Lean source so far; the proof that the deployed bytes do what that source says is in progress, so today the compiled program is tested, not proven. Nothing here has any value: the tokens are devnet test tokens.</p></div></div>`;
+    <p>The standard's seven properties are proven of its Lean source so far; the proof that the deployed bytes do what that source says is in progress, so today the compiled program is tested, not proven. Nothing here has any value: the tokens are devnet test tokens.</p></div></div>`;
   const KNOW = `<ul class="know">
     <li><b>The clock is the slot.</b> Rewards are paid per slot, not per second; every time on this page is an estimate from the network's recent pace.</li>
     <li><b>Exit returns your stake only.</b> Rewards you have not claimed are forfeited by an Exit. "Claim and exit" sends a Claim and then an Exit in one transaction.</li>
