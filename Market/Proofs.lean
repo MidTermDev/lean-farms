@@ -1553,4 +1553,253 @@ theorem contribute_ok {contributor bounty receipt config : AccountView} {progId 
 is created or lost and the fee is at most 5%. -/
 theorem fee_split (a : Nat) : a / 20 + (a - a / 20) = a ∧ 20 * (a / 20) ≤ a ∧ a < 20 * (a / 20 + 1) := by omega
 
+/-! ## $LEAN payments: what is checked before any call
+
+A $LEAN Release, Refund or RefundContribution then calls Token-2022, signed for the vault's authority with the
+seeds `["vlt1", bounty, vault_bump]`: a `TransferChecked` from the vault (Release: its whole balance to the winner;
+Refund: what it holds above `contributed` to an account the refund owner owns; RefundContribution: the receipt's
+amount to an account its contributor owns), and, in Release and Refund once no receipt is left, a `CloseAccount`
+of the vault to the sponsor and all the bounty's lamports to the sponsor. A $LEAN Contribute calls
+`TransferChecked` from the contributor's own account to the vault, the contributor signing. What the token program
+does with these calls is tested (tests/, against the real Token-2022 and mainnet's build of it), not proven; so
+the vault's balance staying at least `contributed` is proven of the SOL escrow only. -/
+
+/-- The vault, the token program and the mint of a $LEAN payment: the bounty's recorded vault, Token-2022, the
+vault's mint. -/
+theorem checkVaultCall_ok {bounty vault mint tokProg : AccountView} {s s' : SvmState} {u : Unit}
+    (h : checkVaultCall bounty vault mint tokProg s = .ok u s') :
+    akey s vault = fkey s bounty 112 ∧ IsT22 s (tokProg + 8) ∧ akey s mint = key s (vault + 88) ∧ s' = s := by
+  unfold checkVaultCall AccountView.dataPtr AccountView.keyPtr at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨kv, hs⟩ := requireKey_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; rw [isToken2022_eq] at h1; cases h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨ht, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨km, hs⟩ := requireKey_ok h
+  exact ⟨kv, isToken2022_true ht, km, hs⟩
+
+/-- Where a refund may go: a Token-2022 account of at least 165 bytes, of the mint at `mint`, initialized, whose
+owner field is the key at `owner`. -/
+def OwnedLean (s : SvmState) (acc : AccountView) (mint owner : Ptr) : Prop :=
+  IsT22 s (acc + 40) ∧ 165 ≤ s.readU64 (acc + 80) ∧ key s (acc + 88) = key s mint ∧ s.readU8 (acc + 196) = 1 ∧
+  key s (acc + 88 + 32) = key s owner
+
+theorem checkOwnedLean_ok {acc : AccountView} {mint owner : Ptr} {s s' : SvmState} {u : Unit}
+    (h : checkOwnedLean acc mint owner s = .ok u s') : OwnedLean s acc mint owner ∧ s' = s := by
+  unfold checkOwnedLean AccountView.dataPtr at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨a, b, c, d, hs⟩ := checkLeanAccount_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; rw [pubkeyEq_eq] at h1; cases h1
+  obtain ⟨ho, hs⟩ := require_ok h
+  exact ⟨⟨a, b, c, d, by simpa using ho⟩, hs⟩
+
+/-- Release of a $LEAN bounty: it was this program's, initialized, AWARDED, of kind 1, its veto window over; the
+winner and sponsor are the recorded ones. It is then marked PAID with `contributed` 0 (the state `s2`), and before
+any call the vault is the recorded one, the token program Token-2022 and the mint the vault's. -/
+theorem releaseLean_checks {bounty winner sponsor vault vaultAuth mint tokProg : AccountView} {progId : Ptr}
+    {now : UInt64} {s s' : SvmState} {u : Unit}
+    (h : releaseLean bounty winner sponsor vault vaultAuth mint tokProg progId now s = .ok u s') :
+    key s (bounty + 40) = key s progId ∧ s.readU64 (bounty + 88) = bountyMagic ∧ f8 s bounty 8 = stAwarded ∧
+    f8 s bounty 9 = 1 ∧ (f64 s bounty 432).toNat + (f64 s bounty 200).toNat ≤ now.toNat ∧
+    akey s winner = fkey s bounty 336 ∧ akey s sponsor = fkey s bounty 48 ∧
+    ∃ s2, s2 = (s.writeU8 (bounty + 88 + 8) stPaid).writeU64 (bounty + 88 + 456) 0 ∧
+      akey s2 vault = fkey s2 bounty 112 ∧ IsT22 s2 (tokProg + 8) ∧ akey s2 mint = key s2 (vault + 88) := by
+  unfold releaseLean storeU8 storeU64 AccountView.dataPtr at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨ho, hm, hst, hk, hdue, hs⟩ := checkDue_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨kw, hs⟩ := requireKey_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨ks, hs⟩ := requireKey_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; have e1 := store8_ok h1; subst e1
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; have e2 := store64_ok h2; subst e2
+  unfold payOutLean at h
+  obtain ⟨_, s3, h3, h⟩ := bind_ok h; obtain ⟨kv, ht, km, -⟩ := checkVaultCall_ok h3
+  exact ⟨ho, hm, hst, hk, hdue, kw, ks, _, rfl, kv, ht, km⟩
+
+/-- The sponsor's refund of a $LEAN bounty: it was this program's, initialized, of kind 1, the sponsor is the
+recorded one and the refund was allowed (`MayRefund`). In the state `s1` after that check (the same, or with the
+bounty marked REFUNDING), before any call: the account paid is a $LEAN account that the bounty's refund owner (the
+key at 80) owns, the vault is the recorded one, the token program Token-2022 and the mint the vault's. -/
+theorem refundLean_checks {bounty sponsor dest vault vaultAuth mint tokProg : AccountView} {progId : Ptr}
+    {now : UInt64} {s s' : SvmState} {u : Unit}
+    (h : refundLean bounty sponsor dest vault vaultAuth mint tokProg progId now s = .ok u s') :
+    key s (bounty + 40) = key s progId ∧ s.readU64 (bounty + 88) = bountyMagic ∧ f8 s bounty 9 = 1 ∧
+    akey s sponsor = fkey s bounty 48 ∧ MayRefund s bounty sponsor now ∧
+    ∃ s1, ((f8 s bounty 8 ≠ stOpen ∧ s1 = s) ∨ (f8 s bounty 8 = stOpen ∧ s1 = s.writeU8 (bounty + 88 + 8) stRefunding)) ∧
+      OwnedLean s1 dest (mint + 8) (bounty + 88 + 80) ∧
+      akey s1 vault = fkey s1 bounty 112 ∧ IsT22 s1 (tokProg + 8) ∧ akey s1 mint = key s1 (vault + 88) := by
+  unfold refundLean AccountView.dataPtr AccountView.keyPtr at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨ho, hm, hk, hsp, hmay, hs1⟩ := checkRefund_ok h1
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨hd, hs⟩ := checkOwnedLean_ok h2; rw [hs] at h
+  unfold payOutLean at h
+  obtain ⟨_, s3, h3, h⟩ := bind_ok h; obtain ⟨kv, ht, km, -⟩ := checkVaultCall_ok h3
+  exact ⟨ho, hm, hk, hsp, hmay, s1, hs1, hd, kv, ht, km⟩
+
+/-- RefundContribution of a $LEAN bounty: the receipt was settled (`settle`, from `s` to `s1`, answering `owed`:
+`settle_ok` says what that means); the bounty is of kind 1; and if something is owed then, before any call, the
+vault is the recorded one, the token program Token-2022, the mint the vault's, and the account paid is a $LEAN
+account that the contributor owns. -/
+theorem refundContributionLean_checks {bounty receipt contributor dest vault vaultAuth mint tokProg : AccountView}
+    {progId : Ptr} {now : UInt64} {s s' : SvmState} {u : Unit}
+    (h : refundContributionLean bounty receipt contributor dest vault vaultAuth mint tokProg progId now s = .ok u s') :
+    ∃ owed s1, settle bounty receipt contributor progId now s = .ok owed s1 ∧ f8 s1 bounty 9 = 1 ∧
+      (owed ≠ 0 → akey s1 vault = fkey s1 bounty 112 ∧ IsT22 s1 (tokProg + 8) ∧ akey s1 mint = key s1 (vault + 88) ∧
+        OwnedLean s1 dest (mint + 8) (contributor + 8)) := by
+  unfold refundContributionLean loadU8 AccountView.dataPtr AccountView.keyPtr at h
+  obtain ⟨owed, s1, h1, h⟩ := bind_ok h
+  have h := load8_ok h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨hk, hs⟩ := require_ok h2; rw [hs] at h
+  refine ⟨owed, s1, h1, by simpa using hk, fun hne => ?_⟩
+  split at h
+  · obtain ⟨_, s3, h3, h⟩ := bind_ok h; obtain ⟨kv, ht, km, hs⟩ := checkVaultCall_ok h3; rw [hs] at h
+    obtain ⟨_, s4, h4, h⟩ := bind_ok h; obtain ⟨hd, -⟩ := checkOwnedLean_ok h4
+    exact ⟨kv, ht, km, hd⟩
+  · rename_i hz
+    have : ¬ (0 : UInt64) < owed := hz
+    rw [UInt64.lt_iff_toNat_lt] at this
+    exact absurd (UInt64.toNat_inj.mp (by simpa using this)) hne
+
+/-- Contribute to a $LEAN bounty: its common part ran (`contribute` with kind 1, from `s` to `s1`: `contribute_ok`
+says what that means); then, before the call, the vault is the bounty's recorded one, the mint the config's, the
+token program Token-2022, and the account the tokens come from is a $LEAN account that the contributor owns. -/
+theorem contributeLean_checks {contributor bounty receipt config src vault mint tokProg : AccountView}
+    {progId ixPtr : Ptr} {now : UInt64} {s s' : SvmState} {u : Unit}
+    (h : contributeLean contributor bounty receipt config src vault mint tokProg progId ixPtr now s = .ok u s') :
+    ∃ s1, contribute contributor bounty receipt config progId now (s.readU64 (ixPtr + 1)) 1 s = .ok () s1 ∧
+      akey s1 vault = fkey s1 bounty 112 ∧ akey s1 mint = fkey s1 config 104 ∧ IsT22 s1 (tokProg + 8) ∧
+      OwnedLean s1 src (config + 88 + 104) (contributor + 8) := by
+  unfold contributeLean loadU64 AccountView.dataPtr AccountView.keyPtr at h
+  have h := load64_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨kv, hs⟩ := requireKey_ok h2; rw [hs] at h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨km, hs⟩ := requireKey_ok h2; rw [hs] at h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; rw [isToken2022_eq] at h2; cases h2
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨ht, hs⟩ := require_ok h2; rw [hs] at h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨hd, -⟩ := checkOwnedLean_ok h2
+  exact ⟨s1, h1, kv, km, isToken2022_true ht, hd⟩
+
+/-- Contribute to a SOL bounty: its common part ran (`contribute` with kind 0), and then the lamports are moved by
+a call whose program is the System program (a `Transfer` of the amount from the contributor to the bounty: what
+the System program does with it is tested, not proven). -/
+theorem contributeSol_checks {contributor bounty receipt config sysProg : AccountView} {progId ixPtr : Ptr}
+    {now : UInt64} {s s' : SvmState} {u : Unit}
+    (h : contributeSol contributor bounty receipt config sysProg progId ixPtr now s = .ok u s') :
+    ∃ s1, contribute contributor bounty receipt config progId now (s.readU64 (ixPtr + 1)) 0 s = .ok () s1 ∧
+      key s1 (sysProg + 8) = (0, 0, 0, 0) := by
+  unfold contributeSol loadU64 at h
+  have h := load64_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨hsk, -⟩ := checkSystemProg_ok' h2
+  exact ⟨s1, h1, hsk⟩
+
+/-! ## Post of a $LEAN bounty: the vault belongs to this bounty alone -/
+
+/-- Post's $LEAN part: the vault is a Token-2022 account of the config's mint, owned by `vault_auth`, with no
+delegate and no close authority; `vault_auth` did not sign; and, under Agave's signer rule (`AgaveSigners`, for any
+set of caller signers that does not hold `vault_auth`'s key), `vault_auth` is the address of the seeds
+`["vlt1", bounty, bump]` with the market's id: so the vault belongs to this bounty alone, and the program can always
+sign for it. The hypotheses are Kit's for its zero-byte allocation (`systemAllocateSigned_ok`): where the loader
+puts the stack and accounts (`AboveStack`), and the System program's `Allocate` of zero bytes changing nothing but
+its own account record (`AllocateZeroSpec`); `agaveModel` satisfies both specifications and lets such a call
+succeed (`model_alloc`, `model_agave`, `model_succeeds`). (The vault's length, 165 bytes or 170 with the
+immutable-owner extension alone, is checked too; it is not stated here.) -/
+theorem postLean_pda {bounty config refundOwner vault vaultAuth sysProg : AccountView} {ixPtr : Ptr} {s s' : SvmState}
+    {u : Unit} (hsp : 200 ≤ s.stackSp.toNat) (hsys : AboveStack s.stackSp sysProg)
+    (hpda : AboveStack s.stackSp vaultAuth) (hks : AboveStack s.stackSp (bounty + 8))
+    (hA0 : AllocateZeroSpec s.cpiHandler)
+    (h : postLean bounty config refundOwner vault vaultAuth sysProg ixPtr s = .ok u s') :
+    IsT22 s (vault + 40) ∧ key s (vault + 88) = fkey s config 104 ∧ fkey s vault 32 = akey s vaultAuth ∧
+    f32 s vault 72 = 0 ∧ f32 s vault 129 = 0 ∧ s.readU8 (vaultAuth + 1) = 0 ∧
+    ∀ (cs : ByteArray → Prop) (progId : ByteArray), AgaveSigners s.cpiHandler cs progId →
+      ¬ cs (bytesAt s.mem (vaultAuth + 8) 32) →
+      createProgramAddress [tagBytes tagVault, bytesAt s.mem (bounty + 8) 32, ⟨#[s.readU8 (ixPtr + 2)]⟩] progId =
+        some (bytesAt s.mem (vaultAuth + 8) 32) := by
+  unfold postLean loadU32 loadU8 AccountView.dataLen AccountView.readDataU8 AccountView.readDataU32
+    AccountView.dataPtr AccountView.keyPtr at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨vt, -, vm, -, hs⟩ := checkLeanAccount_ok h1; rw [hs] at h
+  have h := load64_ok h
+  dsimp only at h
+  split at h <;> (try (
+    have h := load64_ok h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
+    have h := load8_ok h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
+    have h := load32_ok h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h)) <;> (
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; rw [pubkeyEq_eq] at h1; cases h1
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨vo, hs⟩ := require_ok h1; rw [hs] at h
+    have h := load32_ok h
+    have h := load32_ok h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨vd, hs⟩ := require_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h
+    simp only [AccountView.isSigner, bind_apply, rawLoadU8_apply, pure_apply, SvmStep.ok.injEq] at h1
+    obtain ⟨rfl, rfl⟩ := h1
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨vs, hs⟩ := require_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hsk, hs⟩ := checkSystemProg_ok' h1; rw [hs] at h
+    have h := load8_ok h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h
+    obtain ⟨-, -, -, hpd⟩ := systemAllocateSigned_ok hsp hsys hpda hks hA0 hsk h1
+    simp only [Bool.and_eq_true, beq_iff_eq] at vd
+    exact ⟨vt, vm, by simpa using vo, vd.1, vd.2, by simpa using vs, hpd⟩)
+
+/-! ## Witnesses: a model runtime meets the hypotheses -/
+
+open Classical in
+/-- A call handler that lets a call succeed, changing nothing, exactly when every account it asks a signature for is
+a signer of the caller (`cs`) or derived from the seeds passed with the caller's program id: Agave's signer rule,
+with nothing else checked. -/
+noncomputable def agaveModel (cs : ByteArray → Prop) (progId : ByteArray) : Mem → CpiInvocation → UInt64 × Mem :=
+  fun mem inv => if ∀ k ∈ signerKeys mem inv, cs k ∨ Derived mem inv progId k then (0, mem) else (1, mem)
+
+theorem model_agave (cs : ByteArray → Prop) (progId : ByteArray) : AgaveSigners (agaveModel cs progId) cs progId := by
+  intro mem inv h k hk
+  unfold agaveModel at h
+  split at h
+  · rename_i hc; exact hc k hk
+  · simp at h
+
+theorem model_alloc (cs : ByteArray → Prop) (progId : ByteArray) : AllocateZeroSpec (agaveModel cs progId) := by
+  intro mem inv acc rest _ _ _ _ _ _ _ _ _ x _
+  unfold agaveModel; split <;> rfl
+
+theorem model_succeeds {cs : ByteArray → Prop} {progId : ByteArray} {mem : Mem} {inv : CpiInvocation}
+    (h : ∀ k ∈ signerKeys mem inv, cs k ∨ Derived mem inv progId k) : (agaveModel cs progId mem inv).1 = 0 := by
+  unfold agaveModel
+  split
+  · rfl
+  · rename_i hc; exact absurd h hc
+
+/-- The layout `ReleaseLayout` asks for holds where the runtime puts four distinct accounts: the first at
+`0x400000008`, each next one `10,336 + data` bytes on (rounded to 8), the bounty's data 464 bytes, the others' 0
+(the input region begins at `0x400000000`). -/
+theorem release_layout_example :
+    ReleaseLayout 0x400000008 (0x400000008 + 10800) (0x400000008 + 10800 + 10336) (0x400000008 + 10800 + 20672) := by
+  unfold ReleaseLayout Apart; decide
+
+/-- `award_ok`'s and the config theorems' layout hypotheses hold where the runtime puts a config (224 bytes of data),
+then a bounty (464), then the payee: the input's second, third and fourth accounts. -/
+theorem award_layout_example :
+    ConfigFits (0x400000008 + 10336) ∧ BountyFits (0x400000008 + 10336 + 10560) ∧
+    KeyApart (0x400000008 + 10336 + 10560 + 10800) (0x400000008 + 10336 + 10560) := by
+  decide
+
+/-- The layouts of RefundContribution hold where the runtime puts its three accounts: a bounty (464 bytes), a
+receipt (80), the contributor (0). -/
+theorem settle_layout_example :
+    RefundContributionLayout 0x400000008 (0x400000008 + 10800) (0x400000008 + 10800 + 10416) := by
+  unfold RefundContributionLayout SettleLayout Apart; decide
+
+/-- The layout of Contribute holds where the runtime puts its first three accounts: the contributor (0 bytes), a
+bounty (464), a receipt (80). -/
+theorem contribute_layout_example :
+    ContributeLayout 0x400000008 (0x400000008 + 10336) (0x400000008 + 10336 + 10800) := by
+  unfold ContributeLayout; decide
+
+/-- The layout `refundSol_ok` asks for holds for a bounty and then its sponsor. -/
+theorem refund_layout_example :
+    BountyFits 0x400000008 ∧ Apart (0x400000008 + 72) (0x400000008 + 10800 + 72) ∧
+    OutData (0x400000008 + 10800 + 72) 0x400000008 := by
+  unfold Apart; decide
+
+/-- Kit's stack hypotheses hold where the runtime puts the stack (below `0x300000000`) and the input (from
+`0x400000000`), e.g. lean-svm's first frame and accounts of the input. -/
+theorem stack_example : 200 ≤ (0x200001000 : UInt64).toNat ∧ AboveStack 0x200001000 0x400000008 ∧
+    AboveStack 0x200001000 (0x400000008 + 8) := by
+  unfold AboveStack; decide
+
 end Market.Proofs
