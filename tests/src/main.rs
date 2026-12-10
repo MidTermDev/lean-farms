@@ -5,6 +5,8 @@
 //!
 //!     cargo run --release --manifest-path tests/Cargo.toml [FIXTURES=web/src/market-fixtures.json]
 
+mod vaults;
+
 use {
     litesvm::LiteSVM,
     sha2::{Digest, Sha256},
@@ -53,6 +55,14 @@ struct Chain {
 impl Chain {
     fn new(market: &[u8], treasury: &[u8], amm: &[u8], stub: &[u8]) -> Chain {
         let mut svm = LiteSVM::new();
+        // MAINNET_ELF=dir replaces LiteSVM's bundled token programs with the ones read from mainnet
+        // (farm/tests/fixtures/mainnet/token2022.so and ptoken.so)
+        if let Ok(dir) = std::env::var("MAINNET_ELF") {
+            for (id, file) in [(TOKEN_2022, "token2022.so"), (TOKEN, "ptoken.so")] {
+                let elf = std::fs::read(std::path::Path::new(&dir).join(file)).expect("mainnet elf");
+                svm.add_program(id, &elf).expect("mainnet token program does not load");
+            }
+        }
         let payer = Keypair::new();
         let (m, t, a, s) = (Address::new_unique(), Address::new_unique(), Address::new_unique(), Address::new_unique());
         svm.add_program(m, market).expect("market.so does not load");
@@ -217,29 +227,40 @@ fn init_config_ix(c: &Chain, admin: &Address, config: &Address, checker: &Addres
     let mut d = vec![0u8];
     d.extend_from_slice(&delay.to_le_bytes());
     d.extend_from_slice(&grace.to_le_bytes());
+    for v in [MIN_SOL, MIN_LEAN, TERM] { d.extend_from_slice(&v.to_le_bytes()); }
     Instruction { program_id: c.market, accounts: vec![meta(*admin, true, false), meta(*config, true, true), meta(*checker, false, false), meta(*fee_vault, false, false), meta(*mint, false, false)], data: d }
 }
 fn set_config_ix(c: &Chain, admin: &Address, config: &Address, new_admin: &Address, checker: &Address, fee_vault: &Address, delay: u64, grace: u64) -> Instruction {
     let mut d = vec![1u8];
     d.extend_from_slice(&delay.to_le_bytes());
     d.extend_from_slice(&grace.to_le_bytes());
+    for v in [MIN_SOL, MIN_LEAN, TERM] { d.extend_from_slice(&v.to_le_bytes()); }
     Instruction { program_id: c.market, accounts: vec![meta(*admin, true, false), meta(*config, false, true), meta(*new_admin, false, false), meta(*checker, false, false), meta(*fee_vault, false, false)], data: d }
 }
+/// The config's least contribution in lamports and in $LEAN units, and a canonical bounty's term.
+const MIN_SOL: u64 = 10_000_000;
+const MIN_LEAN: u64 = 1_000_000;
+const TERM: u64 = 90 * DAY;
+const CONFIG: usize = 224;
+const BOUNTY: usize = 464;
+const RECEIPT: usize = 80;
 const HASHES: [[u8; 32]; 4] = [[0x11; 32], [0x22; 32], [0x33; 32], [0x44; 32]];
-fn post_data(kind: u8, bump: u8, expiry: u64) -> Vec<u8> {
+fn post_data(kind: u8, bump: u8, expiry: u64) -> Vec<u8> { post_data_of(kind, bump, expiry, &HASHES, 0) }
+fn post_data_of(kind: u8, bump: u8, expiry: u64, hashes: &[[u8; 32]; 4], bounty_bump: u8) -> Vec<u8> {
     let mut d = vec![2u8, kind, bump];
     d.extend_from_slice(&expiry.to_le_bytes());
-    for h in HASHES { d.extend_from_slice(&h); }
+    for h in hashes { d.extend_from_slice(h); }
+    d.push(bounty_bump);
     d
 }
 fn post_sol_ix(c: &Chain, sponsor: &Address, bounty: &Address, config: &Address, expiry: u64) -> Instruction {
-    Instruction { program_id: c.market, accounts: vec![meta(*sponsor, true, false), meta(*bounty, true, true), meta(*config, false, false)], data: post_data(0, 0, expiry) }
+    Instruction { program_id: c.market, accounts: vec![meta(*sponsor, true, false), meta(*bounty, true, true), meta(*config, false, false), meta(SYSTEM, false, false)], data: post_data(0, 0, expiry) }
 }
-fn post_lean_ix(c: &Chain, sponsor: &Address, bounty: &Address, config: &Address, expiry: u64, refund_to: &Address, vault: &Address, vault_auth: &Address, bump: u8) -> Instruction {
+fn post_lean_ix(c: &Chain, sponsor: &Address, bounty: &Address, config: &Address, expiry: u64, refund_owner: &Address, vault: &Address, vault_auth: &Address, bump: u8) -> Instruction {
     Instruction {
         program_id: c.market,
-        accounts: vec![meta(*sponsor, true, false), meta(*bounty, true, true), meta(*config, false, false), meta(*refund_to, false, false),
-            meta(*vault, false, false), meta(*vault_auth, false, true), meta(SYSTEM, false, false)],
+        accounts: vec![meta(*sponsor, true, false), meta(*bounty, true, true), meta(*config, false, false), meta(SYSTEM, false, false),
+            meta(*refund_owner, false, false), meta(*vault, false, false), meta(*vault_auth, false, true)],
         data: post_data(1, bump, expiry),
     }
 }
@@ -300,7 +321,9 @@ struct Bounty {
     vault: Address,
     vault_auth: Address,
     bump: u8,
+    /// A $LEAN account the sponsor's refund is sent to, and the key that owns it (the bounty's `refund_owner`).
     refund_to: Address,
+    refund_owner: Address,
 }
 
 const DELAY: u64 = 2 * DAY;
@@ -309,7 +332,7 @@ const GRACE: u64 = 7 * DAY;
 /// A config made as the app makes it: System createAccount and InitConfig in one transaction.
 fn make_config(c: &mut Chain, admin: &Keypair, checker: &Address, fee_vault: &Address, mint: &Address) -> Result<Keypair, String> {
     let config = Keypair::new();
-    let create = c.create_account(&c.payer.pubkey(), &config.pubkey(), 200, &c.market);
+    let create = c.create_account(&c.payer.pubkey(), &config.pubkey(), CONFIG, &c.market);
     let init = init_config_ix(c, &admin.pubkey(), &config.pubkey(), checker, fee_vault, mint, DELAY, GRACE);
     c.send(&[create, init], &[admin, &config]).map(|_| config)
 }
@@ -327,27 +350,27 @@ fn market(c: &mut Chain, fee_vault: Option<Address>) -> Market {
 fn post_sol(c: &mut Chain, m: &Market, sponsor: Keypair, expiry: u64, reward: u64) -> Result<Bounty, String> {
     let bounty = Keypair::new();
     let s = sponsor.pubkey();
-    let ixs = [c.create_account(&s, &bounty.pubkey(), 448, &c.market), post_sol_ix(c, &s, &bounty.pubkey(), &m.config, expiry),
+    let ixs = [c.create_account(&s, &bounty.pubkey(), BOUNTY, &c.market), post_sol_ix(c, &s, &bounty.pubkey(), &m.config, expiry),
         c.transfer(&s, &bounty.pubkey(), reward)];
     c.send(&ixs, &[&sponsor, &bounty])?;
-    Ok(Bounty { key: bounty.pubkey(), sponsor, vault: Address::default(), vault_auth: Address::default(), bump: 0, refund_to: s })
+    Ok(Bounty { key: bounty.pubkey(), sponsor, vault: Address::default(), vault_auth: Address::default(), bump: 0, refund_to: s, refund_owner: s })
 }
 
 /// A $LEAN bounty: createAccount, the vault (the associated token account of the bounty's PDA), Post, and the
 /// reward's transferChecked from the sponsor's $LEAN account (made and filled first), in one transaction.
-fn post_lean(c: &mut Chain, m: &Market, sponsor: Keypair, refund_to: Option<Address>, expiry: u64, reward: u64) -> Result<Bounty, String> {
+fn post_lean(c: &mut Chain, m: &Market, sponsor: Keypair, refund: Option<(Address, Address)>, expiry: u64, reward: u64) -> Result<Bounty, String> {
     let s = sponsor.pubkey();
     let src = c.ata(&TOKEN_2022, &m.mint, &s);
     c.mint_to(&TOKEN_2022, &m.mint, &src, reward);
-    let refund_to = refund_to.unwrap_or(src);
+    let (refund_owner, refund_to) = refund.unwrap_or((s, src));
     let bounty = Keypair::new();
     let (vault_auth, bump) = Address::find_program_address(&[b"vlt1", bounty.pubkey().as_ref()], &c.market);
     let vault = Chain::ata_address(&TOKEN_2022, &m.mint, &vault_auth);
-    let ixs = [c.create_account(&s, &bounty.pubkey(), 448, &c.market), c.create_ata(&TOKEN_2022, &m.mint, &vault_auth),
-        post_lean_ix(c, &s, &bounty.pubkey(), &m.config, expiry, &refund_to, &vault, &vault_auth, bump),
+    let ixs = [c.create_account(&s, &bounty.pubkey(), BOUNTY, &c.market), c.create_ata(&TOKEN_2022, &m.mint, &vault_auth),
+        post_lean_ix(c, &s, &bounty.pubkey(), &m.config, expiry, &refund_owner, &vault, &vault_auth, bump),
         c.transfer_checked(&TOKEN_2022, &src, &m.mint, &vault, &s, reward, 6)];
     c.send(&ixs, &[&sponsor, &bounty])?;
-    Ok(Bounty { key: bounty.pubkey(), sponsor, vault, vault_auth, bump, refund_to })
+    Ok(Bounty { key: bounty.pubkey(), sponsor, vault, vault_auth, bump, refund_to, refund_owner })
 }
 
 fn submit(c: &mut Chain, b: &Bounty, prover: &Keypair, payee: &Address) -> Result<Vec<String>, String> {
@@ -399,24 +422,25 @@ fn config_tests(r: &mut Report, c: &mut Chain) {
     let config_kp = config_kp.unwrap();
     let config = config_kp.pubkey();
     r.check("InitConfig: it records magic, admin, checker, fee vault, mint, decimals, delay and grace",
-        c.u64_at(&config, 0) == 0x31464e4f434d504c && c.key_at(&config, 8) == admin.pubkey() && c.key_at(&config, 40) == checker.pubkey()
+        c.u64_at(&config, 0) == 0x32464e4f434d504c && c.key_at(&config, 8) == admin.pubkey() && c.key_at(&config, 40) == checker.pubkey()
             && c.key_at(&config, 72) == fee && c.key_at(&config, 104) == mint && c.data(&config)[136] == 6
-            && c.u64_at(&config, 144) == DELAY && c.u64_at(&config, 152) == GRACE && c.data(&config)[160..200] == [0; 40], String::new());
+            && c.u64_at(&config, 144) == DELAY && c.u64_at(&config, 152) == GRACE && c.data(&config)[160..200] == [0; 40]
+            && c.u64_at(&config, 200) == MIN_SOL && c.u64_at(&config, 208) == MIN_LEAN && c.u64_at(&config, 216) == TERM, String::new());
     let p = c.payer.pubkey();
     c.record_ix("InitConfig", &init_config_ix(c, &admin.pubkey(), &config, &checker.pubkey(), &fee, &mint, DELAY, GRACE),
-        &format!("{{\"admin\":\"{}\",\"config\":\"{config}\",\"checker\":\"{}\",\"feeVault\":\"{fee}\",\"leanMint\":\"{mint}\",\"delay\":{DELAY},\"grace\":{GRACE}}}", admin.pubkey(), checker.pubkey()));
+        &format!("{{\"admin\":\"{}\",\"config\":\"{config}\",\"checker\":\"{}\",\"feeVault\":\"{fee}\",\"leanMint\":\"{mint}\",\"delay\":{DELAY},\"grace\":{GRACE},\"minSol\":{MIN_SOL},\"minLean\":{MIN_LEAN},\"term\":{TERM}}}", admin.pubkey(), checker.pubkey()));
     c.record_account("config", &config);
 
     let ix = init_config_ix(c, &admin.pubkey(), &config, &checker.pubkey(), &fee, &mint, DELAY, GRACE);
     r.refused("InitConfig: a config initialized twice", c.send(&[ix], &[&admin, &config_kp]), "AccountAlreadyInitialized");
     // unsigned config: made first (owned by the market), then InitConfig without its signature
     let k = Address::new_unique();
-    c.svm.set_account(k, Account { lamports: rent(200), data: vec![0; 200], owner: c.market, ..Default::default() }).unwrap();
+    c.svm.set_account(k, Account { lamports: rent(CONFIG), data: vec![0; CONFIG], owner: c.market, ..Default::default() }).unwrap();
     let mut ix = init_config_ix(c, &admin.pubkey(), &k, &checker.pubkey(), &fee, &mint, DELAY, GRACE);
     ix.accounts[1].is_signer = false;
     r.refused("InitConfig: an unsigned config", c.send(&[ix], &[&admin]), "MissingRequiredSignature");
     let other = Keypair::new();
-    let create = c.create_account(&p, &other.pubkey(), 200, &c.market);
+    let create = c.create_account(&p, &other.pubkey(), CONFIG, &c.market);
     let ix = init_config_ix(c, &admin.pubkey(), &other.pubkey(), &checker.pubkey(), &fee, &mint, 30 * DAY + 1, GRACE);
     r.refused("InitConfig: delay over 30 days", c.send(&[create.clone(), ix], &[&admin, &other]), &custom(14));
     let ix = init_config_ix(c, &admin.pubkey(), &other.pubkey(), &checker.pubkey(), &fee, &mint, DELAY, 90 * DAY + 1);
@@ -438,7 +462,7 @@ fn config_tests(r: &mut Report, c: &mut Chain) {
     r.refused("SetConfig: delay out of bounds", c.send(&[ix], &[&admin]), &custom(14));
     let fee2 = Address::new_unique();
     let ix = set_config_ix(c, &admin.pubkey(), &config, &admin.pubkey(), &checker.pubkey(), &fee2, DAY, 3 * DAY);
-    c.record_ix("SetConfig", &ix, &format!("{{\"admin\":\"{}\",\"config\":\"{config}\",\"newAdmin\":\"{}\",\"checker\":\"{}\",\"feeVault\":\"{fee2}\",\"delay\":{},\"grace\":{}}}",
+    c.record_ix("SetConfig", &ix, &format!("{{\"admin\":\"{}\",\"config\":\"{config}\",\"newAdmin\":\"{}\",\"checker\":\"{}\",\"feeVault\":\"{fee2}\",\"delay\":{},\"grace\":{},\"minSol\":{MIN_SOL},\"minLean\":{MIN_LEAN},\"term\":{TERM}}}",
         admin.pubkey(), admin.pubkey(), checker.pubkey(), DAY, 3 * DAY));
     r.ok("SetConfig: same admin (account 2 repeats account 0), new fee vault and times", c.send(&[ix], &[&admin]));
     r.check("SetConfig: fee vault, delay and grace changed at once; the checker kept, nothing pending",
@@ -495,13 +519,13 @@ fn post_tests(r: &mut Report, c: &mut Chain) {
     let b = b.unwrap();
     let d = c.data(&b.key);
     r.check("Post SOL: the record (magic, OPEN, SOL, config, sponsor, refund_to = sponsor, no vault, fee vault, base = rent, expiry, grace, delay, hashes)",
-        c.u64_at(&b.key, 0) == 0x3159544e424d504c && d[8] == 1 && d[9] == 0 && d[10] == 0 && c.u32_at(&b.key, 12) == 0
+        c.u64_at(&b.key, 0) == 0x3259544e424d504c && d[8] == 1 && d[9] == 0 && d[10] == 0 && c.u32_at(&b.key, 12) == 0
             && c.key_at(&b.key, 16) == m.config && c.key_at(&b.key, 48) == s && c.key_at(&b.key, 80) == s && d[112..144] == [0; 32]
-            && c.key_at(&b.key, 144) == m.fee_vault && c.u64_at(&b.key, 176) == rent(448) && c.u64_at(&b.key, 184) == t + 30 * DAY
+            && c.key_at(&b.key, 144) == m.fee_vault && c.u64_at(&b.key, 176) == rent(BOUNTY) && c.u64_at(&b.key, 184) == t + 30 * DAY
             && c.u64_at(&b.key, 192) == GRACE && c.u64_at(&b.key, 200) == DELAY
-            && d[208..240] == HASHES[0] && d[240..272] == HASHES[1] && d[272..304] == HASHES[2] && d[304..336] == HASHES[3] && d[336..448] == [0; 112],
+            && d[208..240] == HASHES[0] && d[240..272] == HASHES[1] && d[272..304] == HASHES[2] && d[304..336] == HASHES[3] && d[336..464] == [0; 128],
         String::new());
-    r.check("Post SOL: the bounty holds rent + reward; the sponsor paid exactly that", c.lamports(&b.key) == rent(448) + 2 * SOL
+    r.check("Post SOL: the bounty holds rent + reward; the sponsor paid exactly that", c.lamports(&b.key) == rent(BOUNTY) + 2 * SOL
         && before - c.lamports(&b.key.clone()) == c.lamports(&s), format!("{} lamports", c.lamports(&b.key)));
     c.record_ix("PostSol", &post_sol_ix(c, &s, &b.key, &m.config, t + 30 * DAY),
         &format!("{{\"sponsor\":\"{s}\",\"bounty\":\"{}\",\"config\":\"{}\",\"kind\":0,\"expiry\":{},\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\"}}",
@@ -511,22 +535,24 @@ fn post_tests(r: &mut Report, c: &mut Chain) {
     // failures
     let sp = c.wallet();
     let k = Address::new_unique();
-    c.svm.set_account(k, Account { lamports: rent(448), data: vec![0; 448], owner: c.market, ..Default::default() }).unwrap();
+    c.svm.set_account(k, Account { lamports: rent(BOUNTY), data: vec![0; BOUNTY], owner: c.market, ..Default::default() }).unwrap();
     let mut ix = post_sol_ix(c, &sp.pubkey(), &k, &m.config, t + DAY);
     ix.accounts[1].is_signer = false;
-    r.refused("Post: an unsigned bounty account", c.send(&[ix], &[&sp]), "MissingRequiredSignature");
+    r.refused("Post: an unsigned bounty account with an expiry (only a canonical bounty may be unsigned, and it has no expiry in the data)", c.send(&[ix.clone()], &[&sp]), &custom(10));
+    ix.data[3..11].copy_from_slice(&[0; 8]);
+    r.refused("Post: an unsigned bounty account that is not the statement's canonical address", c.send(&[ix], &[&sp]), "");
     // re-posting: an initialized bounty's image put under a fresh keypair, which signs
     let kp = Keypair::new();
     let mut img = c.account(&b.key);
-    img.lamports = rent(448);
+    img.lamports = rent(BOUNTY);
     c.svm.set_account(kp.pubkey(), img).unwrap();
     let ix = post_sol_ix(c, &sp.pubkey(), &kp.pubkey(), &m.config, t + DAY);
     r.refused("Post: an initialized bounty account", c.send(&[ix], &[&sp, &kp]), "AccountAlreadyInitialized");
     let kp = Keypair::new();
-    let ixs = [c.create_account(&sp.pubkey(), &kp.pubkey(), 448, &SYSTEM), post_sol_ix(c, &sp.pubkey(), &kp.pubkey(), &m.config, t + DAY)];
+    let ixs = [c.create_account(&sp.pubkey(), &kp.pubkey(), BOUNTY, &SYSTEM), post_sol_ix(c, &sp.pubkey(), &kp.pubkey(), &m.config, t + DAY)];
     r.refused("Post: a bounty account the market does not own", c.send(&ixs, &[&sp, &kp]), "IllegalOwner");
     let kp = Keypair::new();
-    let ixs = [c.create_account(&sp.pubkey(), &kp.pubkey(), 447, &c.market), post_sol_ix(c, &sp.pubkey(), &kp.pubkey(), &m.config, t + DAY)];
+    let ixs = [c.create_account(&sp.pubkey(), &kp.pubkey(), BOUNTY - 1, &c.market), post_sol_ix(c, &sp.pubkey(), &kp.pubkey(), &m.config, t + DAY)];
     r.refused("Post: a bounty account of the wrong size", c.send(&ixs, &[&sp, &kp]), "InvalidAccountData");
     r.refused("Post: expiry now (not in the future)", { let w = c.wallet(); post_sol(c, &m, w, t, SOL) }.map(|_| vec![]), &custom(10));
     r.refused("Post: expiry in the past", { let w = c.wallet(); post_sol(c, &m, w, t - 1, SOL) }.map(|_| vec![]), &custom(10));
@@ -536,13 +562,13 @@ fn post_tests(r: &mut Report, c: &mut Chain) {
     let kp = Keypair::new();
     let mut ix = post_sol_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY);
     ix.data[1] = 2;
-    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), 448, &c.market), ix];
+    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), BOUNTY, &c.market), ix];
     r.refused("Post: kind 2", c.send(&ixs, &[&w, &kp]), &custom(9));
     let w = c.wallet();
     let kp = Keypair::new();
     let fake_config = Address::new_unique();
-    c.svm.set_account(fake_config, Account { lamports: rent(200), data: vec![0; 200], owner: c.market, ..Default::default() }).unwrap();
-    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), 448, &c.market), post_sol_ix(c, &w.pubkey(), &kp.pubkey(), &fake_config, t + DAY)];
+    c.svm.set_account(fake_config, Account { lamports: rent(CONFIG), data: vec![0; CONFIG], owner: c.market, ..Default::default() }).unwrap();
+    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), BOUNTY, &c.market), post_sol_ix(c, &w.pubkey(), &kp.pubkey(), &fake_config, t + DAY)];
     r.refused("Post: an uninitialized config", c.send(&ixs, &[&w, &kp]), &custom(14));
 }
 
@@ -556,12 +582,12 @@ fn post_lean_tests(r: &mut Report, c: &mut Chain) {
     r.ok("Post $LEAN: createAccount + vault + Post + transferChecked in one transaction", b.as_ref().map(|_| vec![]).map_err(|e| e.clone()));
     let b = b.unwrap();
     let d = c.data(&b.key);
-    r.check("Post $LEAN: the record (kind 1, vault bump, refund_to = the sponsor's $LEAN account, vault, no fee vault) and the vault holds the reward",
-        d[9] == 1 && d[10] == b.bump && c.key_at(&b.key, 80) == b.refund_to && c.key_at(&b.key, 112) == b.vault && d[144..176] == [0; 32]
+    r.check("Post $LEAN: the record (kind 1, vault bump, refund_owner = the sponsor, vault, no fee vault) and the vault holds the reward",
+        d[9] == 1 && d[10] == b.bump && c.key_at(&b.key, 80) == b.refund_owner && c.key_at(&b.key, 112) == b.vault && d[144..176] == [0; 32]
             && c.balance(&b.vault) == 5_000_000 && c.account(&b.vault).data.len() == 170, format!("vault {} bytes", c.account(&b.vault).data.len()));
-    c.record_ix("PostLean", &post_lean_ix(c, &s, &b.key, &m.config, t + 30 * DAY, &b.refund_to, &b.vault, &b.vault_auth, b.bump),
-        &format!("{{\"sponsor\":\"{s}\",\"bounty\":\"{}\",\"config\":\"{}\",\"kind\":1,\"expiry\":{},\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\",\"refundTo\":\"{}\",\"vault\":\"{}\",\"vaultAuth\":\"{}\",\"bump\":{},\"market\":\"{}\",\"leanMint\":\"{}\"}}",
-            b.key, m.config, t + 30 * DAY, hex(&HASHES[0]), hex(&HASHES[1]), hex(&HASHES[2]), hex(&HASHES[3]), b.refund_to, b.vault, b.vault_auth, b.bump, c.market, m.mint));
+    c.record_ix("PostLean", &post_lean_ix(c, &s, &b.key, &m.config, t + 30 * DAY, &b.refund_owner, &b.vault, &b.vault_auth, b.bump),
+        &format!("{{\"sponsor\":\"{s}\",\"bounty\":\"{}\",\"config\":\"{}\",\"kind\":1,\"expiry\":{},\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\",\"refundOwner\":\"{}\",\"vault\":\"{}\",\"vaultAuth\":\"{}\",\"bump\":{},\"market\":\"{}\",\"leanMint\":\"{}\"}}",
+            b.key, m.config, t + 30 * DAY, hex(&HASHES[0]), hex(&HASHES[1]), hex(&HASHES[2]), hex(&HASHES[3]), b.refund_owner, b.vault, b.vault_auth, b.bump, c.market, m.mint));
     c.record_account("bountyLeanOpen", &b.key);
 
     // a fresh bounty keypair with its vault (made, empty), and Post sent with a changed vault image
@@ -574,7 +600,7 @@ fn post_lean_tests(r: &mut Report, c: &mut Chain) {
         let mut acc = c.account(&vault);
         change(&mut acc.data);
         c.svm.set_account(vault, acc).unwrap();
-        let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), 448, &c.market), post_lean_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY, &src, &vault, &auth, bump)];
+        let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), BOUNTY, &c.market), post_lean_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY, &src, &vault, &auth, bump)];
         r.refused(what, c.send(&ixs, &[&w, &kp]), want);
     };
     let other_mint = c.lean_mint();
@@ -591,37 +617,30 @@ fn post_lean_tests(r: &mut Report, c: &mut Chain) {
     let auth = Address::new_unique();
     let vault = c.ata(&TOKEN_2022, &m.mint, &auth);
     let (_, bump) = Address::find_program_address(&[b"vlt1", kp.pubkey().as_ref()], &c.market);
-    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), 448, &c.market), post_lean_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY, &src, &vault, &auth, bump)];
+    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), BOUNTY, &c.market), post_lean_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY, &src, &vault, &auth, bump)];
     r.refused("Post $LEAN: vault_auth not the PDA of [\"vlt1\", bounty]", c.send(&ixs, &[&w, &kp]), "PrivilegeEscalation");
     // the right PDA with another bump
     let kp = Keypair::new();
     let (auth, bump) = Address::find_program_address(&[b"vlt1", kp.pubkey().as_ref()], &c.market);
     let vault = c.ata(&TOKEN_2022, &m.mint, &auth);
-    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), 448, &c.market), post_lean_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY, &src, &vault, &auth, bump.wrapping_sub(1))];
+    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), BOUNTY, &c.market), post_lean_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY, &src, &vault, &auth, bump.wrapping_sub(1))];
     r.refused("Post $LEAN: a bump that does not derive vault_auth", c.send(&ixs, &[&w, &kp]), "");
     // vault_auth a key that signed (it could pass the allocation whatever its address)
     let kp = Keypair::new();
     let signer = Keypair::new();
     let vault = c.ata(&TOKEN_2022, &m.mint, &signer.pubkey());
     let mut ix = post_lean_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY, &src, &vault, &signer.pubkey(), 255);
-    ix.accounts[5].is_signer = true;
-    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), 448, &c.market), ix];
+    ix.accounts[6].is_signer = true;
+    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), BOUNTY, &c.market), ix];
     r.refused("Post $LEAN: vault_auth signed the transaction", c.send(&ixs, &[&w, &kp, &signer]), &custom(8));
-    // refund account of another mint
     let kp = Keypair::new();
     let (auth, bump) = Address::find_program_address(&[b"vlt1", kp.pubkey().as_ref()], &c.market);
     let vault = c.ata(&TOKEN_2022, &m.mint, &auth);
-    let wrong = c.ata(&TOKEN_2022, &other_mint, &w.pubkey());
-    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), 448, &c.market), post_lean_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY, &wrong, &vault, &auth, bump)];
-    r.refused("Post $LEAN: a refund account of another mint", c.send(&ixs, &[&w, &kp]), &custom(8));
-    let plain = c.wallet().pubkey();
-    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), 448, &c.market), post_lean_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY, &plain, &vault, &auth, bump)];
-    r.refused("Post $LEAN: a refund account that is not a token account", c.send(&ixs, &[&w, &kp]), &custom(8));
     let mut ix = post_lean_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY, &src, &vault, &auth, bump);
-    ix.accounts[6] = meta(TOKEN, false, false);
-    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), 448, &c.market), ix];
-    r.refused("Post $LEAN: account 6 not the System program", c.send(&ixs, &[&w, &kp]), "IncorrectProgramId");
-    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), 448, &c.market), post_lean_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY, &src, &vault, &auth, bump)];
+    ix.accounts[3] = meta(TOKEN, false, false);
+    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), BOUNTY, &c.market), ix];
+    r.refused("Post $LEAN: account 3 not the System program", c.send(&ixs, &[&w, &kp]), "IncorrectProgramId");
+    let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), BOUNTY, &c.market), post_lean_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY, &src, &vault, &auth, bump)];
     r.ok("Post $LEAN: the same accounts, right, go through", c.send(&ixs, &[&w, &kp]));
 }
 
@@ -751,7 +770,7 @@ fn release_case(r: &mut Report, c: &mut Chain, m: &Market, escrow: u64, record: 
     let after = [c.lamports(&b.key), c.lamports(&winner), c.lamports(&m.fee_vault), c.lamports(&s)];
     let f = escrow / 20;
     let ok = res.is_ok() && after[0] == 0 && c.svm.get_account(&b.key).map(|a| a.data.is_empty()).unwrap_or(true)
-        && after[1] - before[1] == escrow - f && after[2] - before[2] == f && after[3] - before[3] == rent(448)
+        && after[1] - before[1] == escrow - f && after[2] - before[2] == f && after[3] - before[3] == rent(BOUNTY)
         && before.iter().map(|&x| x as u128).sum::<u128>() == after.iter().map(|&x| x as u128).sum::<u128>();
     r.check(&format!("Release SOL, escrow {escrow}: winner gets {}, fee vault {f}, sponsor the rent; lamports conserved, bounty gone", escrow - f),
         ok, format!("{res:?}").chars().take(100).collect());
@@ -776,7 +795,7 @@ fn release_tests(r: &mut Report, c: &mut Chain) {
     r.refused("Release: another fee vault", c.send(&[release_sol_ix(c, &b.key, &winner, &x, &s)], &[]), &custom(7));
     r.refused("Release: another sponsor", c.send(&[release_sol_ix(c, &b.key, &winner, &m.fee_vault, &x)], &[]), &custom(7));
     r.refused("Release: the winner given twice", c.send(&[release_sol_ix(c, &b.key, &winner, &winner, &s)], &[]), "InvalidAccountData");
-    let lean = release_lean_ix(c, &Bounty { key: b.key, sponsor: Keypair::new(), vault: Address::new_unique(), vault_auth: Address::new_unique(), bump: 0, refund_to: x }, &winner, &m.mint);
+    let lean = release_lean_ix(c, &Bounty { key: b.key, sponsor: Keypair::new(), vault: Address::new_unique(), vault_auth: Address::new_unique(), bump: 0, refund_to: x, refund_owner: x }, &winner, &m.mint);
     r.refused("Release: a SOL bounty with the $LEAN accounts", c.send(&[lean], &[]), "NotEnoughAccountKeys");
     r.ok("Release: the right accounts, then", c.send(&[release_sol_ix(c, &b.key, &winner, &m.fee_vault, &s)], &[]));
     r.refused("Release: a closed bounty", c.send(&[release_sol_ix(c, &b.key, &winner, &m.fee_vault, &s)], &[]), "IllegalOwner");
@@ -842,7 +861,6 @@ fn lean_flow(r: &mut Report, c: &mut Chain) {
     let p_acc = c.ata(&TOKEN_2022, &m.mint, &prover.pubkey());
     submit(c, &b, &prover, &p_acc).unwrap();
     r.refused("Award $LEAN: payee = the vault", award(c, &m, &b, &b.vault, 0), &custom(11));
-    r.refused("Award $LEAN: payee = the refund account", award(c, &m, &b, &b.refund_to, 0), &custom(11));
     r.refused("Award $LEAN: payee a wallet, not a $LEAN account", award(c, &m, &b, &prover.pubkey(), 0), &custom(11));
     let other_mint = c.lean_mint();
     let wrong = c.ata(&TOKEN_2022, &other_mint, &prover.pubkey());
@@ -883,7 +901,7 @@ fn lean_flow(r: &mut Report, c: &mut Chain) {
             c.set_now(t + DAY + GRACE);
             let mut bad = refund_lean_ix(c, &b, &m.mint, false);
             bad.accounts[2] = meta(p_acc, false, true);
-            r.refused("Refund $LEAN: to another account than refund_to", c.send(&[bad], &[]), &custom(7));
+            r.refused("Refund $LEAN: to an account the refund owner does not own", c.send(&[bad], &[]), &custom(7));
         }
         let ix = refund_lean_ix(c, &b, &m.mint, cancel);
         if cancel {
@@ -1060,7 +1078,7 @@ fn treasury_tests(r: &mut Report, c: &mut Chain) {
     let foreign_pool = amm_pool(c, &other_mint, SOL, 1_000_000);
     init_fail(c, r, "Treasury Init: a market config of another mint", &|ix, _| ix.accounts[7] = meta(other_config, false, false), None, &custom(14));
     let not_market = Address::new_unique();
-    c.svm.set_account(not_market, Account { lamports: rent(200), data: c.data(&m.config), owner: c.treasury, ..Default::default() }).unwrap();
+    c.svm.set_account(not_market, Account { lamports: rent(CONFIG), data: c.data(&m.config), owner: c.treasury, ..Default::default() }).unwrap();
     init_fail(c, r, "Treasury Init: a market config not owned by the market program", &|ix, _| ix.accounts[7] = meta(not_market, false, false), None, &custom(14));
     init_fail(c, r, "Treasury Init: a wSOL account that is not a token account", &|ix, _| ix.accounts[3] = meta(plain_sol, false, false), None, &custom(8));
     init_fail(c, r, "Treasury Init: a pool of another mint", &|ix, _| ix.accounts[9] = meta(foreign_pool.key, false, false), None, &custom(7));
@@ -1128,7 +1146,7 @@ fn treasury_tests(r: &mut Report, c: &mut Chain) {
 
     // Fund: a $LEAN bounty posted by the treasury admin, refund to the treasury's $LEAN account
     let lean_now = c.balance(&t.lean_acct);
-    let tb = post_lean(c, &m, t.admin.insecure_clone(), Some(t.lean_acct), c.now() + 10 * DAY, 0).unwrap();
+    let tb = post_lean(c, &m, t.admin.insecure_clone(), Some((t.auth, t.lean_acct)), c.now() + 10 * DAY, 0).unwrap();
     let ix = fund_ix(c, &t, &tb, &m.mint, 1000);
     c.record_ix("Fund", &ix, &format!("{{\"admin\":\"{}\",\"tconfig\":\"{}\",\"auth\":\"{}\",\"leanAcct\":\"{}\",\"bounty\":\"{}\",\"vault\":\"{}\",\"leanMint\":\"{}\",\"amount\":1000}}",
         t.admin.pubkey(), t.tconfig, t.auth, t.lean_acct, tb.key, tb.vault, m.mint));
@@ -1138,20 +1156,20 @@ fn treasury_tests(r: &mut Report, c: &mut Chain) {
     let other_bounty = post_lean(c, &m, w, None, c.now() + 10 * DAY, 0).unwrap();
     r.refused("Fund: a bounty whose refund is not the treasury's", c.send(&[fund_ix(c, &t, &other_bounty, &m.mint, 10)], &[&t.admin]), &custom(7));
     let sol_b = post_sol(c, &m, t.admin.insecure_clone(), c.now() + 10 * DAY, 0).unwrap();
-    let fake = Bounty { key: sol_b.key, sponsor: Keypair::new(), vault: tb.vault, vault_auth: tb.vault_auth, bump: 0, refund_to: t.lean_acct };
+    let fake = Bounty { key: sol_b.key, sponsor: Keypair::new(), vault: tb.vault, vault_auth: tb.vault_auth, bump: 0, refund_to: t.lean_acct, refund_owner: t.auth };
     r.refused("Fund: a SOL bounty", c.send(&[fund_ix(c, &t, &fake, &m.mint, 10)], &[&t.admin]), &custom(9));
     let mut img = c.account(&tb.key);
     img.owner = c.amm;
     let foreign = Address::new_unique();
     c.svm.set_account(foreign, img).unwrap();
-    let fake = Bounty { key: foreign, sponsor: Keypair::new(), vault: tb.vault, vault_auth: tb.vault_auth, bump: 0, refund_to: t.lean_acct };
+    let fake = Bounty { key: foreign, sponsor: Keypair::new(), vault: tb.vault, vault_auth: tb.vault_auth, bump: 0, refund_to: t.lean_acct, refund_owner: t.auth };
     r.refused("Fund: a bounty of another program", c.send(&[fund_ix(c, &t, &fake, &m.mint, 10)], &[&t.admin]), "IllegalOwner");
     let m2 = market(c, None);
     let mut img = c.account(&tb.key);
     img.data[16..48].copy_from_slice(m2.config.as_ref());
     let other_cfg = Address::new_unique();
     c.svm.set_account(other_cfg, img).unwrap();
-    let fake = Bounty { key: other_cfg, sponsor: Keypair::new(), vault: tb.vault, vault_auth: tb.vault_auth, bump: 0, refund_to: t.lean_acct };
+    let fake = Bounty { key: other_cfg, sponsor: Keypair::new(), vault: tb.vault, vault_auth: tb.vault_auth, bump: 0, refund_to: t.lean_acct, refund_owner: t.auth };
     r.refused("Fund: a bounty of another market config", c.send(&[fund_ix(c, &t, &fake, &m.mint, 10)], &[&t.admin]), &custom(7));
     let ix = fund_ix(c, &t, &tb, &m.mint, 10);
     let mut bad = ix.clone();
@@ -1196,6 +1214,8 @@ fn main() {
     refund_tests(&mut r, &mut c);
     lean_flow(&mut r, &mut c);
     treasury_tests(&mut r, &mut c);
+    if std::env::var("MAINNET_ELF").is_ok() { println!("token programs: mainnet's own builds\n"); }
+    vaults::all(&mut r, &mut c, &root.join("farm/tests/fixtures"));
     if let Ok(path) = std::env::var("FIXTURES") {
         let body = format!("{{\"market\":\"{}\",\"treasury\":\"{}\",\"amm\":\"{}\",\"entries\":[\n{}\n]}}\n", c.market, c.treasury, c.amm, c.fx.join(",\n"));
         std::fs::write(&path, body).unwrap();

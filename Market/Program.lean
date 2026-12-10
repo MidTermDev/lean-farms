@@ -146,6 +146,9 @@ abbrev stPaid    : UInt8 := 4
 abbrev maxDelay  : UInt64 := 2592000    -- 30 days
 abbrev maxGrace  : UInt64 := 7776000    -- 90 days
 abbrev maxExpiry : UInt64 := 63158400   -- two years
+/-- The rent-exempt minimum of a bounty account (464 bytes): what a bounty must hold when it is posted, so that
+it stays on chain for as long as a receipt names it. -/
+abbrev bountyRent : UInt64 := 4120320
 
 -- The program's errors (`Err.custom n`, DESIGN.md §2.4)
 namespace E
@@ -328,8 +331,11 @@ watcher can veto what a stolen admin key installs: until then the current checke
 
 /-- Makes the canonical bounty account of the statement in the instruction data: allocates it and assigns it to
 this program, signing for the address of the seeds `["cbt1", h, bump]`, `h = sha256(config ‖ kind ‖ the four
-hashes)`. Both calls fail unless `bounty` is that address, and the allocation fails if the account already has
-data or an owner (a canonical bounty that is still there). Lamports sent to the address beforehand do not matter. -/
+hashes)`. The runtime refuses either call unless `bounty` is that address. Lamports sent to the address
+beforehand do not matter. An account that has data already is not allocated again: it is this program's (only
+this program signs for the address), either a bounty that is still there, which the caller refuses by its magic,
+or the emptied account of a closed one that was sent lamports in the transaction that closed it and so was not
+deleted; the assignment, which then changes nothing, still proves the address. -/
 @[noinline] def createCanonical (bounty config sysProg : AccountView) (progId ixPtr : Ptr) : SolanaM Unit := do
   checkSystemProg sysProg
   -- 48 bytes of slices, 32 of digest
@@ -343,12 +349,13 @@ data or an owner (a canonical bounty that is still there). Lamports sent to the 
   let rc ← sha256 buf 3 (buf + 48)
   SolanaM.require (rc == 0) rc
   let bump ← loadU8 ixPtr 139
-  systemAllocateSigned sysProg bounty bountySize tagBounty (buf + 48) bump
+  if (← AccountView.dataLen bounty) == 0 then
+    systemAllocateSigned sysProg bounty bountySize tagBounty (buf + 48) bump
   systemAssignSigned sysProg bounty progId tagBounty (buf + 48) bump
 
 /-- The common part of Post: the sponsor signed; the config is this program's; the bounty is a writable,
-uninitialized account of this program of 464 bytes, which signed, or else is the canonical account of the
-statement and is made here; `now < expiry ≤ now + 2 years`, or for a canonical bounty `expiry = now + term`.
+uninitialized account of this program of 464 bytes holding its rent, which signed, or else is the canonical
+account of the statement and is made here; `now < expiry ≤ now + 2 years`, or for a canonical bounty `expiry = now + term`.
 Writes the bounty's record (the $LEAN fields are written by `postLean`). -/
 @[noinline] def postCommon (sponsor bounty config sysProg : AccountView) (progId ixPtr : Ptr) (now : UInt64) :
     SolanaM Unit := do
@@ -364,6 +371,7 @@ Writes the bounty's record (the $LEAN fields are written by `postLean`). -/
   requireOwner bounty progId Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen bounty) == bountySize) Err.invalidAccountData
   SolanaM.require ((← AccountView.readDataU64 bounty 0) == 0) Err.accountAlreadyInitialized
+  SolanaM.require ((← AccountView.lamports bounty) >= bountyRent) Err.insufficientFunds
   let kind ← loadU8 ixPtr 1
   SolanaM.require (kind <= 1) E.badKind
   let term ← loadU64 c cTerm
@@ -406,6 +414,7 @@ Records the vault, its bump and the owner of the accounts the sponsor's refund m
   SolanaM.require ((← loadU32 v 72) == 0 && (← loadU32 v 129) == 0) E.badVault
   -- an authority that signed the transaction would pass the allocation whatever its address
   SolanaM.require (!(← AccountView.isSigner vaultAuth)) E.badVault
+  checkSystemProg sysProg
   let bump ← loadU8 ixPtr 2
   systemAllocateSigned sysProg vaultAuth 0 tagVault bounty.keyPtr bump
   let d := bounty.dataPtr
@@ -788,6 +797,7 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
     veto a0 a1 a2 progId now
   else if op == 8 then
     SolanaM.require (ix.len == 9) Err.invalidInstructionData
+    SolanaM.require (n == 5 || n == 8) Err.notEnoughAccountKeys
     let a1 ← nextDistinct a0
     let a2 ← nextDistinct a1
     let a3 ← nextDistinct a2
@@ -795,34 +805,34 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
     if n == 5 then
       contributeSol a0 a1 a2 a3 a4 progId ix.ptr now
     else
-      SolanaM.require (n == 8) Err.notEnoughAccountKeys
       let a5 ← nextDistinct a4
       let a6 ← nextDistinct a5
       let a7 ← nextDistinct a6
       contributeLean a0 a1 a2 a3 a4 a5 a6 a7 progId ix.ptr now
   else if op == 6 || op == 7 || op == 9 then
     SolanaM.require (ix.len == 1) Err.invalidInstructionData
+    -- Release 4 or 7 accounts, Refund 2 or 7, RefundContribution 3 or 8
+    SolanaM.require (n == (if op == 6 then 4 else if op == 7 then 2 else 3) || n == (if op == 9 then 8 else 7))
+      Err.notEnoughAccountKeys
     let a1 ← nextDistinct a0
-    if op == 7 && n == 2 then
+    if n == 2 then
       refundSol a0 a1 progId now
     else
       let a2 ← nextDistinct a1
-      if op == 9 && n == 3 then
+      if n == 3 then
         refundContributionSol a0 a1 a2 progId now
       else
         let a3 ← nextDistinct a2
-        if op == 6 && n == 4 then
+        if n == 4 then
           releaseSol a0 a1 a2 a3 progId now
         else
           let a4 ← nextDistinct a3
           let a5 ← nextDistinct a4
           let a6 ← nextDistinct a5
           if op == 9 then
-            SolanaM.require (n == 8) Err.notEnoughAccountKeys
             let a7 ← nextDistinct a6
             refundContributionLean a0 a1 a2 a3 a4 a5 a6 a7 progId now
           else
-            SolanaM.require (n == 7) Err.notEnoughAccountKeys
             if op == 6 then
               releaseLean a0 a1 a2 a3 a4 a5 a6 progId now
             else
