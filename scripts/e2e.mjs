@@ -348,8 +348,10 @@ let bought;
   bought = e.tok(leanAcct);
   check(`Buyback: ${amount} lamports out of the fee vault (≤ max_in ${t1.maxIn}), signed by the buyback authority`, amount > 0n && amount <= t1.maxIn && e.tx.transaction.message.accountKeys[0] === pub('buyback'));
   check(`Buyback: the treasury's $LEAN +${bought}, exactly the AMM's quote on the reserves before (${resA} / ${resB})`, bought === out && e.tok(vA) === amount && e.tok(vB) === -out, `out ${out}`);
-  const api = await get('/api/treasury');
-  check('the backend lists the buyback', api.buybacks.some((b) => b.received === String(bought)));
+  // (the backend reads the chain every few seconds: the buyback just seen there is listed by its next pass)
+  let listed = false;
+  for (let i = 0; i < 30 && !listed; i++) { listed = (await get('/api/treasury')).buybacks.some((b) => b.received === String(bought)); if (!listed) await sleep(2000); }
+  check('the backend lists the buyback', listed);
 }
 
 // a treasury bounty: posted by the treasury authority with refunds to the treasury, funded from it, then cancelled
