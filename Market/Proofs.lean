@@ -37,7 +37,10 @@ What is proven (DESIGN.md §2.8, §10), of the open-vault program:
   bounty keeps exactly `base` and becomes PAID with `contributed` 0, else `base` goes to the recorded sponsor and it
   is left empty; the four balances' total is unchanged.
 * `releaseLean_checks`, `refundLean_checks`, `refundContributionLean_checks`, `contributeLean_checks`,
-  `contributeSol_checks`: what a $LEAN payment or a contribution checked before it made any call.
+  `contributeSol_checks`: what a $LEAN payment or a contribution checked before it made any call. A $LEAN
+  payout checks that the bounty is AWARDED with its window over and that the account paid is a $LEAN account whose
+  owner is the recorded winner, the wallet the award named (any such account: none that the winner closed or
+  changed can keep the payout from it); then the recorded vault, Token-2022 and the vault's mint.
 * `postLean_pda`: under Agave's signer rule (`AgaveSigners`), the vault's owner is the address of the seeds
   `["vlt1", bounty, bump]` with the market's id, so the vault belongs to this bounty alone; `model_*` show a
   model runtime that lets such calls succeed satisfies every hypothesis it takes. The `*_layout_example`s show the
@@ -63,7 +66,10 @@ and anyone else sent by plain transfers, which no receipt records.
 the bounty is AWARDED, `now ≥ award_time + delay`, the account paid is the recorded `winner`, and it gets
 `a − ⌊a/20⌋` of `a = lamports − base`, the fee vault the rest. The state AWARDED, `winner` and `award_time` are
 written only by Award (`award_ok`: signed by the config's checker in force, on an OPEN bounty before
-`expiry + grace`), and Veto (`veto_ok`: the admin, within the window) clears them.
+`expiry + grace`; of a SOL bounty the payee is none of the accounts Release names beside it and was passed
+writable), and Veto (`veto_ok`: the admin, within the window) clears them. Of a $LEAN bounty, `releaseLean_checks`
+says the same of the state and the window and that the account paid is one the recorded winner owns; that the
+whole vault then reaches it is the token program's part, tested.
 
 Not proven here: what the System program and the token programs do in the calls (the transfer into a SOL bounty
 in Contribute, every $LEAN movement, the canonical account's allocation), which is tested in LiteSVM against the
@@ -510,7 +516,7 @@ partial def writesGoal : TacticM Unit := do
   let wrappers := [``storeU8, ``storeU16, ``storeU32, ``storeU64, ``loadU8, ``loadU16, ``loadU32, ``loadU64,
     ``AccountView.dataLen, ``AccountView.readDataU8, ``AccountView.readDataU32, ``AccountView.readDataU64,
     ``AccountView.lamports, ``AccountView.dataPtr, ``AccountView.keyPtr, ``log64, ``checkTimes, ``requireNotKey,
-    ``storeTerms, ``checkRefund, ``AccountView.isSigner]
+    ``storeTerms, ``checkRefund, ``AccountView.isSigner, ``AccountView.isWritable]
   if let some n := m.getAppFn.constName? then
     if wrappers.contains n then
       go (← `(tactic| unfold $(mkIdent n)))
@@ -632,16 +638,18 @@ abbrev KeyApart (acc bounty : AccountView) : Prop :=
 
 /-- Award: the config is this program's and the bounty's own; the transaction was signed by the account whose key
 is the config's checker at this time (`checkerKey`); the bounty was OPEN, the index below the count of
-submissions, and `now < expiry + grace`; the payee is none of the bounty, its sponsor, fee vault and vault. Afterwards the bounty is AWARDED and its winner is the payee's key; nothing was written outside the
-bounty's data (so no lamports moved). -/
+submissions, and `now < expiry + grace`. Of a SOL bounty (kind 0) the payee is none of the bounty, its sponsor and
+its fee vault, and was passed writable; of a $LEAN bounty the payee is only a key (the winner's wallet) and nothing
+is asked of it. Afterwards the bounty is AWARDED and its winner is the payee's key; nothing was written outside
+the bounty's data (so no lamports moved). -/
 theorem award_ok {checker config bounty payee : AccountView} {progId ixPtr : Ptr} {now : UInt64} {s s' : SvmState}
     {u : Unit} (hb : BountyFits bounty) (hp : KeyApart payee bounty)
     (h : award checker config bounty payee progId ixPtr now s = .ok u s') :
     key s (config + 40) = key s progId ∧ key s (bounty + 40) = key s progId ∧ fkey s bounty 16 = akey s config ∧
     s.readU8 (checker + 1) ≠ 0 ∧ akey s checker = checkerKey s config now ∧ f8 s bounty 8 = stOpen ∧
     s.readU32 (ixPtr + 1) < f32 s bounty 12 ∧ now.toNat < (f64 s bounty 184).toNat + (f64 s bounty 192).toNat ∧
-    akey s payee ≠ akey s bounty ∧ akey s payee ≠ fkey s bounty 48 ∧
-    akey s payee ≠ fkey s bounty 144 ∧ akey s payee ≠ fkey s bounty 112 ∧
+    (f8 s bounty 9 = 0 → akey s payee ≠ akey s bounty ∧ akey s payee ≠ fkey s bounty 48 ∧
+      akey s payee ≠ fkey s bounty 144 ∧ s.readU8 (payee + 2) ≠ 0) ∧
     f8 s' bounty 8 = stAwarded ∧ fkey s' bounty 336 = akey s payee ∧
     (∀ x, x < bounty + 88 ∨ bounty + 88 + 464 ≤ x → s'.mem x = s.mem x) := by
   have hw := (award_writes (checker := checker) (config := config) (payee := payee) (progId := progId)
@@ -663,22 +671,40 @@ theorem award_ok {checker config bounty payee : AccountView} {progId ixPtr : Ptr
   have h := load64_ok h
   obtain ⟨last, s1, h1, h⟩ := bind_ok h; obtain ⟨hl, -, hs⟩ := checkedAdd64_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hn, hs⟩ := require_ok h1; rw [hs] at h
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨n1, hs⟩ := requireNotKey_ok h1; rw [hs] at h
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨n2, hs⟩ := requireNotKey_ok h1; rw [hs] at h
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨n3, hs⟩ := requireNotKey_ok h1; rw [hs] at h
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨n4, hs⟩ := requireNotKey_ok h1; rw [hs] at h
   have h := load8_ok h
   have hlt : now < last := by simpa using hn
   have hnow := UInt64.lt_iff_toNat_lt.mp hlt
-  -- the kind branch only reads (`checkLeanAccount`); the state and winner come from the stores after it
-  split at h <;> (try (obtain ⟨_, s2, h2, h⟩ := bind_ok h; rw [checkLeanAccount_same _ _ _ _ _ _ h2] at h)) <;> (
+  -- a SOL bounty's payee: the branch only reads; the state and winner come from the stores after it
+  have hsol : f8 s bounty 9 = 0 → akey s payee ≠ akey s bounty ∧ akey s payee ≠ fkey s bounty 48 ∧
+      akey s payee ≠ fkey s bounty 144 ∧ s.readU8 (payee + 2) ≠ 0 := by
+    intro hk0
+    have h' := h
+    split at h'
+    · obtain ⟨_, s1, h1, h'⟩ := bind_ok h'; obtain ⟨n1, hs⟩ := requireNotKey_ok h1; rw [hs] at h'
+      obtain ⟨_, s1, h1, h'⟩ := bind_ok h'; obtain ⟨n2, hs⟩ := requireNotKey_ok h1; rw [hs] at h'
+      obtain ⟨_, s1, h1, h'⟩ := bind_ok h'; obtain ⟨n3, hs⟩ := requireNotKey_ok h1; rw [hs] at h'
+      obtain ⟨_, s1, h1, h'⟩ := bind_ok h'
+      simp only [AccountView.isWritable, bind_apply, rawLoadU8_apply, pure_apply, SvmStep.ok.injEq] at h1
+      obtain ⟨rfl, rfl⟩ := h1
+      obtain ⟨_, s1, h1, h'⟩ := bind_ok h'; obtain ⟨hwr, hs⟩ := require_ok h1
+      exact ⟨n1, n2, n3, by simpa [ABI.accIsWritableOffset] using hwr⟩
+    · rename_i hne
+      exact absurd (by simpa using hk0) hne
+  split at h <;> (try (
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := requireNotKey_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := requireNotKey_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := requireNotKey_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h
+    simp only [AccountView.isWritable, bind_apply, rawLoadU8_apply, pure_apply, SvmStep.ok.injEq] at h1
+    obtain ⟨rfl, rfl⟩ := h1
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h)) <;> (
     obtain ⟨_, s3, h3, h⟩ := bind_ok h
     simp only [rawStoreU8, SvmStep.ok.injEq] at h3; obtain ⟨-, rfl⟩ := h3
     obtain ⟨_, s4, h4, h⟩ := bind_ok h
     obtain ⟨hk4, hf4, -⟩ := copyKey_ok (by place) h4
     have hm := (WritesIn.run (lo := bounty + 88 + 368) (hi := bounty + 88 + 464) h (by writes)).1
     refine ⟨hco, hbo, hcf.symm, hsg, hck.trans hcp, by simpa using hst, by simpa using hix, hl ▸ hnow,
-      n1, n2, n3, n4, ?_, ?_, hw.1⟩
+      hsol, ?_, ?_, hw.1⟩
     · show s'.mem (bounty + 88 + 8) = _
       rw [hm _ (Or.inl (by place)), hf4 _ (by place)]
       exact mem_writeU8_same _ _ _
@@ -809,13 +835,14 @@ theorem storeTerms_ok {d ixPtr : Ptr} {s s' : SvmState} {u : Unit} (h : storeTer
 
 /-- InitConfig: the admin and the config account signed; the config is this program's, 224 bytes, and was not
 initialized; the mint is Token-2022's, initialized, with no freeze authority (the walk over its extensions,
-`mintExts`, succeeded: what that establishes is not stated here). Afterwards the config is initialized; nothing was
+`mintExts`, succeeded: what that establishes is not stated here); the fee vault account was passed writable.
+Afterwards the config is initialized; nothing was
 written outside its data. Its last step is `storeTerms` (`storeTerms_ok`). -/
 theorem initConfig_ok {admin config checker feeVault leanMint : AccountView} {progId ixPtr : Ptr} {s s' : SvmState}
     {u : Unit} (hc : ConfigFits config) (h : initConfig admin config checker feeVault leanMint progId ixPtr s = .ok u s') :
     s.readU8 (admin + 1) ≠ 0 ∧ s.readU8 (config + 1) ≠ 0 ∧ key s (config + 40) = key s progId ∧
     s.readU64 (config + 80) = 224 ∧ s.readU64 (config + 88) = 0 ∧ IsT22 s (leanMint + 40) ∧
-    f8 s leanMint 45 = 1 ∧ f32 s leanMint 46 = 0 ∧
+    f8 s leanMint 45 = 1 ∧ f32 s leanMint 46 = 0 ∧ s.readU8 (feeVault + 2) ≠ 0 ∧
     s'.readU64 (config + 88) = configMagic ∧ (∀ x, x < config + 88 ∨ config + 88 + 224 ≤ x → s'.mem x = s.mem x) := by
   have hw := (initConfig_writes (admin := admin) (checker := checker) (feeVault := feeVault) (leanMint := leanMint)
     (progId := progId) (ixPtr := ixPtr) hc).run h
@@ -839,23 +866,28 @@ theorem initConfig_ok {admin config checker feeVault leanMint : AccountView} {pr
   have h := load32_ok h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hfr, hs⟩ := require_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; rw [mintExts_same _ _ _ _ _ rfl _ _ _ h1] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  simp only [AccountView.isWritable, bind_apply, rawLoadU8_apply, pure_apply, SvmStep.ok.injEq] at h1
+  obtain ⟨rfl, rfl⟩ := h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hfw, hs⟩ := require_ok h1; rw [hs] at h
   obtain ⟨_, s5, h5, h⟩ := bind_ok h
   obtain ⟨_, s6, h6, h⟩ := bind_ok h
   simp only [rawStoreU64, SvmStep.ok.injEq] at h6; obtain ⟨-, rfl⟩ := h6
   have hm := (WritesIn.run (lo := config + 88 + 8) (hi := config + 88 + 224) h (by writes)).1
   refine ⟨has, hcs, hco, by simpa using hl, by simpa using hz, isToken2022_true ht,
     by (show s.readU8 (leanMint + 88 + 45) = 1); rw [UInt64.add_assoc]; simpa [ABI.accDataOffset] using hini,
-    by (show s.readU32 (leanMint + 88 + 46) = 0); rw [UInt64.add_assoc]; simpa [ABI.accDataOffset] using hfr, ?_, hw.1⟩
+    by (show s.readU32 (leanMint + 88 + 46) = 0); rw [UInt64.add_assoc]; simpa [ABI.accDataOffset] using hfr,
+    by simpa [ABI.accIsWritableOffset] using hfw, ?_, hw.1⟩
   rw [read64_frame hm (Or.inl (by place)) (by place)]
   exact readU64_writeU64_zero _ _ _
 
-/-- SetConfig: the config is this program's, initialized and writable; it was signed by its recorded admin. Nothing
+/-- SetConfig: the config is this program's, initialized and writable; it was signed by its recorded admin; the fee vault account was passed writable. Nothing
 was written outside the config's data. Its last step is `storeTerms` (`storeTerms_ok`). -/
 theorem setConfig_ok {admin config newAdmin checker feeVault : AccountView} {progId ixPtr : Ptr} {now : UInt64}
     {s s' : SvmState} {u : Unit} (hc : ConfigFits config)
     (h : setConfig admin config newAdmin checker feeVault progId ixPtr now s = .ok u s') :
     key s (config + 40) = key s progId ∧ s.readU64 (config + 88) = configMagic ∧ s.readU8 (admin + 1) ≠ 0 ∧
-    akey s admin = fkey s config 8 ∧
+    akey s admin = fkey s config 8 ∧ s.readU8 (feeVault + 2) ≠ 0 ∧
     (∀ x, x < config + 88 ∨ config + 88 + 224 ≤ x → s'.mem x = s.mem x) := by
   have hw := (setConfig_writes (admin := admin) (newAdmin := newAdmin) (checker := checker) (feeVault := feeVault)
     (progId := progId) (ixPtr := ixPtr) (now := now) hc).run h
@@ -863,8 +895,12 @@ theorem setConfig_ok {admin config newAdmin checker feeVault : AccountView} {pro
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hco, -, hm, hs⟩ := checkConfig_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := requireWritable_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨has, hs⟩ := requireSigner_ok h1; rw [hs] at h
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨had, hs⟩ := requireKey_ok h1
-  exact ⟨hco, hm, has, had, hw.1⟩
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨had, hs⟩ := requireKey_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  simp only [AccountView.isWritable, bind_apply, rawLoadU8_apply, pure_apply, SvmStep.ok.injEq] at h1
+  obtain ⟨rfl, rfl⟩ := h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hfw, hs⟩ := require_ok h1
+  exact ⟨hco, hm, has, had, by simpa [ABI.accIsWritableOffset] using hfw, hw.1⟩
 
 /-! ## Release and Refund of a SOL bounty -/
 
@@ -1596,7 +1632,7 @@ theorem fee_split (a : Nat) : a / 20 + (a - a / 20) = a ∧ 20 * (a / 20) ≤ a 
 /-! ## $LEAN payments: what is checked before any call
 
 A $LEAN Release, Refund or RefundContribution then calls Token-2022, signed for the vault's authority with the
-seeds `["vlt1", bounty, vault_bump]`: a `TransferChecked` from the vault (Release: its whole balance to the winner;
+seeds `["vlt1", bounty, vault_bump]`: a `TransferChecked` from the vault (Release: its whole balance to an account the recorded winner owns;
 Refund: what it holds above `contributed` to an account the refund owner owns; RefundContribution: the receipt's
 amount to an account its contributor owns), and, in Release and Refund once no receipt is left, a `CloseAccount`
 of the vault to the sponsor and all the bounty's lamports to the sponsor. A $LEAN Contribute calls
@@ -1631,25 +1667,26 @@ theorem checkOwnedLean_ok {acc : AccountView} {mint owner : Ptr} {s s' : SvmStat
   exact ⟨⟨a, b, c, d, by simpa using ho⟩, hs⟩
 
 /-- Release of a $LEAN bounty: it was this program's, initialized, AWARDED, of kind 1, its veto window over; the
-winner and sponsor are the recorded ones. It is then marked PAID with `contributed` 0 (the state `s2`), and before
-any call the vault is the recorded one, the token program Token-2022 and the mint the vault's. -/
-theorem releaseLean_checks {bounty winner sponsor vault vaultAuth mint tokProg : AccountView} {progId : Ptr}
+account paid is a $LEAN account that the recorded winner (the key at 336, the wallet the award named) owns; the
+sponsor is the recorded one. It is then marked PAID with `contributed` 0 (the state `s2`), and before any call the
+vault is the recorded one, the token program Token-2022 and the mint the vault's. -/
+theorem releaseLean_checks {bounty dest sponsor vault vaultAuth mint tokProg : AccountView} {progId : Ptr}
     {now : UInt64} {s s' : SvmState} {u : Unit}
-    (h : releaseLean bounty winner sponsor vault vaultAuth mint tokProg progId now s = .ok u s') :
+    (h : releaseLean bounty dest sponsor vault vaultAuth mint tokProg progId now s = .ok u s') :
     key s (bounty + 40) = key s progId ∧ s.readU64 (bounty + 88) = bountyMagic ∧ f8 s bounty 8 = stAwarded ∧
     f8 s bounty 9 = 1 ∧ (f64 s bounty 432).toNat + (f64 s bounty 200).toNat ≤ now.toNat ∧
-    akey s winner = fkey s bounty 336 ∧ akey s sponsor = fkey s bounty 48 ∧
+    OwnedLean s dest (mint + 8) (bounty + 88 + 336) ∧ akey s sponsor = fkey s bounty 48 ∧
     ∃ s2, s2 = (s.writeU8 (bounty + 88 + 8) stPaid).writeU64 (bounty + 88 + 456) 0 ∧
       akey s2 vault = fkey s2 bounty 112 ∧ IsT22 s2 (tokProg + 8) ∧ akey s2 mint = key s2 (vault + 88) := by
-  unfold releaseLean storeU8 storeU64 AccountView.dataPtr at h
+  unfold releaseLean storeU8 storeU64 AccountView.dataPtr AccountView.keyPtr at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨ho, hm, hst, hk, hdue, hs⟩ := checkDue_ok h1; rw [hs] at h
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨kw, hs⟩ := requireKey_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hd, hs⟩ := checkOwnedLean_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨ks, hs⟩ := requireKey_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; have e1 := store8_ok h1; subst e1
   obtain ⟨_, s2, h2, h⟩ := bind_ok h; have e2 := store64_ok h2; subst e2
   unfold payOutLean at h
   obtain ⟨_, s3, h3, h⟩ := bind_ok h; obtain ⟨kv, ht, km, -⟩ := checkVaultCall_ok h3
-  exact ⟨ho, hm, hst, hk, hdue, kw, ks, _, rfl, kv, ht, km⟩
+  exact ⟨ho, hm, hst, hk, hdue, hd, ks, _, rfl, kv, ht, km⟩
 
 /-- The sponsor's refund of a $LEAN bounty: it was this program's, initialized, of kind 1, the sponsor is the
 recorded one and the refund was allowed (`MayRefund`). In the state `s1` after that check (the same, or with the
