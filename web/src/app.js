@@ -567,7 +567,8 @@ async function useStandardSlot() {
     if (!M.isKey(program)) throw new Error("the program is not an address");
     let row; try { row = (await getJson(`/api/programs/${program}?cluster=${cluster}`)).program; } catch { throw new Error("that program is not listed on that cluster: list it on the front page first"); }
     if (!row.facts?.code_sha256) throw new Error("the program's code has not been read yet: try again in a minute");
-    const env = C.environments[0];
+    const env = C.environments.find((e) => e.data);
+    if (!env) throw new Error("no environment here takes statements without a package yet");
     const d = stdDescriptor({ standard: id, trusted: std.trusted, slot: $("sdSlot").value, cluster, program, code_sha256: row.facts.code_sha256, code_length: row.facts.code_length, adapter, env: env.name });
     const r = await (await fetch(`${API}/api/standard-statements`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(d) })).json();
     if (r.error) throw new Error(r.error);

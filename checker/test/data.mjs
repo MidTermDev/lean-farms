@@ -28,7 +28,8 @@ const args = process.argv.slice(2), farm = args.includes('--farm') ? args[args.i
 for (const k of ['test-checker', 'test-backend']) { mkdirSync(join(root, 'keys'), { recursive: true }); if (!existsSync(join(root, 'keys', `${k}.json`))) C.keygen(join(root, 'keys', `${k}.json`)); }
 const backend = C.loadKey(join(root, 'keys', 'test-backend.json'));
 const k58 = () => C.b58enc(randomBytes(32)), market = k58(), config = k58(), program = k58(), now = Math.floor(Date.now() / 1000);
-const envs = JSON.parse(readFileSync(join(root, 'envs.json'), 'utf8')), envHash = envs[0].digest.replace('sha256:', '');
+// the environment of the data-only path: the one marked `data` (nanoda 0.4.33); its image must be built (env/…/local.sh)
+const envs = JSON.parse(readFileSync(join(root, 'envs.json'), 'utf8')), denv = envs.find((e) => e.data), envHash = denv.digest.replace('sha256:', '');
 writeFileSync(join(scratch, 'allow.txt'), '# nobody is invited\n');
 const ENV = { ...process.env, LPM_ALLOW: join(scratch, 'allow.txt'), LPM_STANDARDS: join(root, 'corpus', 'standards.json'), LPM_KEY: join(root, 'keys', 'test-checker.json'), LPM_STATE: join(scratch, 'state'),
   LPM_MARKET: market, LPM_CONFIG: config, LPM_REVEAL: '600', LPM_CHAIN_FIXTURE: join(scratch, 'chain.json'), LPM_BACKEND_KEY: C.b58enc(backend.pub) };
@@ -46,9 +47,10 @@ const std = JSON.parse(readFileSync(ENV.LPM_STANDARDS, 'utf8'))['demo-sem-v0'];
 const so = readFileSync(join(root, 'corpus', 'statements', 'std-sem-bytecode', 'program.so'));
 const padded = Buffer.concat([so, Buffer.alloc(300)]); // on chain a program's account is larger than its file: zeros follow
 const { digest } = await import('../../server/programdata.mjs');
+
 const code = digest(padded);
 const D = await import('../data.mjs');
-const desc = (o = {}) => ({ v: 1, kind: 'standard-slot', standard: 'demo-sem-v0', trusted: std.data.trusted, slot: 'S1', cluster: 'devnet', program, code_sha256: code.sha256, code_length: code.length, adapter: 'any', env: envs[0].name, ...o });
+const desc = (o = {}) => ({ v: 1, kind: 'standard-slot', standard: 'demo-sem-v0', trusted: std.data.trusted, slot: 'S1', cluster: 'devnet', program, code_sha256: code.sha256, code_length: code.length, adapter: 'any', env: denv.name, ...o });
 const fixture = { now, accounts: {}, submits: {}, programs: { [program]: padded.toString('base64') } };
 const saveChain = () => writeFileSync(join(scratch, 'chain.json'), JSON.stringify(fixture));
 saveChain();
@@ -103,7 +105,7 @@ let adapterHash = null;
   const j = job(desc(), honest), r = check(j), rec = r.o?.record;
   adapterHash = rec?.adapter;
   ok('an honest export from a wallet nobody invited: accepted, the Award due', r.rc === 0 && rec?.result === 'accepted' && rec.standard === 'demo-sem-v0' && rec.slot === 'S1' && rec.level === 'bytecode' && /^[0-9a-f]{64}$/.test(rec.adapter)
-    && rec.tools.bind === 'accept' && rec.tools.leanchecker === 'accept' && rec.tools.nanoda === 'accept' && rec.export_sha256 === C.hex(C.sha256(gunzipSync(honest))) && /^[0-9a-f]{64}$/.test(rec.adapter_text_sha256)
+    && rec.tools.bind === 'accept' && rec.tools.leanchecker === 'accept' && rec.tools.nanoda === 'accept' && rec.tools.nanoda_version === '0.4.33' && rec.env_hash === envHash && rec.export_sha256 === C.hex(C.sha256(gunzipSync(honest))) && /^[0-9a-f]{64}$/.test(rec.adapter_text_sha256)
     && Object.keys(rec).join() === C.CHECK_KEYS_STD.join() && C.verifySigned(r.o.signed) && r.o.award?.status === 'due', r.out.slice(-1500) + r.err);
   const text = existsSync(join(ENV.LPM_STATE, `${rec?.adapter_text_sha256}.adapter.txt`)) ? readFileSync(join(ENV.LPM_STATE, `${rec.adapter_text_sha256}.adapter.txt`), 'utf8') : '';
   ok('the adapter\'s rendering is kept by the hash the record names', /^Demo\.adapter\n\ndef Demo\.adapter : DemoSem\.Adapter :=/.test(text), text);
@@ -140,6 +142,35 @@ let adapterHash = null;
   delete bad.descriptor; writeFileSync(join(j.dir, 'job.json'), JSON.stringify(bad));
   const r2 = check(j);
   ok('an export upload handed out without its descriptor: no record (not a rejected archive)', r2.o?.signed === null && /neither the package nor the descriptor/.test(r2.o.record.reason), r2.out.slice(-600));
+}
+
+// ---- 3b. programs the model does not describe get no statement: refused at preflight, finally, and again at a check ----
+{
+  const Elf = await import('../elf.mjs');
+  const progs = { v0: readFileSync(join(root, '..', 'farm', 'tests', 'fixtures', 'mainnet', 'ptoken.so')), junk: Buffer.from('not an ELF file: nothing a loader would take, for a while longer than a header is long.....'),
+    syscall: readFileSync(join(root, 'corpus', 'statements', 'syscall', 'program.so')), cut: so.subarray(0, 600) };
+  const at = {};
+  for (const [n, b] of Object.entries(progs)) { at[n] = k58(); fixture.programs[at[n]] = b.toString('base64'); }
+  saveChain();
+  const dOf = (n) => { const c = digest(progs[n]); return desc({ program: at[n], code_sha256: c.sha256, code_length: c.length }); };
+  for (const [n, flag, why] of [['v0', /^NOT_SBPF_V3:0$/, /sBPF version 0/], ['junk', /^BAD_ELF$/, /not a program the model describes/], ['cut', /^BAD_ELF$/, /not a program the model describes/], ['syscall', /^UNMODELLED_SYSCALL:0x[0-9a-f]+/, /system calls the model does not know/]]) {
+    const x = signedOf(pre(dOf(n)))?.record;
+    ok(`preflight refused, finally: ${n === 'v0' ? 'a program of another sBPF version (mainnet\'s p-token build)' : n === 'junk' ? 'bytes that are not a program' : n === 'cut' ? 'a program cut short' : 'a program with a system call the model does not know'}`,
+      x?.result === 'refused' && why.test(x.reason) && x.flags.length === 1 && flag.test(x.flags[0]) && !('standard' in x) && !('level' in x) && x.x_s_sha256 === '', JSON.stringify(x));
+  }
+  // a bounty posted for such a statement all the same (no preflight is needed to post): the check refuses it too
+  const j = job(dOf('v0'), honest), r = check(j), rec = r.o?.record;
+  ok('a check of a statement about such a program: rejected (no table of its decoding exists, and none is made)', rec?.result === 'rejected' && /not one the model describes/.test(rec.reason) && rec.tools.bind === '' && Object.keys(rec).join() === C.CHECK_KEYS_STD.join(), r.out.slice(-600) + r.err);
+  // the kit's generator and the checker's decoder write the same definition for the programs both take (in the image)
+  const dir = join(scratch, 'gen'); mkdirSync(dir); spawnSync('chmod', ['755', dir]);
+  const names = { farm: join(root, '..', 'farm', 'build', 'lean_farms.so'), market: join(root, '..', 'build', 'market.so'), small: join(root, 'corpus', 'statements', 'std-sem-bytecode', 'program.so') };
+  for (const [n, f] of Object.entries(names)) { writeFileSync(join(dir, `${n}.so`), readFileSync(f)); }
+  spawnSync('chmod', ['-R', 'a+rX', dir]);
+  const outDir = join(scratch, 'gen-out');
+  const g = spawnSync('bash', [join(root, 'sandbox.sh'), '-t', '300', '-m', '2g', '-i', `${dir}:p`, ...Object.keys(names).map((n) => ['-o', `out/${n}.lean`]).flat(), '--', 'sh', '-c',
+    `mkdir -p /job/out; for n in ${Object.keys(names).join(' ')}; do node /opt/env/kit/scripts/spec-gen.mjs /in/p/$n.so prog > /job/out/$n.lean || exit 1; done`], { env: { ...ENV, LPM_OUT: outDir }, encoding: 'utf8' });
+  const same = g.status === 0 && Object.entries(names).every(([n, f]) => Elf.defOf(readFileSync(join(outDir, 'out', `${n}.lean`), 'utf8').replace(`${n}.so:`, 'program.so:')) === Elf.builtLean(Elf.strictV3(readFileSync(f))));
+  ok('the kit\'s generator writes, for the farm, the market and the small program, the definition the checker\'s strict decoder writes', same, g.stdout + g.stderr);
 }
 
 // ---- 4. the reference farm's seven v1.4 exports (source level: under the test flag only) ----

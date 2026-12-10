@@ -263,6 +263,52 @@ let bought;
   check(`Refund B3 after expiry + grace, by anyone: the sponsor gets ${B3.reward} + ${RENT}, no fee`, e.sol(A.sponsor.publicKey) === B3.reward + RENT && e.sol(tconfig) === 0n && !(await acct(B3.address)));
 }
 
+// the data-only path (DESIGN.md §3.12), when the run has a program for it (DATA_PROGRAM: the corpus's small build,
+// deployed by scripts/e2e.sh local, with the stand-in standard demo-sem-v0 in force): a statement that is a
+// descriptor, a bounty for it, and exports from wallets that are NOT on the allow-list: a sorry and an honest proof.
+if (E.DATA_PROGRAM) {
+  log('the data-only path: a standard-slot statement of a deployed program, proofs uploaded as exports');
+  const Std = await import('../web/src/standard.js'), { readProgram } = await import('../server/programdata.mjs');
+  const prog = E.DATA_PROGRAM, postJson = async (p, body) => { const r = await fetch(API + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => null) }; };
+  const listed = await postJson('/api/programs', { address: prog, cluster: 'devnet' });
+  check('the program is listed in the directory', listed.status === 200, JSON.stringify(listed.json));
+  const onChain = await readProgram((m, a) => rpc.call(m, a), prog, { keep: true });
+  const dirMeta = (await get('/api/programs')).standard, stdId = Object.keys(dirMeta.data)[0], env = C.environments.find((e) => e.data);
+  check('the backend has a standard and an environment for statements without a package', !!stdId && !!env && C.data_checking === 'open', JSON.stringify(C.data_checking));
+  const d = Std.descriptor({ standard: stdId, trusted: dirMeta.data[stdId].trusted, slot: Object.keys(dirMeta.data[stdId].slots)[0], cluster: 'devnet', program: prog, code_sha256: onChain.code.sha256, code_length: onChain.code.length, adapter: 'any', env: env.name });
+  const st = await postJson('/api/standard-statements', d), hash = Std.descriptorHash(d);
+  check('the statement is taken without a package and without a signature; its hash is the descriptor\'s', st.status === 200 && st.json.statement_hash === hash && st.json.post.env_hash === env.env_hash, JSON.stringify(st.json));
+  const pf = await until('the preflight of the standard-slot statement', async () => { const x = await get(`/api/statements/${hash}`); return x.preflight && x; });
+  const prec = JSON.parse(pf.preflight.record);
+  check(`its preflight: ok, the checker read the program's code itself and decoded it (${prec.reason || prec.flags.join(' ')})`, prec.result === 'ok' && prec.standard === stdId && prec.level === 'bytecode' && prec.chain_match === 'match' && prec.build_hash === d.code_sha256
+    && checkRecord(pf.preflight.record, pf.preflight.signature, pub('checker')).signed);
+  // the bounty: the unchanged market program, the four values of the descriptor
+  const b = actor(), reward = REWARD / 10n, expiry = (await chainNow()) + 7200;
+  await send('Post BD (SOL, a standard slot of the deployed bytes)', [M.createAccount({ from: A.sponsor.publicKey, to: b.publicKey, space: 448, owner: market }),
+    M.post({ market, sponsor: A.sponsor.publicKey, bounty: b.publicKey, config, kind: M.SOL, expiry, programId: prog, buildHash: d.code_sha256, statementHash: hash, envHash: env.env_hash }),
+    M.transfer({ from: A.sponsor.publicKey, to: b.publicKey, lamports: reward })], [A.sponsor, b]);
+  const BD = { name: 'BD (a standard slot, data-only)', address: b.publicKey, kind: M.SOL, reward };
+  // two wallets nobody invited
+  const o1 = actor(), o2 = actor(), y = actor();
+  await send('fund the two provers', [M.transfer({ from: payer.publicKey, to: o1.publicKey, lamports: 1_000_000n }), M.transfer({ from: payer.publicKey, to: o2.publicKey, lamports: 1_000_000n })]);
+  const fx = (n) => readFileSync(join(repo, 'checker/test/fixtures', `${n}.ndjson.gz`));
+  const s0 = await submit(BD, o1, o1.publicKey, fx('case-Sorry')), s1 = await submit(BD, o2, y.publicKey, fx('demo-proof'));
+  for (const x of [s0, s1]) {
+    const r = await until('the backend to see the Submit', async () => { const u = await postGz(`/api/submissions/${BD.address}/${x.index}/archive`, x.archive); return u.status === 404 ? null : u; }, 120);
+    check(`export #${x.index} from a wallet that is not on the allow-list: taken with a receipt, not waiting`, r.status === 200 && verifyReceipt(r.json, C.receipt_key) && !r.json.waiting, JSON.stringify(r.json));
+  }
+  const v0 = await verdict(BD, 0), v1 = await verdict(BD, 1);
+  check(`BD #0 (sorry, as an export) rejected by the binding program: ${v0.verdict.reason}`, v0.verdict.result === 'rejected' && /sorryAx/.test(v0.verdict.reason));
+  check('BD #1 (the honest export) accepted: the slot, the adapter\'s hash and its rendering in the record', v1.verdict.result === 'accepted' && v1.verdict.slot === d.slot && /^[0-9a-f]{64}$/.test(v1.verdict.adapter) && /^[0-9a-f]{64}$/.test(v1.verdict.adapter_text_sha256));
+  const text = await (await fetch(`${API}/api/adapters/${v1.verdict.adapter_text_sha256}`)).text();
+  check('the adapter is served as the binding program rendered it', /Demo\.adapter/.test(text));
+  const aw = await until('the Award of BD', async () => { const x = await bounty(BD.address); return (!x || x.state === M.AWARDED) && (x ?? true); });
+  if (aw !== true) check('BD awarded to the honest export\'s payee (index 1, after index 0 was refused)', aw.winner === y.publicKey && aw.awardIndex === 1);
+  const row = (await get(`/api/programs/${prog}?cluster=devnet`)).program, prop = row.properties.find((x) => x.statement_hash === hash);
+  check('the directory shows the property on the program\'s row: of the bytes on chain, build match, from an export', prop?.subject === 'bytecode' && prop.build === 'match' && prop.data === true && prop.adapter === v1.verdict.adapter, JSON.stringify(prop));
+  await released(BD, y.publicKey);
+}
+
 // the backend's view, and the record chain
 await sleep(8000);
 if (C.checking === 'allow-list') {

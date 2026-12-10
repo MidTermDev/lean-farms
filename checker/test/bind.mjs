@@ -11,6 +11,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import * as B from '../inside/bind.mjs';
+import { craft } from './craft.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url)), fx = join(here, 'fixtures'), tmp = mkdtempSync(join(tmpdir(), 'lpm-bind-'));
 const std = JSON.parse(readFileSync(join(here, '..', 'corpus', 'standards.json'), 'utf8'))['demo-sem-v0'];
@@ -76,41 +77,21 @@ await refused('a theorem with a universe parameter', fixture('case-Universe'), /
 await refused('no trusted decoding of the program given', fixture('demo-proof'), /no trusted decoding/, { withBuilt: false });
 
 // ---- attacks no Lean build produces: records edited by hand ----
-// The honest export as records; an edit moves the declarations it touches behind the new primitive records, so
-// that indices stay dense and every record still names only what came before it.
+// The honest export edited as records (test/craft.mjs): a declaration is changed where it stands, new names and
+// expressions are written before their first use, as the exporter writes them, so that what an edit did not
+// touch stays well formed.
 function edit(fn, base = plain) {
-  const lines = base.toString('utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  const names = [[]], nameIdx = new Map([['', 0]]);
-  let nl = 1, ne = 0;
-  for (const o of lines) {
-    if ('in' in o) { const d = o.str ?? o.num, comp = [...names[d.pre], d.str ?? d.i]; names[o.in] = comp; nameIdx.set(JSON.stringify(comp), o.in); }
-    if ('il' in o) nl++; if ('ie' in o) ne++;
-  }
-  const added = [], moved = [];
-  const E = {
-    lines,
-    name(dotted) {
-      const comp = Array.isArray(dotted) ? dotted : dotted.split('.');
-      let pre = 0;
-      for (let i = 0; i < comp.length; i++) {
-        const k = JSON.stringify(comp.slice(0, i + 1));
-        if (!nameIdx.has(k)) { const idx = names.length; names.push(comp.slice(0, i + 1)); nameIdx.set(k, idx); added.push(typeof comp[i] === 'number' ? { in: idx, num: { i: comp[i], pre } } : { in: idx, str: { pre, str: comp[i] } }); }
-        pre = nameIdx.get(k);
-      }
-      return pre;
-    },
-    expr(o) { added.push({ ...o, ie: ne }); return ne++; },
-    level(o) { added.push({ ...o, il: nl }); return nl++; },
-    decl(kind, name) { const i = lines.findIndex((o) => kind in o && o[kind].name === nameIdx.get(JSON.stringify(name.split('.')))); if (i < 0) throw new Error(`no ${kind} ${name}`); const [o] = lines.splice(i, 1); moved.push(o); return o[kind]; },
-    take(kind, name) { const i = lines.findIndex((o) => kind in o && o[kind].name === nameIdx.get(JSON.stringify(name.split('.')))); if (i < 0) throw new Error(`no ${kind} ${name}`); return lines.splice(i, 1)[0][kind]; },
-    drop(kind, name) { const i = lines.findIndex((o) => kind in o && o[kind].name === nameIdx.get(JSON.stringify(name.split('.')))); if (i < 0) throw new Error(`no ${kind} ${name}`); lines.splice(i, 1); },
-    block(name) { const id = nameIdx.get(JSON.stringify(name.split('.'))); const i = lines.findIndex((o) => o.inductive?.types.some((t) => t.name === id)); if (i < 0) throw new Error(`no inductive ${name}`); const [o] = lines.splice(i, 1); moved.push(o); return o.inductive; },
-    add(o) { moved.push(o); },
-    idx: (dotted) => nameIdx.get(JSON.stringify(dotted.split('.'))),
-    raw: [], // lines of text put at the end as they are
-  };
-  fn(E);
-  return [...lines, ...added, ...moved].map((o) => JSON.stringify(o)).join('\n') + '\n' + E.raw.map((l) => l + '\n').join('');
+  return craft(base, (m) => fn({
+    decl: (_kind, name) => m.decl(name).d, take: (_kind, name) => m.drop(name).d, drop: (_kind, name) => { m.drop(name); }, block: (name) => m.decl(name).block,
+    add: (o) => { m.decls.push(o); }, name: (d) => m.name(d), idx: (d) => m.find(d), expr: (o) => m.expr(o), level: (o) => m.level(o), at: (i) => m.exprs[i], line: (name) => m.decl(name).line, rename: (x, y) => m.rename(x, y),
+  }));
+}
+// The honest export edited as lines: for files that are not well formed. `fn(lines, n)`: the parsed lines in the
+// file's order (to change, remove, or add to), and how many names, levels and expressions there are.
+function lineEdit(fn) {
+  const L = plain.toString('utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  fn(L, { names: L.filter((x) => 'in' in x).length, levels: L.filter((x) => 'il' in x).length, exprs: L.filter((x) => 'ie' in x).length });
+  return L.map((o) => (typeof o === 'string' ? o : JSON.stringify(o))).join('\n') + '\n';
 }
 let k = 0;
 const file = (text) => { const f = join(tmp, `c${k++}.ndjson`); writeFileSync(f, text); return f; };
@@ -121,10 +102,10 @@ const anyProp = (E) => E.expr({ sort: 0 });
 ok('an edit that changes nothing still binds (the editing tool itself)', (await bind(file(edit(() => {})))).ok);
 
 // declarations with the same name but other bodies; omitted and repeated declarations
-await crafted('the slot redefined (same name, another body)', /DemoSem\.S1 is not the pinned environment's declaration/, (E) => { const d = E.decl('def', 'DemoSem.S1'); d.value = E.decl('def', 'DemoSem.ofBuild').value; });
+await crafted('the slot redefined (same name, another body)', /DemoSem\.S1 is not the pinned environment's declaration/, (E) => { const d = E.decl('def', 'DemoSem.S1'); d.value = d.type; });
 await crafted('ofBuild redefined', /DemoSem\.ofBuild is not the pinned environment's declaration/, (E) => { const d = E.decl('def', 'DemoSem.ofBuild'); d.hints = 'abbrev'; });
 await crafted('the decoding redefined (another program under the build\'s name)', /Spec\.Built\.prog is not the pinned build's declaration/, (E) => { const d = E.decl('def', 'Spec.Built.prog'); d.value = E.expr({ app: { fn: d.value, arg: d.value } }); });
-await crafted('a core definition redefined (Nat.add)', /Nat\.add is not the pinned environment's declaration/, (E) => { const d = E.decl('def', 'Nat.add'); d.value = E.decl('def', 'DemoSem.S1').value; });
+await crafted('a core definition redefined (Nat.add)', /Nat\.add is not the pinned environment's declaration/, (E) => { const d = E.decl('def', 'Nat.add'); d.value = d.type; });
 await crafted('a core inductive type with another flag (Nat as not recursive)', /Nat is not the pinned environment's declaration/, (E) => { E.block('Nat').types[0].isRec = false; });
 await crafted('a core inductive type with its constructors in another order', /not self-contained: Nat/, (E) => { E.block('Nat').types[0].ctors.reverse(); });
 await crafted('a core constructor with another type', /Nat\.zero is not the pinned environment's declaration/, (E) => { const b = E.block('Nat'); b.ctors[0].type = b.ctors[1].type; });
@@ -132,8 +113,8 @@ await crafted('a recursor with another rule', /Nat\.rec is not the pinned enviro
 await crafted('propext with another type', /propext is not the pinned environment's declaration|an axiom other/, (E) => { E.add({ axiom: { isUnsafe: false, levelParams: [], name: E.name('propext'), type: anyProp(E) } }); });
 await crafted('a new axiom', /an axiom other than .*Demo\.evil/, (E) => { E.add({ axiom: { isUnsafe: false, levelParams: [], name: E.name('Demo.evil'), type: anyProp(E) } }); });
 await crafted('the theorem as an axiom', /an axiom other than .*Solution\.target/, (E) => { const t = E.take('thm', 'Solution.target'); E.add({ axiom: { isUnsafe: false, levelParams: [], name: t.name, type: t.type } }); });
-await crafted('a declaration left out (the standard\'s ofBuild)', /not declared in the export: DemoSem\.ofBuild/, (E) => E.drop('def', 'DemoSem.ofBuild'));
-await crafted('a declaration left out (a core type)', /not declared in the export: Nat/, (E) => { const i = E.lines.findIndex((o) => o.inductive?.types.some((t) => t.name === E.idx('Nat'))); E.lines.splice(i, 1); });
+await crafted('a declaration left out (the standard\'s ofBuild)', /(not declared in the export|used before it is declared): DemoSem\.ofBuild/, (E) => E.drop('def', 'DemoSem.ofBuild'));
+await crafted('a declaration left out (a core type)', /(not declared in the export|used before it is declared): Nat/, (E) => E.drop('inductive', 'Nat'));
 await crafted('a declaration given twice', /declared twice: Demo\.adapter/, (E) => { const d = E.decl('def', 'Demo.adapter'); E.add({ def: { ...d } }); });
 await crafted('a constructor declared again as a definition', /declared twice: Nat\.zero/, (E) => { E.add({ def: { all: [E.idx('Nat.zero')], hints: 'abbrev', levelParams: [], name: E.idx('Nat.zero'), safety: 'safe', type: anyProp(E), value: anyProp(E) } }); });
 
@@ -142,8 +123,7 @@ await crafted('a constructor declared again as a definition', /declared twice: N
   // stranger as `True`, and a trivial proof. (Made from the Shadow case: its namespace `Fake` is taken away, so
   // that `Fake.DemoSem.S1` is `DemoSem.S1`.) Only the comparison with the trusted table stops it.
   const shadow = gunzipSync(readFileSync(fixture('case-Shadow')));
-  const t = edit((E) => { const real = E.lines.find((o) => o.str?.str === 'DemoSem' && o.str.pre === 0), fake = E.lines.find((o) => o.str?.str === 'Fake' && o.str.pre === 0), ds = E.lines.find((o) => o.str?.str === 'DemoSem' && o.str.pre === fake.in);
-    E.lines.find((o) => o.str?.str === 'S1' && o.str.pre === ds.in).str.pre = real.in; }, shadow);
+  const t = edit((E) => E.rename('Fake.DemoSem.S1', 'DemoSem.S1'), shadow);
   await refused('the slot\'s name declared by the stranger as True, with a trivial proof (a file a kernel alone accepts)', file(t), /DemoSem\.S1 is not the pinned environment's declaration/);
 }
 // inductive blocks whose lists name something outside the block (a replay builds the kernel's declaration from them)
@@ -160,7 +140,7 @@ await crafted('an unsafe opaque constant', /an unsafe declaration/, (E) => { con
 await crafted('a quotient declaration of the stranger\'s', /a quotient declaration that is not the pinned one/, (E) => { E.add({ quot: { kind: 'type', levelParams: [], name: E.name('Demo.Q'), type: anyProp(E) } }); });
 await crafted('a name some kernel treats specially and the environment does not declare (String.data)', /declares String\.data, a name a kernel gives a meaning/, (E) => { const p = anyProp(E); E.add({ def: { all: [], hints: 'abbrev', levelParams: [], name: E.name('String.data'), safety: 'safe', type: p, value: p } }); });
 await crafted('Lean.reduceBool declared (native evaluation)', /depends on Lean\.reduceBool/, (E) => { const p = anyProp(E); E.add({ def: { all: [], hints: 'abbrev', levelParams: [], name: E.name('Lean.reduceBool'), safety: 'safe', type: p, value: p } }); });
-await crafted('the adapter made opaque', /the adapter depends on an opaque constant/, (E) => { const d = E.take('def', 'Demo.adapter'); E.add({ opaque: { all: d.all, isUnsafe: false, levelParams: [], name: d.name, type: d.type, value: d.value } }); });
+await crafted('the adapter made opaque', /the adapter depends on an opaque constant/, (E) => { const l = E.line('Demo.adapter'), d = l.def; delete l.def; l.opaque = { all: d.all, isUnsafe: false, levelParams: [], name: d.name, type: d.type, value: d.value }; });
 
 // the theorem and the statement's shape
 await crafted('no Solution.target', /no declaration Solution\.target/, (E) => E.drop('thm', 'Solution.target'));
@@ -168,19 +148,19 @@ await crafted('Solution.target as a definition', /Solution\.target is not a theo
 await crafted('Solution.target as an opaque constant', /Solution\.target is not a theorem/, (E) => { const t = E.take('thm', 'Solution.target'); E.add({ opaque: { all: t.all, isUnsafe: false, levelParams: [], name: t.name, type: t.type, value: t.value } }); });
 await crafted('the theorem under a one-component name «Solution.target»', /no declaration Solution\.target/, (E) => { thm(E).name = E.name(['Solution.target']); });
 await crafted('a theorem of another proposition (True) under the name', /not a slot applied|not a slot of the standard/, (E) => { const t = thm(E); t.type = E.expr({ const: { name: E.name('True'), us: [] } }); });
-await crafted('Bounty.Target as an opaque constant', /Bounty\.Target is not a definition/, (E) => { const d = E.take('def', 'Bounty.Target'); E.add({ opaque: { all: d.all, isUnsafe: false, levelParams: [], name: d.name, type: d.type, value: d.value } }); });
+await crafted('Bounty.Target as an opaque constant', /Bounty\.Target is not a definition/, (E) => { const l = E.line('Bounty.Target'), d = l.def; delete l.def; l.opaque = { all: d.all, isUnsafe: false, levelParams: [], name: d.name, type: d.type, value: d.value }; });
 await crafted('Bounty.Target with a universe parameter', /Bounty\.Target is not a definition without universe parameters/, (E) => { target(E).levelParams = [E.name('u')]; });
-await crafted('the slot applied to one argument', /not a slot applied to a program and an adapter/, (E) => { const d = target(E); const app = E.lines.find((o) => o.ie === d.value).app; d.value = app.fn; });
-await crafted('the slot applied to three arguments', /is not a slot of the standard|not a slot applied/, (E) => { const d = target(E); const app = E.lines.find((o) => o.ie === d.value).app; d.value = E.expr({ app: { fn: d.value, arg: app.arg } }); });
+await crafted('the slot applied to one argument', /not a slot applied to a program and an adapter/, (E) => { const d = target(E); const app = E.at(d.value).app; d.value = app.fn; });
+await crafted('the slot applied to three arguments', /is not a slot of the standard|not a slot applied/, (E) => { const d = target(E); const app = E.at(d.value).app; d.value = E.expr({ app: { fn: d.value, arg: app.arg } }); });
 await crafted('the slot\'s constant with a universe level', /the slot is not the pinned standard's constant/, (E) => {
-  const d = target(E), app = E.lines.find((o) => o.ie === d.value).app, app2 = E.lines.find((o) => o.ie === app.fn).app, head = E.lines.find((o) => o.ie === app2.fn).const;
+  const d = target(E), app = E.at(d.value).app, app2 = E.at(app.fn).app, head = E.at(app2.fn).const;
   const h = E.expr({ const: { name: head.name, us: [0] } }); d.value = E.expr({ app: { fn: E.expr({ app: { fn: h, arg: app2.arg } }), arg: app.arg } });
 });
 await crafted('ofBuild applied to the build and to something more', /the program is not/, (E) => {
-  const d = target(E), app = E.lines.find((o) => o.ie === d.value).app, app2 = E.lines.find((o) => o.ie === app.fn).app;
+  const d = target(E), app = E.at(d.value).app, app2 = E.at(app.fn).app;
   d.value = E.expr({ app: { fn: E.expr({ app: { fn: app2.fn, arg: E.expr({ app: { fn: app2.arg, arg: app.arg } }) } }), arg: app.arg } });
 });
-await crafted('a statement with a loose bound variable', /loose bound variable/, (E) => { const d = target(E), app = E.lines.find((o) => o.ie === d.value).app; d.value = E.expr({ app: { fn: app.fn, arg: E.expr({ bvar: 0 }) } }); });
+await crafted('a statement with a loose bound variable', /loose bound variable/, (E) => { const d = target(E), app = E.at(d.value).app; d.value = E.expr({ app: { fn: app.fn, arg: E.expr({ bvar: 0 }) } }); });
 await crafted('a pinned name used as Bounty.Target', /is not a slot|Bounty\.Target is a pinned name|not a slot applied/, (E) => { thm(E).type = E.expr({ const: { name: E.idx('DemoSem.Adapter'), us: [] } }); });
 {
   // the adapter's hash follows the adapter's content: another body under the same name is another adapter
@@ -198,21 +178,24 @@ await crafted('no meta record', /the first line is not the export's meta record/
 await crafted('another format version', /export format/, text.replace('"format":{"version":"3.1.0"}', '"format":{"version":"4.0.0"}'));
 await crafted('another toolchain', /another toolchain than the pinned one/, text.replace('"version":"4.36.0"', '"version":"4.37.0"'));
 await crafted('an unknown record', /unknown record/, text + '{"instance":{"name":1}}\n');
-await crafted('an mdata record', /expression: unknown kind \(mdata\)/, edit((E) => { E.expr({ mdata: { data: {}, expr: 0 } }); }));
-await crafted('a record with a key too many', /name: \{pre, str\}/, edit((E) => { const o = E.lines.find((x) => x.in === 1); o.str.extra = 1; }));
-await crafted('a record with a key missing', /thm: \{all, levelParams, name, type, value\}/, edit((E) => { delete thm(E).all; }));
-await crafted('a name written twice (Lean\'s reader takes it, nanoda\'s does not)', /a name: written twice/, edit((E) => { const o = E.lines.find((x) => x.in === 3); E.raw.push(JSON.stringify({ in: E.lines.filter((x) => 'in' in x).length + 1, ...(o.str ? { str: o.str } : { num: o.num }) })); }));
-await crafted('a universe level written twice', /a level: written twice/, edit((E) => { E.raw.push(JSON.stringify({ il: E.lines.filter((x) => 'il' in x).length + 1, succ: 0 })); }));
+await crafted('an mdata record', /expression: unknown kind \(mdata\)/, lineEdit((L, n) => { L.push({ ie: n.exprs, mdata: { data: {}, expr: 0 } }); }));
+await crafted('a record with a key too many', /name: \{pre, str\}/, lineEdit((L) => { L.find((x) => x.in === 1).str.extra = 1; }));
+await crafted('a record with a key missing', /thm: \{all, levelParams, name, type, value\}/, lineEdit((L) => { delete L.findLast((x) => x.thm).thm.all; }));
+await crafted('a name written twice (Lean\'s reader takes it, nanoda\'s does not)', /a name: written twice/, lineEdit((L, n) => { const o = L.find((x) => x.in === 3); L.push({ in: n.names + 1, ...(o.str ? { str: o.str } : { num: o.num }) }); }));
+await crafted('a universe level written twice', /a level: written twice/, lineEdit((L, n) => { L.push({ il: n.levels + 1, succ: 0 }); }));
+await crafted('an expression written twice (Lean\'s reader takes it, nanoda\'s does not)', /an expression written twice \(records 0 and \d+\)/, lineEdit((L, n) => { const { ie, ...r } = L.find((x) => x.ie === 0); void ie; L.push({ ...r, ie: n.exprs }); }));
+await crafted('an expression written twice up to the name of its binder', /an expression written twice/, lineEdit((L, n) => { const o = L.find((x) => x.lam); L.push({ ie: n.exprs, lam: { ...o.lam, name: 1, binderInfo: 'implicit' } }); }));
+await crafted('a declaration written after one that uses it (Lean\'s replay sorts them, nanoda checks in the file\'s order)', /used before it is declared: Bounty\.Target/, lineEdit((L) => { const i = L.findIndex((x) => x.def && L.some((y) => y.const?.name === x.def.name && L.findLast((z) => z.thm).thm.type === y.ie)); L.push(L.splice(i, 1)[0]); }));
 await crafted('an index as a string', /name index 1: expected 1|name index/, text.replace('{"in":1,', '{"in":"1",'));
-await crafted('an index left out (not dense)', /expression index \d+: expected \d+/, edit((E) => { const i = E.lines.findIndex((o) => o.ie === 7); E.lines.splice(i, 1); }));
-await crafted('a record that names a later one', /no such expression/, edit((E) => { const o = E.lines.find((x) => x.app); o.app.arg = 99999999; }));
-await crafted('a negative index', /no such expression|a number/, edit((E) => { const o = E.lines.find((x) => x.app); o.app.arg = -1; }));
-await crafted('a fractional index', /no such expression/, edit((E) => { const o = E.lines.find((x) => x.app); o.app.arg = 0.5; }));
-await crafted('a number beyond exact integers', /bvar: a number/, edit((E) => { E.expr({ bvar: 2 ** 60 }); }));
-await crafted('a numeral that is not decimal digits', /natVal: a decimal numeral/, edit((E) => { E.expr({ natVal: '0x10' }); }));
-await crafted('a numeral of a million digits', /natVal: a decimal numeral/, edit((E) => { E.expr({ natVal: '9'.repeat(1e6) }); }));
-await crafted('a let marked non-dependent', /letE/, edit((E) => { E.expr({ letE: { body: 0, name: 1, nondep: true, type: 0, value: 0 } }); }));
-await crafted('an unknown binder kind', /lam/, edit((E) => { E.expr({ lam: { binderInfo: 'auto', body: 0, name: 1, type: 0 } }); }));
+await crafted('an index left out (not dense)', /expression index \d+: expected \d+/, lineEdit((L) => { L.splice(L.findIndex((o) => o.ie === 7), 1); }));
+await crafted('a record that names a later one', /no such expression/, lineEdit((L) => { L.find((x) => x.app).app.arg = 99999999; }));
+await crafted('a negative index', /no such expression|a number/, lineEdit((L) => { L.find((x) => x.app).app.arg = -1; }));
+await crafted('a fractional index', /no such expression/, lineEdit((L) => { L.find((x) => x.app).app.arg = 0.5; }));
+await crafted('a number beyond exact integers', /bvar: a number/, lineEdit((L, n) => { L.push({ bvar: 2 ** 60, ie: n.exprs }); }));
+await crafted('a numeral that is not decimal digits', /natVal: a decimal numeral/, lineEdit((L, n) => { L.push({ ie: n.exprs, natVal: '0x10' }); }));
+await crafted('a numeral of a million digits', /natVal: a decimal numeral/, lineEdit((L, n) => { L.push({ ie: n.exprs, natVal: '9'.repeat(1e6) }); }));
+await crafted('a let marked non-dependent', /letE/, lineEdit((L, n) => { L.push({ ie: n.exprs, letE: { body: 0, name: 1, nondep: true, type: 0, value: 0 } }); }));
+await crafted('an unknown binder kind', /lam/, lineEdit((L, n) => { L.push({ ie: n.exprs, lam: { binderInfo: 'auto', body: 0, name: 1, type: 0 } }); }));
 await crafted('a lone surrogate in a name', /name: \{pre, str\}/, text + `{"in":999999,"str":{"pre":0,"str":"${bs}ud800"}}\n`.replace('999999', String(text.split('\n').filter((l) => l.startsWith('{"in"')).length + 1)));
 await crafted('bytes that are not UTF-8', /not UTF-8/, Buffer.concat([Buffer.from(text.slice(0, first)), Buffer.from([0x7b, 0x22, 0xff, 0xfe, 0x22, 0x7d, 0x0a])]));
 await crafted('a line nested ten thousand deep', /not JSON|not an object|unknown record/, text + '['.repeat(10000) + ']'.repeat(10000) + '\n');

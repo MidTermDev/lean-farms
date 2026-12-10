@@ -889,10 +889,11 @@ for the checker (devnet beta: checking is by invitation)" until the checker has 
 
 ### 3.12 Proof as data: standard slots checked without running anything of a stranger's
 
-*Built 2026-12-09 on branch `export-proofs`; not deployed. `checker/inside/bind.mjs` (the binding program),
-`checker/inside/data.sh`, `checker/data.mjs`, `checker/sign.mjs` (`preflightData`, `checkData`),
-`web/src/standard.js`, `server/index.mjs`, `scripts/lf-prove.mjs`; tests `checker/test/bind.mjs`,
-`checker/test/data.mjs`, `server/test/data.mjs`.*
+*Built 2026-12-09 and revised 2026-12-10 after an independent review, on branch `export-proofs`; not deployed.
+`checker/inside/bind.mjs` (the binding program), `checker/elf.mjs` (the strict decoder), `checker/inside/data.sh`,
+`checker/data.mjs`, `checker/sign.mjs` (`preflightData`, `checkData`), `web/src/standard.js`, `server/index.mjs`,
+`scripts/lf-prove.mjs`; tests `checker/test/bind.mjs`, `elf.mjs`, `refuse.mjs`, `data.mjs`, `server/test/data.mjs`,
+`web/test/data.mjs`.*
 
 Everywhere above, checking means building: a prover uploads Lean sources, and elaborating Lean is running code, so
 the checker needs a sandbox it can trust and, on this machine, an allow-list (§3.11). This section adds a second
@@ -949,14 +950,57 @@ declaration: the hash of its name and the hash of its content.
   `0244c8c2…94a2` for v1.4) and is in every descriptor. The table itself is not committed: any checker, and any
   prover's machine, makes it again and must get that hash (made three times here, in the sandbox image and with the
   host's toolchain: the same bytes). A standard without `data.trusted` takes no descriptor.
-* *The build's table*, per program code: `Spec.Built.prog` as the kit's generator (`spec-gen.mjs`, in the
-  environment image) writes it from the bytes the checker read from the chain: the instruction words, the read-only
-  bytes, the entry, as numerals. Only that definition is elaborated (the generator's lemmas about it are cut off:
-  they are a prover's business), in the sandbox, once per code, kept by the code's hash. The table holds what the
-  standard's table lacks: one declaration.
+* *The build's table*, per program code: `Spec.Built.prog`, written by the checker's own strict decoder (below)
+  from the bytes the checker read from the chain: the instruction words, the read-only bytes, the entry, as
+  numerals, in the text the kit's generator writes for that definition. Only that definition is elaborated (the
+  generator's lemmas about it are a prover's business), in the sandbox, once per code, kept by the code's hash.
+  The table holds what the standard's table lacks: one declaration.
 
-What is elaborated on the checker is therefore: the pinned standard, once; and a list of numerals our generator
+What is elaborated on the checker is therefore: the pinned standard, once; and a list of numerals our decoder
 wrote. No text of a sponsor or a prover reaches Lean's elaborator.
+
+**The decoder** (`checker/elf.mjs`). A record of this path says "the slot holds of the program at this address",
+so the instructions the statement is about must be the ones the chain executes. The kit's generator
+(`spec-gen.mjs`), `Spec.ofElf` and `sbpfScan` read fixed offsets and check nothing (on an ordinary sBPF v0 program
+the generator exits 0 with a negative entry). So the checker does not rely on them for this path:
+
+* *A strict front check.* The bytes must be a file that Agave's strict ELF parser for sBPF v3 loads
+  (solana-sbpf 0.24.0 `elf.rs`, `Executable::load` → `load_with_strict_parser`; the Lean client states the same rules
+  in `loadStrict`, `lib/Solana/SbpfBase.lean`): `e_flags` = 3; the identification block (magic, 64-bit,
+  little-endian, version 1, OS ABI 0, ABI version 0, zero padding); `e_machine` = 247; `e_version` = 1;
+  `e_phoff` = 64, `e_ehsize` = 64, `e_phentsize` = 56, at least one program header and the table inside the file;
+  then an optional read-only segment (`PT_LOAD`, flags `PF_R`, address 0) and the bytecode segment (`PT_LOAD`,
+  flags `PF_X`, address 2^32), each starting where the previous thing ended, inside the file, a multiple of 8,
+  file size = memory size < 2^32; and the entry inside the bytecode, a multiple of 8. Where Agave's parser and
+  `loadStrict` differ, the stricter is taken. Anything else is refused: another version (`NOT_SBPF_V3`), a file
+  that is not such an ELF (`BAD_ELF`).
+* *The decoding itself*: the bytes of those two segments and the entry, as the loader has them. The definition's
+  text is written from that decoding (`builtLean`), not by the kit's generator; `lf-prove init` refuses to go on
+  unless the kit's generator writes the same definition, and `checker/test/data.mjs` holds the two texts equal in
+  the environment image for the farm, the market and the small program.
+* *The model's system calls.* A program that calls anything the kit's model does not know is refused
+  (`UNMODELLED_SYSCALL`): a statement about "every run" of it would be empty on those paths.
+* *Refused where.* At preflight, finally (a signed `refused` record with the flag; no `standard` tag); again at a
+  check (a table of a decoding is kept only for bytes that passed, in a folder of its own, and the bytes are read
+  again when the chain still has them); and the directory does not count a bytecode property whose preflight
+  carries one of the three flags, whichever path it came by (`propertyCounts`, §9.5).
+* *Checked against the chain's loader* (`node checker/test/elf.mjs`, `checker/test/elf-oracle`): 4,289 files, the
+  real sBPF v3 programs here (the farm, the market, the treasury, the Lean AMM, the corpus's), mainnet's p-token
+  and Token-2022 builds (older versions), and mutations (every header byte set to four other values, fields at
+  boundary values, files cut short and padded, a read-only segment added and mutated likewise, versions 0 to 5).
+  Each file is refused by both solana-sbpf and the decoder, or both load the same instruction bytes, read-only
+  bytes and entry: 884 load, none differs.
+* *Trailing zeros.* An account holds a program followed by zeros. Every condition of the check is on header fields
+  or says "this range lies inside the file", so two paddings of one file either both pass with the same ranges
+  and the same bytes in them, or the shorter does not pass at all. The check is therefore always run on the bytes
+  as read (never on a trimmed copy: a file whose last instruction ends in zero bytes would not pass trimmed), and,
+  given that it passed, the decoding is a function of the trimmed bytes: which is what the table is kept by.
+  Tested with paddings of one program, with its own trailing zeros trimmed, and with a segment that reaches into
+  the padding (refused without the padding; with it, the zeros are code, as they are for the loader).
+
+What stays trusted here is said under "Residual trust": that this check is the loader's (tested against one
+version of solana-sbpf, not proven), and that the kit's sBPF model means by those instruction words what the
+chain's virtual machine does.
 
 **Hashes.** A name is hashed component by component (strings and numbers apart), so `«FarmSafety.P3»`, a
 one-component name, is not `FarmSafety.P3`, and a private name is its whole mangled self. A universe level and an
@@ -979,7 +1023,7 @@ file is read as a stream, never whole, and never with `eval` or an importer:
 3. Indices are dense and in order (names from 1, levels from 1, expressions from 0), so a record can only name
    records before it, and no table can be forged by skipping or repeating an index. A name and a universe level
    are written once (as the exporter does): nanoda's reader stops on a second record of the same name, Lean's
-   takes it, and neither is asked.
+   takes it, and neither is asked. The same holds of expressions (rule 12).
 4. A name is declared at most once in the file (constructors and recursors included).
 5. Every name mentioned as a constant, as a projection's structure or as a member of an inductive block is declared
    in the file. An export that leaves a declaration out is refused here, not by a kernel's error.
@@ -1000,6 +1044,16 @@ file is read as a stream, never whole, and never with `eval` or an importer:
     (so does every one of the 3,006 blocks of the pinned environment). Lean's replay builds the declaration it
     sends to the kernel *from those lists* (`Lean/Replay.lean`): a type that listed a pinned type as a fellow
     member, or a theorem as its constructor, would have the kernel check something other than the records say.
+12. An expression is written once: no two expression records have one structural hash (as the exporter writes:
+    none of the 13.8 million expressions of the pinned environment's export repeats, up to binder names and
+    kinds). nanoda's reader stops on a repeated expression, Lean's takes it.
+13. Declarations are in dependency order: when a declaration record ends, every constant mentioned by the
+    expressions written so far is declared (by an earlier record, or by this one: a type and its constructors and
+    recursors mention each other inside one record). nanoda checks a file in the order it is written and stops on a
+    use before the declaration; Lean's replay sorts by dependency itself.
+
+Rules 3, 12 and 13 exist because the two kernels' front ends differ there (found by the refusal tests, below):
+the binding program refuses those files itself, so that a verdict never rests on which reader was asked.
 
 The reader also writes the file's content back out in **normal form**: our own serialization, one spelling per
 record. The kernels are given the normal form, never the upload. Whatever two JSON readers could read differently
@@ -1035,7 +1089,10 @@ the fixtures).
   the same list with `unpermitted_axiom_hard_error`.
 
 Then both kernels check the normal form: `leanchecker --from-export` must exit 0 saying "Lean default kernel
-accepts the solution", and `nanoda_bin` must exit 0 with no errors. The proof may use anything: the kernels check
+accepts the solution", and `nanoda_bin` must exit 0 with no errors. A kernel's verdict is its exit code, which our
+script writes to a file of its own; its success line (a whole line) is asked for as well and is never enough by
+itself, because a kernel's output can carry a file's names and strings. For the same reason a record's `reason`
+for a kernel's refusal is in our words only ("refuses the export (its exit code 1)"); the output is in the log. The proof may use anything: the kernels check
 it. The signer accepts when the bound slot is the descriptor's, the level is bytecode, and the adapter is the
 descriptor's (or the descriptor says `any`).
 
@@ -1044,6 +1101,26 @@ kernel sees the definition's value, and so does the adapter's hash (fixture `Imp
 function is not even in the file). Reducibility hints are part of a declaration's hash: for a trusted name they must
 be the pinned ones; for a stranger's they only steer unfolding. Universe levels: the theorem and `Bounty.Target`
 have no parameters, the slot, `ofBuild` and the build no levels.
+
+**The second kernel, and the environment.** The Lean 4.36.0 release ships nanoda 0.4.17. Upstream is at 0.4.33,
+which validates recursors, the field counts of nested inductive types and the quotient declarations more strictly,
+refuses a nested inductive type that shadows a declaration, and validates more in its reader: where those apply,
+"both kernels" with 0.4.17 is Lean's kernel alone. This path therefore runs in a second environment,
+`lean-4.36.0-kit-0.2.0-nanoda-0.4.33` (`checker/env/…/Dockerfile`; `checker/envs.json`, marked `"data": true`):
+the first environment with `nanoda_bin` built from upstream's source at commit `7aa17cf6` with its own
+`Cargo.lock`. Lean, `leanexport`, `leanchecker` and the kit are the same bytes, so a standard's trusted table is
+the same in both. A descriptor must name an environment marked `data`; the checker reads nanoda's version from
+the first line the image prints (before anything a file can shape), puts it in the record (`tools.nanoda_version`)
+and treats an older one as a fault of the deployment, never as a verdict.
+
+*What this means for existing bounties and records:* nothing changes for them. A bounty names its environment
+by `env_hash` on chain; the first environment stays in `envs.json` under its digest, and the signer now serves
+every environment listed, each in its own image (`useEnv`), so bounties posted with the first keep being checked
+by it, and their records stay valid as they are. New standard-slot bounties carry the new environment's hash.
+(Source-path bounties may name either.) *State of the image:* built here from the first environment's image and
+a nanoda binary compiled on this host from the pinned commit (`env/…/local.sh`; image id `sha256:fa69632e…`, in
+`envs.json` as a local id); the Dockerfile that builds it from nothing in CI is written and not yet run. Not
+deployed.
 
 **Sandboxes and limits.** Each of the three programs runs in a fresh container of §3.6 (no network, read-only
 root and input, uid 65534, no capabilities), one after another, with limits well under a build's:
@@ -1063,10 +1140,11 @@ able to hold a queue open by making two kernels disagree. A kernel is separated 
 the other kernel by containers, so one exploited parser cannot write another's answer.
 
 **Preflight** (`sign.mjs preflightData`), with no package: the descriptor must name a pinned standard, its table,
-one of its slots and this checker's environment; the signer reads the program's code from the chain itself
+one of its slots and an environment marked `data`; the signer reads the program's code from the chain itself
 (finalized) and its digest must be the descriptor's (else `refused`, `CHAIN_DIFFERS`: a statement is preflighted
-about the code that is on chain now); it scans the build as §3.4 does (`NOT_SBPF_V3`, `UNMODELLED_SYSCALL`), makes
-the build's table, and signs a tagged preflight record (§9.4's four keys): `standard`, `slot`, `level: "bytecode"`,
+about the code that is on chain now); the bytes must pass the strict decoder and the model's system calls (else
+`refused`, finally, with `NOT_SBPF_V3`, `BAD_ELF` or `UNMODELLED_SYSCALL`: these are refusals here, not flags on
+an `ok` record); it makes the build's table, and signs a tagged preflight record (§9.4's four keys): `standard`, `slot`, `level: "bytecode"`,
 `adapter` (the hash, or `"any"`), `x_s_sha256` the build table's hash, `kernel_print` the statement in the
 standard's own names, `chain_match: "match"`. After that the statement is about the named code whatever the chain
 does later, as in §3.3.
@@ -1112,7 +1190,7 @@ time and the backend's disk.
 
 **Records.** A check record of this path carries five more keys after `tools` (`CHECK_KEYS_STD`): `standard`,
 `slot`, `level`, `adapter` (what the export was bound to) and `adapter_text_sha256` (the rendering, kept by the
-backend at `/api/adapters/:sha256`). `tools` is `{bind, leanchecker, nanoda}`; `archive_sha256` is the upload's,
+backend at `/api/adapters/:sha256`). `tools` is `{bind, leanchecker, nanoda, nanoda_version}`; `archive_sha256` is the upload's,
 `export_sha256` the normal form's, `log_sha256` the three programs' output (`/api/logs/:hash`). Other records are
 byte for byte as before. The job for an export goes straight to the signer (`role: "sign"`, with the descriptor):
 there is no build host on this path. A job that carries neither the descriptor nor the package of the bounty's
@@ -1137,15 +1215,20 @@ the project is built with the pinned toolchain and kit.
 *Trusted now, for a verdict of this path:*
 
 1. **Two kernels and their readers**: `leanchecker --from-export` (Lean 4.36.0's kernel, its export reader and
-   its replay) and `nanoda_bin` 0.4.17. Both must accept. They read only our normal form.
+   its replay) and `nanoda_bin` 0.4.33 (upstream commit `7aa17cf6`; the version is in every record). Both must
+   accept. They read only our normal form.
 2. **The binding program** (`bind.mjs`, under 600 lines of Node with no dependencies, and Node itself): that it
    reads a record the way the kernels do, hashes what it says it hashes, and applies the rules above. It is the
    one new piece of trusted code, and it is where a mistake would be a wrong verdict rather than a crash.
 3. **The trusted tables and how they are made**: the pinned standard's files (their hashes in `standards.json`),
-   the environment image (Lean, the kit, lean-svm at pinned commits), `leanexport`, the kit's `spec-gen.mjs` (that
-   its numerals are the program's instructions; the same generator the source path trusts), and Lean's elaborator
-   on those two inputs of ours. The standard's table is pinned by hash and reproducible; the build's table is
-   reproducible from the bytes.
+   the environment image (Lean, the kit, lean-svm at pinned commits), `leanexport`, and Lean's elaborator on those
+   two inputs of ours. The standard's table is pinned by hash and reproducible; the build's table is reproducible
+   from the bytes.
+3a. **The decoder and the sBPF model**: that `checker/elf.mjs` refuses exactly what the chain's strict loader
+   refuses and decodes what it loads (tested against solana-sbpf 0.24.0 on 4,289 files; not proven, and a
+   cluster may run another version of the loader), and that the kit's `Spec` semantics give those instruction
+   words the meaning the chain's virtual machine gives them (tested against Agave by the kit, not proven; no
+   compute meter). Every bytecode statement, on either path, rests on the second.
 4. **The read of the chain**: the signer's RPC node, for the program's code (compared with the hash in the
    statement) and for the bounty and the `Submit` (as before).
 5. As before: the checker key, the standard's own definitions and assumptions (§9.4), the kit's sBPF model.
@@ -1165,27 +1248,45 @@ table). Then `bind.mjs check` must print the record's slot, adapter and `export_
 accept the normal form. `scripts/lf-prove.mjs verify` does this in one command for a prover; nothing in it needs
 the checker, its key, the backend or Docker.
 
-**What is not sound, or not known to be.**
+**Residual trust: what is not sound, or not known to be.** Said plainly:
 
+* **The decoder and the sBPF model are trusted.** The strict check is tested against one version of Agave's
+  loader, not proven equal to it; the kit's model of what the instructions do is tested against Agave, not
+  proven, and leaves out the compute budget. A record of this path means: *under that model*, the slot holds of
+  the instruction words the strict loader loads from the bytes at that address.
+* **Reader agreement is tested, not proven.** The binding program and the two kernels each read the normal form.
+  The format is small and the normal form has one spelling; the refusal tests found four places where Lean's
+  reader and nanoda's differ (a repeated name, a repeated expression, a skipped index, a use before the
+  declaration) and each is now refused by the binding program itself (rules 3, 12, 13). That there is no fifth is
+  not proven.
+* **An "any adapter" bounty can be satisfied with a degenerate adapter.** The checker does not judge an adapter.
+  A sponsor who wants a proof about the accounts they mean fixes the adapter by hash; `ANY_ADAPTER` is flagged at
+  preflight and warned about in the app, and the page shows the adapter of every accepted proof.
+* **Which second kernel is in force**: nanoda 0.4.33, in the environment marked `data`; its version is in every
+  record of this path, and an image with an older one gets no verdict. The first environment's nanoda (0.4.17)
+  is what source-path bounties of that environment are still checked with.
+* **Layers that stand alone** (the table below). 23 of the attack files are refused by the binding program only:
+  both kernels accept them, because they are valid proofs of something else (a redefined slot, `ofBuild` or build;
+  a look-alike name; `propext` redeclared with the statement as its type, which nanoda's list of axioms by name
+  lets through; the statement behind a let, a redex or a larger proposition). For those the binding program is
+  the whole defence. Three files are refused by nanoda only (a stranger's inductive type declared not recursive,
+  with an index, or with a nested occurrence it does not have): Lean's replay does not read those fields of a
+  file, it regenerates them.
+* **One file is accepted that states something false about itself**: a stranger's inductive type declared
+  `isReflexive` when it is not. Neither kernel reads that field (Lean regenerates the type's record and compares
+  constructors and recursors; nanoda checks `isRec`, `numIndices` and `numNested`, not this one), no rule of the
+  binding program depends on it, and the kernels check the proof against the type as they build it. It is kept
+  in the test as an accepted file, by name, so that a change of this is seen.
 * *A name a kernel treats specially that is neither in the pinned environment nor on the list of rule 10.* A
   stranger could then declare it with a body of their choosing, and that kernel might compute with its built-in
-  meaning. For nanoda 0.4.17 the names were read out of its binary (`Nat` and its arithmetic, `String.ofList`,
+  meaning. For nanoda the names were read out of its binary (`Nat` and its arithmetic, `String.ofList`,
   `Char.ofNat`, `List.cons`, `Bool.true`/`false`, `Quot.mk`/`lift`, `eagerReduce`): every one is in the pinned
   table, so rule 8 decides. For Lean's kernel the list is from its documented extensions and a search of the
   release's library for the names (4.36 no longer carries `Lean.reduceBool`), not from its source, which the
   release does not ship; both kernels would have to be misled the same way.
 * *What a replay does with the records.* Rule 8 compares records; a kernel checks what its front end builds from
-  them. `leanchecker`'s replay was read for this (rules 7 and 11 come from it: it skips unsafe and partial
-  constants, and it builds inductive declarations from the records' own lists); nanoda's front end was not read,
-  it is used as shipped.
-* *The readers agree.* The binding program and the two kernels each parse the normal form. The format is small
-  and the normal form has one spelling, but that the three read every record alike is tested (the farm's seven
-  exports, the fixtures), not proven. One difference was found and closed (a repeated name record, rule 3). An
-  *expression* written twice is not refused here (the exporter's own notion of "the same expression" is not
-  reproduced); if a kernel's reader minds, that kernel refuses and so does the verdict.
-* *Trailing zeros.* The build's table is kept by the code's digest with trailing zeros trimmed, as the directory
-  compares builds. Two deployments that differ only in zeros after the file share a table; the generator reads
-  the file's own section table, so they decode alike unless a section lies in those zeros.
+  them. `leanchecker`'s replay was read for this (rules 7 and 11 come from it); nanoda's front end was exercised
+  by the refusal tests, not read line by line.
 * *Rendering.* The printer is plain and verbose (it prints `OfNat.ofNat Nat 1 (instOfNatNat 1)` for `1`), and cuts
   long adapters. The hash covers everything; the page may not show everything.
 * **No slot of the Farm Safety Standard is proven of a build yet.** The reference farm's seven proofs are of its
@@ -1195,7 +1296,9 @@ the checker, its key, the backend or Docker.
   exercised on the farm's seven real exports under the test flag (each binds to its slot, one adapter hash, both
   kernels accept: `node checker/test/data.mjs --farm DIR`).
 
-**Tests.** `node checker/test/bind.mjs` (no Docker, no Lean; 101 cases): the honest export and three honest
+REFUSAL_TABLE_PLACEHOLDER
+
+**Tests.** `node checker/test/bind.mjs` (no Docker, no Lean; 104 cases): the honest export and three honest
 variants bind; every attack below is refused for the reason expected. From Lean builds (`test/fixtures/src`):
 `sorry`; the statement as an axiom; `native_decide`; a slot of the same last names in another namespace; a
 one-component name that reads like the slot's; the slot inside a larger statement; `ofBuild` of the prover's own
@@ -1208,7 +1311,7 @@ twice; inductive blocks whose lists reach outside the block; unsafe and partial 
 opaque or universe-polymorphic; the slot applied to one or three arguments or with a universe level; a loose bound
 variable; and malformed files: empty, not JSON, a last line that does not end, no meta line, another format or
 toolchain, unknown and `mdata` records, extra and missing keys, string, negative, fractional, forward and skipped
-indices, a name or a level written twice, oversized numbers and numerals, a lone surrogate, invalid UTF-8, a line nested 10,000 deep, an over-long
+indices, a name, a level or an expression written twice, a declaration after its use, oversized numbers and numerals, a lone surrogate, invalid UTF-8, a line nested 10,000 deep, an over-long
 line, an over-size file, a gzip bomb, a truncated gzip; and two files spelled unlike the exporter (a repeated key;
 `1.0`, `0e0`, spaces, an escaped letter), which must give the exporter's own normal form.
 `node checker/test/data.mjs` (Docker): the standard's table made in the sandbox is the pinned one; preflights and
@@ -1683,7 +1786,8 @@ property carries its statement hash, title, level, the preflight's flags, its bu
 of both records, which the page links. The level is what the statement is about: **bytecode** (the pinned
 `program.so`), **source** (a standard slot applied to a program's Lean source: below) or **model** (anything else
 without a pinned build). A property **counts** when its preflight raised neither `TRIVIAL` nor `REFUTED` and, at
-bytecode level, its build is on chain; a source-level property that pins a build counts only while that build is
+bytecode level, its build is on chain and its preflight does not say that the kit's model does not describe that
+build (`NOT_SBPF_V3`, `BAD_ELF`, `UNMODELLED_SYSCALL`: such a property is shown, flagged, and counts for nothing); a source-level property that pins a build counts only while that build is
 the code on chain.
 
 Binding a property to a program by the bounty's `program_id` alone would let anyone post a statement about some

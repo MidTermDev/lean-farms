@@ -2,7 +2,8 @@
 # The end-to-end run of DESIGN.md §7.5: the programs, the backend and the checker (sandboxed, as built) together on a
 # cluster, driven by scripts/e2e.mjs.
 #   scripts/e2e.sh local    a fresh local validator (Agave 4.x: older ones refuse sBPF v3) with the SPL programs it
-#                           ships (Token, Token-2022, associated token); deploys market, treasury and the Lean AMM build,
+#                           ships (Token, Token-2022, associated token); deploys market, treasury, the Lean AMM build
+#                           and the corpus's small program (for the data-only path, with the stand-in standard),
 #                           makes the test $LEAN mint, the pool and both configs (scripts/devnet-setup.mjs), starts
 #                           the backend and the checker, runs the scenario, and stops everything it started
 #   scripts/e2e.sh devnet   devnet, set up beforehand with scripts/devnet-setup.mjs (KEYS): starts the backend and
@@ -36,7 +37,7 @@ if [ "$cluster" = local ]; then
   REVEAL=${REVEAL:-180}
   rm -rf "$WORK/ledger" "$WORK/data" "$WORK/checker-state" "$KEYS"
   mkdir -p "$KEYS" && chmod 700 "$KEYS"
-  for k in deployer market treasury amm mint admin checker treasury-admin buyback market-config treasury-config pool lp-mint receipt cranker; do
+  for k in deployer market treasury amm mint admin checker treasury-admin buyback market-config treasury-config pool lp-mint receipt cranker demo; do
     solana-keygen new --no-bip39-passphrase -s -o "$KEYS/$k.json" > /dev/null; chmod 600 "$KEYS/$k.json"
   done
   log "local validator: rpc $RPC_PORT, ledger $WORK/ledger"
@@ -49,7 +50,8 @@ if [ "$cluster" = local ]; then
   solana "${u[@]}" airdrop 100 "$(solana-keygen pubkey "$DEPLOYER")" > /dev/null
   solana "${u[@]}" transfer --allow-unfunded-recipient --keypair "$DEPLOYER" "$(solana-keygen pubkey "$KEYS/admin.json")" $((POOL_SOL / 1000000000 + 1)) > /dev/null
   log "deploy: market, treasury, Lean AMM (sBPF v3, Agave $(solana --version | cut -d' ' -f2))"
-  for p in market:build/market.so treasury:build/treasury.so amm:tests/programs/lean_amm.so; do
+  # (demo: the corpus's small sBPF v3 build, for the data-only path: a slot of the stand-in standard is provable of it)
+  for p in market:build/market.so treasury:build/treasury.so amm:tests/programs/lean_amm.so demo:checker/corpus/statements/std-sem-bytecode/program.so; do
     for try in 1 2 3; do
       solana "${u[@]}" program deploy "$repo/${p#*:}" --program-id "$KEYS/${p%%:*}.json" --keypair "$DEPLOYER" --upgrade-authority "$DEPLOYER" \
         >> "$WORK/logs/deploy.log" 2>&1 && break
@@ -65,6 +67,8 @@ if [ "$cluster" = local ]; then
   spl-token "${u[@]}" mint "$mint" 10000000 --recipient-owner "$admin" --mint-authority "$KEYS/admin.json" --fee-payer "$DEPLOYER" > /dev/null
   log "pool, market config, treasury config"
   (cd "$repo" && node scripts/devnet-setup.mjs pool && node scripts/devnet-setup.mjs market && node scripts/devnet-setup.mjs treasury) > "$WORK/logs/setup.log"
+  # the data-only path of the scenario (DESIGN.md §3.12): the stand-in standard in force here, for the backend and the checker
+  export DATA_PROGRAM=$(solana-keygen pubkey "$KEYS/demo.json") STANDARDS_FILE=$repo/checker/corpus/standards.json LPM_STANDARDS=$repo/checker/corpus/standards.json
 else
   export KEYS=${KEYS:-$HOME/.config/lean-proof-market/devnet} RPC=${RPC:-https://api.devnet.solana.com}
   export DEPLOYER=${DEPLOYER:-$HOME/.config/lean-proof-market/devnet-deployer.json}

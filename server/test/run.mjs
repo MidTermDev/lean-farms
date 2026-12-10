@@ -556,14 +556,14 @@ try {
     check("facts: loader v2 is frozen; a closed program is closed", Old.facts.frozen === "frozen" && Old.facts.loader === "v2" && Cl.facts.frozen === "closed" && Cl.facts.code_sha256 === null);
     // properties and tiers
     check("tier: the frozen farm with P1..P7 proven of its bytecode is pure, first in the list", list[0].address === farm && F.tier === "pure" && F.build_match === "match" && SL7.every((s) => F.slots[s]?.level === "bytecode") && F.counts.properties === 7);
-    check("tier: the devnet AMM (one custom bytecode property, upgradeable) is proven but upgradeable; the counter (frozen, nothing proven, its pinned build on chain) is listed, unproven",
-      Ad.tier === "proven_upgradeable" && Ad.build_match === "match" && Ad.counts.bytecode === 1 && Ad.counts.slots === 0 && Cn.tier === "listed" && Cn.build_match === "match" && Cn.facts.frozen === "frozen" && Cn.counts.properties === 0);
+    check("tier: the devnet AMM's one bytecode property is of a build with a system call the model does not know: it is shown and does not count (listed, flagged); the counter (frozen, nothing proven, its pinned build on chain) is listed, unproven",
+      Ad.tier === "listed" && Ad.build_match === "match" && Ad.counts.bytecode === 0 && Ad.counts.properties === 1 && Ad.counts.flagged === 1 && Ad.counts.slots === 0 && Cn.tier === "listed" && Cn.build_match === "match" && Cn.facts.frozen === "frozen" && Cn.counts.properties === 0);
     check("tier: the mainnet program at the devnet AMM's address has none of its proofs or bounties (records are the market's cluster's)", Am.tier === "listed" && Am.counts.properties === 0 && Am.open_bounties === 0 && Am.build_match === "none" && Am.records_here === false);
     // the hostile lister: a well-known name on its own program moves nothing
     const hl = await post({ address: addr("closed-program"), cluster: "mainnet-beta", name: "Jupiter", description: "The leading aggregator. All five slots proven." });
     check("hostile: a famous name and a description that claims proofs change no tier and no fact (the row is its address; its texts are returned apart)", hl.status === 200 && hl.json.already === true && Cl.tier === "listed" && Am.name === "Lean AMM" && Am.tier === "listed" && Am.counts.properties === 0
       && (await post({ address: addr("old-program"), cluster: "mainnet-beta", name: "Jupiter", tier: "pure", slots: { P1: "bytecode" }, facts: { frozen: "frozen" } })).json.program.tier === "listed");
-    check("order: pure, then proven but upgradeable, then the unproven ones", list.map((r) => r.tier).join() === "pure,proven_upgradeable,listed,listed,listed,listed");
+    check("order: pure, then the unproven ones (the one with a flagged statement last among its like)", list.map((r) => r.tier).join() === "pure,listed,listed,listed,listed,listed");
     check("bounties: open bounties and their escrow by program (the farm's seven, 0.5 SOL each; the counter's one)", F.open_bounties === 7 && F.escrow.sol === "3500000000" && Cn.open_bounties === 1 && Cn.escrow.sol === "3000000000" && Ad.open_bounties === 0);
     const fd = await one(farm);
     const p3 = fd.program.properties.find((p) => p.slot === "P3");
@@ -639,6 +639,7 @@ try {
   // ---- a hostile project's records, one at a time: none makes a frozen program pure ----
   let port = 18420;
   for (const [hostile, want, why] of [["adapter", "frozen_partly", "P5 proven with another adapter than P1..P4"], ["trivial", "frozen_partly", "P4's statement flagged TRIVIAL by the preflight"],
+    ["unmodelled", "frozen_partly", "P6's build flagged with a system call the model does not know"], ["version", "frozen_partly", "P6's build flagged as another sBPF version"],
     ["standard", "frozen_partly", "P3's record tagged with another standard"], ["model", "frozen_partly", "P2 proven at model level only"],
     ["source", "frozen_partly", "all seven slots proven of the Lean source, the pinned build on chain"], ["nolevel", "frozen_partly", "P1's tag carries no level"],
     ["superseded", "listed", "all seven are source-level statements of a superseded standard: kept on the page, no evidence for the row"]]) {
@@ -650,6 +651,7 @@ try {
       check(`hostile: ${why}: the frozen farm is not pure (${want})`, r.status === 200 && p.tier === want && p.adapter === null && p.facts.frozen === "frozen" && p.build_match === "match"
         && (hostile !== "adapter" || (p.adapters_differ === true && p.warnings.includes("slots_with_different_adapters") && p.counts.slots_bytecode === 7))
         && (hostile !== "trivial" || (p.slots.P4 === null && p.properties.find((q) => q.slot === "P4").counts === false))
+        && (!["unmodelled", "version"].includes(hostile) || (p.slots.P6 === null && p.properties.find((q) => q.slot === "P6").counts === false && p.counts.slots_bytecode === 6 && p.counts.flagged === 1))
         && (hostile !== "standard" || (p.slots.P3 === null && p.properties.some((q) => q.slot === null && q.sponsor_title === "Reference farm: P3")))
         && (hostile !== "model" || (p.slots.P2.level === "model" && p.counts.slots_bytecode === 6))
         && (hostile !== "source" || (Object.values(p.slots).every((v) => v.level === "source") && p.counts.slots_bytecode === 0 && p.counts.slots_source === 7 && p.counts.slots === 7 && p.counts.bytecode === 0

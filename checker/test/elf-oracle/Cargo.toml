@@ -1,0 +1,14 @@
+[package]
+name = "elf-oracle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# What Agave's own loader makes of a program file: solana-sbpf (the virtual machine Agave runs), its loader for
+# sBPF v3 and nothing else enabled. `elf-oracle FILE...` prints one JSON line a file: refused, or the sha256 and
+# length of the instruction bytes and of the read-only bytes it loaded, and the entry. checker/test/elf.mjs holds
+# checker/elf.mjs to it (checker/test/fixtures/elf-oracle.json is this program's output, kept for machines
+# without cargo). Built with `cargo build --release` here; not part of the checker.
+[dependencies]
+solana-sbpf = { version = "=0.24.0", default-features = false }
+sha2 = "0.10"

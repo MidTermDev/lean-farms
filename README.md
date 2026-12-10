@@ -104,7 +104,9 @@ node scripts/lf-prove.mjs export MyProject My.Module --standard farm-safety-v1.4
 
 # 4. run exactly what the checker will run (the binding program, Lean's kernel, nanoda; its limits)
 node scripts/lf-prove.mjs verify upload.ndjson.gz --project MyProject --standard farm-safety-v1.4
-#    add --docker to run it inside the checker's own sandbox (needs Docker and the environment image)
+#    add --docker to run it inside the checker's own sandbox (needs Docker and the environment image). The checker's
+#    second kernel is nanoda 0.4.33; the Lean release ships 0.4.17, and verify says which one it ran (NANODA=<path>
+#    names a newer build of github.com/ammkrn/nanoda_lib)
 
 # 5. commit and upload, as for any bounty: the commitment is over the upload's bytes
 node scripts/lf-prove.mjs commitment upload.ndjson.gz <bounty> <payee>     # what Submit carries
@@ -121,6 +123,8 @@ What to know before you upload:
 * The first time, the tool makes the standard's *trusted table* from your own environment (about two minutes) and
   stops unless its hash is the one pinned in `checker/standards.json`. If it stops, your project is not built with
   the pinned Lean and kit, or its copy of the standard was changed.
+* The program must be one the model describes: sBPF version 3, loaded by the chain's strict loader exactly as the
+  checker decodes it, calling only system calls the kit's model knows. `init` and `statement` refuse any other.
 * Everything the *statement* depends on must be the pinned definitions: the slot, `ofBuild`, the decoding of the
   bytes, Lean's core and the kit under their own names. Only your adapter (any closed term of the adapter's type)
   and your proof are yours. The adapter may not read an `opaque` constant or a `partial` function; the only axioms
@@ -144,7 +148,10 @@ node server/test/run.mjs       # the backend on a fixture chain: the allow-list,
 node server/test/farms.mjs     # the reference farm on two clusters: the relay's rule, mainnet through the relay, lists and positions
 node checker/test/api.mjs      # the checker's two processes against a mock backend: the allow-list, standard statements and their level, the data-only path
 node checker/test/bind.mjs     # the binding program on real and crafted exports: every attack of DESIGN.md §3.12 refused (no Docker, no Lean)
+node checker/test/elf.mjs      # the strict decoder of a program's bytes against Agave's own loader (solana-sbpf), on real and mutated files
 node checker/test/data.mjs     # the data-only path through the sandbox, both kernels and the signer (--farm DIR: the farm's seven exports)
+node checker/test/refuse.mjs   # attack files through the binding program and both kernels in the sandbox: which layer refuses each (--real: the checker's own limits)
+node web/test/data.mjs         # the app's forms for a standard slot and an export upload, in a headless browser
 node server/test/data.mjs      # the backend's side of it: descriptors, export uploads, bounds, the directory
 checker/test/isolation.sh      # what the sandbox blocks
 node checker/test/corpus.mjs   # every honest and malicious case through the real pipeline

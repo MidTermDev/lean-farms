@@ -101,8 +101,16 @@ export async function read(path, { norm = null, maxBytes = LIMITS.bytes, maxLine
     const k = key(names.hash(d.name));
     if (decls.has(k)) refuse(`declared twice: ${show(d.name)}`);
     if (decls.size >= LIMITS.decls) refuse('too many declarations');
-    decls.set(k, d); order.push(d);
+    decls.set(k, d); order.push(d); declared.add(d.name);
   };
+  // Declarations come in dependency order, as the exporter writes them: when a declaration record ends, every
+  // constant its expressions (and those written since the record before it) mention is declared, by an earlier
+  // record or by this one (a type and its constructors and recursors mention each other inside one record).
+  // nanoda checks a file in the order it is written and stops on a use before the declaration; Lean's replay
+  // sorts by dependency itself: here such a file is refused, so that the two are never asked.
+  const declared = new Set(), pending = new Set();
+  const mention = (n) => { use(n); if (!declared.has(n)) pending.add(n); };
+  const inOrder = () => { for (const n of pending) { if (declared.has(n)) pending.delete(n); else refuse(`used before it is declared: ${show(n)}`); } };
   const show = (i) => nameString(names, nameText, i);
   const safeDecl = (o, what) => { if (bool(o.isUnsafe, `${what}.isUnsafe`)) refuse(`an unsafe declaration: ${show(o.name)}`); };
   // one declaration record: checks, hash, normal form of its fields (returned as a JSON fragment)
@@ -168,7 +176,7 @@ export async function read(path, { norm = null, maxBytes = LIMITS.bytes, maxLine
       if ('const' in o) {
         const d = o.const; if (!keysAre(d, ['name', 'us']) || !Array.isArray(d.us) || d.us.length > 256) refuse('const: {name, us}');
         realName(d.name, 'const'); d.us.forEach((u) => lv(u, 'const'));
-        use(d.name);
+        mention(d.name);
         exprs.push(sha(TAG.const, names.hash(d.name), ...d.us.map((u) => levels.hash(u))), K.const, d.name, d.us.length, 0, 0);
         return emit(`{"const":{"name":${d.name},"us":[${d.us.join(',')}]},"ie":${i}}`);
       }
@@ -189,7 +197,7 @@ export async function read(path, { norm = null, maxBytes = LIMITS.bytes, maxLine
       }
       if ('proj' in o) {
         const d = o.proj; if (!keysAre(d, ['idx', 'struct', 'typeName'])) refuse('proj: {typeName, idx, struct}');
-        realName(d.typeName, 'proj'); num(d.idx, 'proj.idx'); ex(d.struct, 'proj'); use(d.typeName);
+        realName(d.typeName, 'proj'); num(d.idx, 'proj.idx'); ex(d.struct, 'proj'); mention(d.typeName);
         exprs.push(sha(TAG.proj, names.hash(d.typeName), exprs.hash(d.struct), String(d.idx)), K.proj, d.typeName, d.struct, d.idx, loose(d.struct));
         return emit(`{"ie":${i},"proj":{"idx":${d.idx},"struct":${d.struct},"typeName":${d.typeName}}}`);
       }
@@ -211,7 +219,7 @@ export async function read(path, { norm = null, maxBytes = LIMITS.bytes, maxLine
     const H = (i) => hx(exprs.hash(i)), N = (i) => hx(names.hash(i));
     if (kind === 'axiom') {
       const lps = common(['isUnsafe', 'levelParams', 'name', 'type']); safeDecl(d, kind);
-      declare({ kind, name: d.name, lps, type: d.type, hash: declHash([kind, N(d.name), hNames(lps), H(d.type)]) });
+      declare({ kind, name: d.name, lps, type: d.type, hash: declHash([kind, N(d.name), hNames(lps), H(d.type)]) }); inOrder();
       return emit(`{"axiom":{"isUnsafe":false,"levelParams":[${lps.join(',')}],"name":${d.name},"type":${d.type}}}`);
     }
     if (kind === 'def') {
@@ -222,25 +230,25 @@ export async function read(path, { norm = null, maxBytes = LIMITS.bytes, maxLine
       else if (keysAre(d.hints, ['regular']) && isIdx(d.hints.regular) && d.hints.regular < 2 ** 32) hints = `{"regular":${d.hints.regular}}`;
       else refuse('def.hints');
       const all = nameList(d.all, 'def.all');
-      declare({ kind, name: d.name, lps, type: d.type, value: d.value, all, hash: declHash([kind, N(d.name), hNames(lps), H(d.type), H(d.value), hints, hNames(all)]) });
+      declare({ kind, name: d.name, lps, type: d.type, value: d.value, all, hash: declHash([kind, N(d.name), hNames(lps), H(d.type), H(d.value), hints, hNames(all)]) }); inOrder();
       return emit(`{"def":{"all":[${all.join(',')}],"hints":${hints},"levelParams":[${lps.join(',')}],"name":${d.name},"safety":"safe","type":${d.type},"value":${d.value}}}`);
     }
     if (kind === 'thm') {
       const lps = common(['all', 'levelParams', 'name', 'type', 'value']); closedValue();
       const all = nameList(d.all, 'thm.all');
-      declare({ kind, name: d.name, lps, type: d.type, value: d.value, all, hash: declHash([kind, N(d.name), hNames(lps), H(d.type), H(d.value), hNames(all)]) });
+      declare({ kind, name: d.name, lps, type: d.type, value: d.value, all, hash: declHash([kind, N(d.name), hNames(lps), H(d.type), H(d.value), hNames(all)]) }); inOrder();
       return emit(`{"thm":{"all":[${all.join(',')}],"levelParams":[${lps.join(',')}],"name":${d.name},"type":${d.type},"value":${d.value}}}`);
     }
     if (kind === 'opaque') {
       const lps = common(['all', 'isUnsafe', 'levelParams', 'name', 'type', 'value']); closedValue(); safeDecl(d, kind);
       const all = nameList(d.all, 'opaque.all');
-      declare({ kind, name: d.name, lps, type: d.type, value: d.value, all, hash: declHash([kind, N(d.name), hNames(lps), H(d.type), H(d.value), hNames(all)]) });
+      declare({ kind, name: d.name, lps, type: d.type, value: d.value, all, hash: declHash([kind, N(d.name), hNames(lps), H(d.type), H(d.value), hNames(all)]) }); inOrder();
       return emit(`{"opaque":{"all":[${all.join(',')}],"isUnsafe":false,"levelParams":[${lps.join(',')}],"name":${d.name},"type":${d.type},"value":${d.value}}}`);
     }
     if (kind === 'quot') {
       const lps = common(['kind', 'levelParams', 'name', 'type']);
       if (!['type', 'ctor', 'lift', 'ind'].includes(d.kind)) refuse('quot.kind');
-      declare({ kind, name: d.name, lps, type: d.type, hash: declHash([kind, N(d.name), hNames(lps), H(d.type), d.kind]) });
+      declare({ kind, name: d.name, lps, type: d.type, hash: declHash([kind, N(d.name), hNames(lps), H(d.type), d.kind]) }); inOrder();
       return emit(`{"quot":{"kind":"${d.kind}","levelParams":[${lps.join(',')}],"name":${d.name},"type":${d.type}}}`);
     }
     if (kind === 'inductive') {
@@ -285,7 +293,7 @@ export async function read(path, { norm = null, maxBytes = LIMITS.bytes, maxLine
       for (const x of d.types) if (!same(x.all, B) || !same(x.ctors, d.ctors.filter((c) => c.induct === x.name).map((c) => c.name))) refuse(`an inductive block that is not self-contained: ${show(x.name)}`);
       for (const c of d.ctors) if (!B.includes(c.induct)) refuse(`a constructor of a type outside its block: ${show(c.name)}`);
       for (const r of d.recs) if (!same(r.all, B)) refuse(`a recursor of types outside its block: ${show(r.name)}`);
-      block.forEach(declare);
+      block.forEach(declare); inOrder();
       return emit(`{"inductive":{"ctors":[${ctors.join(',')}],"recs":[${recs.join(',')}],"types":[${types.join(',')}]}}`);
     }
     refuse(`unknown record (${String(kind).slice(0, 24)})`);
@@ -351,6 +359,16 @@ export function loadTable(path) {
 function closed(x) {
   for (let i = 1; i < x.names.n; i++) if (x.used[i] && !x.decls.has(key(x.names.hash(i)))) refuse(`not declared in the export: ${x.show(i)}`);
 }
+/** An expression is written once: no two records have one structural hash (the exporter keeps a table of them, up
+ * to the names and kinds of binders, which is this hash's notion too: none of the 13.8 million expressions of the
+ * pinned environment's export repeats). nanoda's reader stops on a repeated expression and Lean's takes it; here
+ * it is refused, so that the two are never asked. Sorted indices, not a set: an export has millions. */
+function expressionsOnce(x) {
+  const n = x.exprs.n, h = x.exprs.h, idx = new Uint32Array(n);
+  for (let i = 0; i < n; i++) idx[i] = i;
+  idx.sort((a, b) => h.compare(h, 32 * b, 32 * b + 32, 32 * a, 32 * a + 32));
+  for (let i = 1; i < n; i++) if (h.compare(h, 32 * idx[i], 32 * idx[i] + 32, 32 * idx[i - 1], 32 * idx[i - 1] + 32) === 0) refuse(`an expression written twice (records ${Math.min(idx[i], idx[i - 1])} and ${Math.max(idx[i], idx[i - 1])})`);
+}
 /** The table of one of our own exports. With `base`, only what `base` lacks; what both have must agree. */
 export function tableOf(x, base = null) {
   closed(x);
@@ -373,6 +391,7 @@ function fileRules(x, tables) {
   const [trusted] = tables;
   if (x.meta !== trusted.meta) refuse(`exported by another toolchain than the pinned one (${x.meta.slice(0, 200)})`);
   closed(x);
+  expressionsOnce(x);
   const axioms = new Set(AXIOMS.map((a) => key(nameHashOf(a)))), special = new Set(SPECIAL.map((n) => key(nameHashOf(dotted(n)))));
   for (const n of NATIVE) if (x.decls.has(key(nameHashOf(dotted(n))))) refuse(`depends on ${n} (native evaluation)`);
   let strangers = 0;

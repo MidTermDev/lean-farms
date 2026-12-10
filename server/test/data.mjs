@@ -8,7 +8,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { gzipSync } from "node:zlib";
 import * as M from "../../web/src/market.js";
-import { descriptorHash, descriptorText } from "../../web/src/standard.js";
+import { descriptor, descriptorHash, descriptorText } from "../../web/src/standard.js";
 import { CHECK_KEYS_STD, PREFLIGHT_KEYS_STD, PREFLIGHT_KEYS, api as checkerApi } from "../../checker/common.mjs";
 import { encodeBounty } from "./encode.mjs";
 import { boot, seed, api, auth, TOKEN } from "./harness.mjs";
@@ -27,15 +27,18 @@ const TRUSTED = "7a".repeat(32);
 const stds = JSON.parse(readFileSync(new URL("./standards.json", import.meta.url), "utf8")), STD = Object.keys(stds)[0];
 stds[STD].data = { trusted: TRUSTED };
 writeFileSync(path.join(scratch, "standards.json"), JSON.stringify(stds));
-const ENVN = "lean-4.36.0-kit-0.2.0";
+// two environments, as the checker has them: the first for packages, the second (marked `data`) for this path
+const ENVN = "lean-4.36.0-kit-0.2.0-nanoda-0.4.33", DATA_ENV_HASH = "9c".repeat(32);
+writeFileSync(path.join(scratch, "envs.json"), JSON.stringify([{ name: "lean-4.36.0-kit-0.2.0", digest: `sha256:${ENV_HASH}` }, { name: ENVN, digest: `sha256:${DATA_ENV_HASH}`, data: true }]));
+const BENV = { PROGRAMS_REFRESH: "1", PROGRAMS_TICK: "150", ALLOW_LIST: "", STANDARDS_FILE: path.join(scratch, "standards.json"), ENVS_FILE: path.join(scratch, "envs.json"), EXPORT_MAX_GZ: "300000", DATA_QUEUE_MAX: "3", DATA_BACKOFF: "3", DATA_PREFLIGHTS_MAX: "3" };
 
-const h = await boot({ port: 18470, reveal: 7200, env: { ALLOW_LIST: "", STANDARDS_FILE: path.join(scratch, "standards.json"), EXPORT_MAX_GZ: "300000", DATA_QUEUE_MAX: "3", DATA_BACKOFF: "3", DATA_PREFLIGHTS_MAX: "3" } });
+const h = await boot({ port: 18470, reveal: 7200, env: BENV });
 try {
   await seed(h).catch(() => {}); // (under the empty allow-list the seeded packages wait; the world's records are not posted)
   const A = checkerApi(h.base, TOKEN), T = Math.floor(Date.now() / 1000);
   const json = (b, ip = "198.51.100.7") => ({ method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": ip }, body: JSON.stringify(b) });
   const so = Buffer.concat([Buffer.from("\x7fELF a program for the data-only path "), Buffer.alloc(900, 7)]), prog = addr("data-program"), other = addr("data-other-program");
-  setProgram(h.w, prog, { so }); setProgram(h.w, other, { so: Buffer.concat([so, Buffer.from("x")]) });
+  setProgram(h.w, prog, { so, authority: addr("data-upgrade-authority") }); setProgram(h.w, other, { so: Buffer.concat([so, Buffer.from("x")]) });
   const code = digest(Buffer.concat([so, Buffer.alloc(300)]));
   const D = (o = {}) => ({ v: 1, kind: "standard-slot", standard: STD, trusted: TRUSTED, slot: "P3", cluster: "devnet", program: prog, code_sha256: code.sha256, code_length: code.length, adapter: "any", env: ENVN, ...o });
   const cfg = (await api(h, "/api/config")).json;
@@ -46,16 +49,31 @@ try {
   check("a statement about a program that is not listed is refused", (await st(D())).status === 400);
   for (const p of [prog, other]) await api(h, "/api/programs", json({ address: p, cluster: "devnet" }, "198.51.100.9"));
   const bad = [[{ ...D(), title: "safe" }, /fields are/], [D({ standard: "nope" }), /no standard/], [D({ trusted: "00".repeat(32) }), /trusted: the table pinned/], [D({ slot: "P9" }), /slot:/],
-    [D({ env: "other-env" }), /env:/], [D({ adapter: "ANY" }), /adapter/], [D({ code_length: 0 }), /code_length/], [D({ cluster: "testnet" }), /cluster/], [D({ program: "x" }), /program/]];
+    [D({ env: "other-env" }), /env:/], [D({ env: "lean-4.36.0-kit-0.2.0" }), /env: a statement without a package names/], [D({ adapter: "ANY" }), /adapter/], [D({ code_length: 0 }), /code_length/], [D({ cluster: "testnet" }), /cluster/], [D({ program: "x" }), /program/]];
   const answers = []; for (const [d] of bad) answers.push(await st(d));
   check("descriptors with an unknown field, standard, table, slot, environment, adapter, length, cluster or program are refused", answers.every((r, i) => r.status === 400 && bad[i][1].test(r.json.error)), answers.map((r) => `${r.status} ${r.json?.error}`).join(" | "));
   check("only JSON is taken, and little of it", (await api(h, "/api/standard-statements", { method: "POST", headers: { "Content-Type": "text/plain" }, body: "{}" })).status === 415
     && (await api(h, "/api/standard-statements", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ x: "y".repeat(3000) }) })).status === 413);
-  const s1 = await st(D());
+  // ---- the descriptor's canonical form (web/src/standard.js): one hash however it was written ----
+  {
+    const d = D(), canon = descriptorText(d), throws = (x) => { try { descriptor(x); return false; } catch { return true; } };
+    const shuffled = Object.fromEntries(Object.entries(d).reverse());
+    check("canonical form: the key order of what is sent does not matter; the hash is over the one order", descriptorText(shuffled) === canon && descriptorHash(shuffled) === descriptorHash(d) && canon.startsWith('{"v":1,"kind":"standard-slot","standard":'));
+    check("canonical form: a number written otherwise (1.6e4 for 16000) is the same statement; a text, a fraction, a negative or an inexact number is refused",
+      descriptorHash(JSON.parse(canon.replace(`"code_length":${d.code_length}`, `"code_length":${(d.code_length / 100).toFixed(2)}e2`))) === descriptorHash(d)
+      && [String(d.code_length), d.code_length + 0.5, -1, 2 ** 53, null, [d.code_length]].every((v) => throws({ ...d, code_length: v })));
+    check("canonical form: look-alike and invisible characters, other cases of hex, and values of other types are refused, not normalised",
+      [{ slot: "P3" + String.fromCharCode(0x200b) }, { slot: String.fromCharCode(0x420) + "3" }, { standard: STD + " " }, { standard: STD.toUpperCase() === STD ? STD + "x" : STD.toUpperCase() + String.fromCharCode(0x301) }, { adapter: "AB".repeat(32) }, { code_sha256: d.code_sha256.toUpperCase() }, { trusted: TRUSTED + "0" },
+        { cluster: "Devnet" }, { program: d.program + " " }, { program: d.program.replace(/.$/, "0") }, { env: ENVN + String.fromCharCode(10) }, { v: 2 }, { kind: "standard" }, { v: "1" }, { adapter: 5 }, { slot: ["P3"] }, { extra: 1 }].every((o) => throws({ ...d, ...o })));
+    // a key given twice in the JSON that is sent: the parser keeps the last, and the hash is of what was kept
+    const twice = canon.replace('"slot":"P3"', '"slot":"P1","slot":"P3"');
+    check("canonical form: a key written twice is read once (the last), and the answer's hash is the canonical statement's", twice !== canon && descriptorHash(JSON.parse(twice)) === descriptorHash(d));
+  }
+  const s1 = await st(D(), "198.51.100.10");
   const hash = descriptorHash(D());
   check("a standard-slot statement is taken without a package: its hash is over the descriptor", s1.status === 200 && s1.json.statement_hash === hash && hash === H("lean-farms standard statement v1\n" + descriptorText(D())) && !!s1.json.job
-    && s1.json.post.build_hash === code.sha256 && s1.json.post.program_id === prog && s1.json.post.env_hash === ENV_HASH, JSON.stringify(s1.json));
-  check("posting it again changes nothing", (await st(D())).json.job === s1.json.job);
+    && s1.json.post.build_hash === code.sha256 && s1.json.post.program_id === prog && s1.json.post.env_hash === DATA_ENV_HASH, JSON.stringify(s1.json));
+  check("posting it again changes nothing", (await st(D(), "198.51.100.11")).json.job === s1.json.job);
   const sv = (await api(h, `/api/statements/${hash}`)).json;
   check("it is shown with its descriptor, no files, not waiting for the allow-list", sv.data?.slot === "P3" && sv.files.length === 0 && sv.waiting === null && sv.title === `P3 ${stds[STD].slots.P3.title}` && (await api(h, `/api/statements/${hash}/package`)).status === 404, JSON.stringify(sv).slice(0, 300));
   // (a job is handed out once per lease: what the signer was given is remembered here)
@@ -66,7 +84,7 @@ try {
   const more = []; for (const slot of ["P1", "P2", "P4"]) more.push(await st(D({ slot }), "198.51.100.8"));
   check("at most DATA_PREFLIGHTS_MAX statements wait for a preflight at once", more.map((r) => r.status).join() === "200,200,503", more.map((r) => r.status).join());
   // the signer's preflight record (the keys of a tagged preflight; the adapter is "any")
-  const pre = (d, o = {}) => h.ck.signRec(Object.fromEntries(PREFLIGHT_KEYS_STD.filter((k) => k !== "prev").map((k) => [k, ({ v: 1, kind: "preflight", cluster: "devnet", statement_hash: descriptorHash(d), env_hash: ENV_HASH, build_hash: d.code_sha256,
+  const pre = (d, o = {}) => h.ck.signRec(Object.fromEntries(PREFLIGHT_KEYS_STD.filter((k) => k !== "prev").map((k) => [k, ({ v: 1, kind: "preflight", cluster: "devnet", statement_hash: descriptorHash(d), env_hash: DATA_ENV_HASH, build_hash: d.code_sha256,
     program: d.program, x_s_sha256: H("built table"), kernel_print: "FarmSafety.P3 (FarmSafety.ofBuild Spec.Built.prog) <any adapter>", flags: ["ANY_ADAPTER"], sanity: { satisfiable: false, discriminates: false }, tools: { decode: "ok" },
     chain_match: "match", standard: d.standard, slot: d.slot, level: "bytecode", adapter: d.adapter, result: "ok", reason: "", started: T, finished: T + 5, checker_commit: "c0ffee1", ...o })[k]])));
   const postRec = (jobId, rec) => A.postResult(jobId, { record: JSON.parse(rec.text), verdict_hash: rec.hash, signature: rec.signature, checker: h.ck.key.publicKey });
@@ -78,8 +96,8 @@ try {
   const sponsor = addr("data-sponsor"), bounty = addr("bounty-data"), bountyX = addr("bounty-data-x");
   const mk = (b, d, programId, submissions) => {
     setAccount(h.w, b, { owner: h.market, lamports: BigInt(M.BOUNTY_RENT) + 1_000_000_000n, data: encodeBounty({ state: 1, kind: 0, submissions, config: h.config, sponsor, base: M.BOUNTY_RENT, expiry: T + 86400, grace: 604800, delay: 172800,
-      programId, buildHash: d.code_sha256, statementHash: descriptorHash(d), envHash: ENV_HASH }) });
-    addTx(h.w, { ixs: [M.post({ market: h.market, kind: M.SOL, sponsor, bounty: b, config: h.config, expiry: T + 86400, programId, buildHash: d.code_sha256, statementHash: descriptorHash(d), envHash: ENV_HASH })], payer: sponsor, time: T });
+      programId, buildHash: d.code_sha256, statementHash: descriptorHash(d), envHash: DATA_ENV_HASH }) });
+    addTx(h.w, { ixs: [M.post({ market: h.market, kind: M.SOL, sponsor, bounty: b, config: h.config, expiry: T + 86400, programId, buildHash: d.code_sha256, statementHash: descriptorHash(d), envHash: DATA_ENV_HASH })], payer: sponsor, time: T });
   };
   mk(bounty, D(), prog, 6);
   const exp = (name) => gzipSync(Buffer.from(`{"meta":"a stand-in for an export"}\n${name}\n`));
@@ -113,7 +131,7 @@ try {
   const jobOf = (i) => jobs.find((j) => j.index === i);
   const ADAPTER = "ad".repeat(32), text = Buffer.from("Demo.adapter\n\ndef Demo.adapter : FarmSafety.Adapter :=\n  FarmSafety.Adapter.mk 1\n"), log = Buffer.from("## bind (rc 0)\n## leanchecker\nLean default kernel accepts the solution\n");
   const fields = (index, upload, result, o = {}) => (Object.fromEntries(CHECK_KEYS_STD.filter((k) => k !== "prev").map((k) => [k, ({ v: 1, kind: "check", cluster: "devnet", market: h.market, config: h.config, bounty, index,
-    commitment: M.hex(M.commitment(bounty, payees[index], H(upload))), payee: payees[index], archive_sha256: H(upload), statement_hash: hash, env_hash: ENV_HASH, build_hash: code.sha256, result, reason: result === "accepted" ? "" : "bind: an axiom other than propext, Classical.choice and Quot.sound: sorryAx",
+    commitment: M.hex(M.commitment(bounty, payees[index], H(upload))), payee: payees[index], archive_sha256: H(upload), statement_hash: hash, env_hash: DATA_ENV_HASH, build_hash: code.sha256, result, reason: result === "accepted" ? "" : "bind: an axiom other than propext, Classical.choice and Quot.sound: sorryAx",
     tools: { bind: result === "accepted" ? "accept" : "reject", leanchecker: result === "accepted" ? "accept" : "", nanoda: result === "accepted" ? "accept" : "" }, standard: STD, slot: result === "accepted" ? "P3" : "", level: result === "accepted" ? "bytecode" : "",
     adapter: result === "accepted" ? ADAPTER : "", adapter_text_sha256: result === "accepted" ? H(text) : "", export_sha256: H("normal form"), log_sha256: H(log), started: T, finished: T + 60, checker_commit: "c0ffee1", ...o })[k]])));
   const rec = (...a) => h.ck.signRec(fields(...a));
@@ -124,6 +142,21 @@ try {
   await postRec(jobOf(1).id, rec(1, e1, "accepted"));
   const v0 = await sub(bounty, 0), v1 = await sub(bounty, 1);
   check("a refused export shows its reason; an accepted one its slot and adapter", v0.status === "rejected" && /sorryAx/.test(v0.verdict.reason) && v1.status === "accepted" && v1.verdict.slot === "P3" && v1.verdict.adapter === ADAPTER && v1.verdict.adapter_text_sha256 === H(text), JSON.stringify([v0, v1]).slice(0, 500));
+  // ---- a record replayed: for another job, another bounty, another cluster, another upload ----
+  {
+    const post = (jobId, obj) => api(h, `/internal/jobs/${jobId}/result`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(obj) });
+    const again = JSON.parse((await api(h, `/api/bounties/${bounty}`)).json.verdicts.find((v) => v.index === 1).record), sig = (await api(h, `/api/bounties/${bounty}`)).json.verdicts.find((v) => v.index === 1).signature;
+    const j3 = jobOf(3);
+    const r1 = await post(j3.id, { record: again, signature: sig, checker: h.ck.key.publicKey });
+    const count = async () => (await api(h, "/api/verdicts?limit=1")).json.total;
+    const n0 = await count();
+    // (a record already stored is answered as a duplicate and changes nothing: index 3 stays unresolved)
+    check("replay: the accepted record of one submission sent as the result of another's job stores nothing and resolves nothing", (r1.status === 200 ? r1.json.duplicate === true : r1.status === 400) && (await sub(bounty, 3)).status !== "accepted" && (await count()) === n0, `${r1.status} ${r1.text}`);
+    // forged variants need the checker's key: a record signed by the checker for another bounty, cluster or upload is refused for this job
+    const variant = async (o) => { const f = fields(3, e3, "accepted", o); const text = JSON.stringify({ ...f, prev: (await api(h, "/api/verdicts?limit=1")).json.last }); const hh = createHash("sha256").update(text).digest(); const { signedBytes } = await import("../chain.mjs"); return post(j3.id, { record: JSON.parse(text), signature: h.ck.key.sign(signedBytes(hh)).toString("hex"), checker: h.ck.key.publicKey }); };
+    const vs = [await variant({ bounty: bountyX }), await variant({ cluster: "mainnet-beta" }), await variant({ index: 1 }), await variant({ archive_sha256: H(e1) }), await variant({ market: addr("another-market") }), await variant({ config: addr("another-config") })];
+    check("replay: a record the checker signed about another bounty, cluster, index, upload, market or config is not taken for this job", vs.every((r) => r.status === 400) && (await count()) === n0, vs.map((r) => `${r.status} ${r.json?.error}`).join(" | "));
+  }
   check("the adapter's rendering and the log are served by hash, as text", (await api(h, `/api/adapters/${H(text)}`)).text === text.toString() && (await api(h, `/api/logs/${H(log)}`)).text === log.toString() && (await api(h, `/api/adapters/${H(log)}`)).status === 404);
   check("a refused export's bytes are not kept; an accepted one's are", (await api(h, `/internal/files/${H(e0)}`, { headers: auth })).status === 404 && (await api(h, `/internal/files/${H(e1)}`, { headers: auth })).status === 200);
   // the wait after a refusal: w1's export for index 2 (still inside the reveal window) is refused until it is over
@@ -149,11 +182,22 @@ try {
   check("hostile: a bounty that names another program than its statement does: no property on that program's row", rx.status === 200 && !!jx && orow.properties.length === 0 && orow.tier === "listed", JSON.stringify(orow.properties).slice(0, 300));
   // a restart keeps all of it
   h.child.kill(); await sleep(300);
-  const h2 = await boot({ port: 18471, world: h, dataDir: h.data, env: { ALLOW_LIST: "", STANDARDS_FILE: path.join(scratch, "standards.json"), EXPORT_MAX_GZ: "300000", DATA_QUEUE_MAX: "3", DATA_BACKOFF: "3", DATA_PREFLIGHTS_MAX: "3" } });
+  const h2 = await boot({ port: 18471, world: h, dataDir: h.data, env: BENV });
   try {
     const p2 = (await api(h2, `/api/programs/${prog}?cluster=devnet`)).json.program, s2 = (await api(h2, `/api/bounties/${bounty}`)).json.submission_list;
     check("restart: the statement, the uploads, the records and the row come back from the volume", (await api(h2, `/api/statements/${hash}`)).json.data?.slot === "P3" && s2[0].status === "rejected" && s2[1].status === "accepted" && ["revealed", "checking"].includes(s2[2].status)
       && p2.slots.P3?.level === "bytecode" && (await api(h2, `/api/adapters/${H(text)}`)).status === 200, JSON.stringify(s2.map((x) => x.status)));
+    // ---- the program is upgradeable, and is swapped after the proof was checked ----
+    check("before the swap: proven, upgradeable (never above the third tier), the slot counted", p2.tier === "proven_upgradeable" && p2.facts.frozen === "upgradeable" && p2.properties.find((x) => x.statement_hash === hash).counts === true);
+    setProgram(h.w, prog, { so: Buffer.concat([so, Buffer.from(" with a drain")]), authority: addr("data-upgrade-authority"), slot: 300_700_000 });
+    let p3 = null;
+    for (let i = 0; i < 80; i++) { p3 = (await api(h2, `/api/programs/${prog}?cluster=devnet`)).json.program; if (p3.facts.last_deploy_slot === 300_700_000) break; await sleep(200); }
+    const pr3 = p3.properties.find((x) => x.statement_hash === hash);
+    check("swapped after checking: at the next reading the code is other code, the slot is stale and counts for nothing, the row is listed, unproven", p3.facts.last_deploy_slot === 300_700_000 && p3.facts.code_sha256 !== code.sha256 && pr3.build === "stale" && pr3.counts === false
+      && p3.slots.P3 === null && p3.tier === "listed" && p3.build_match === "stale", JSON.stringify({ tier: p3.tier, build: pr3.build, slot: p3.slots.P3, bm: p3.build_match }));
+    // and a new statement about the swapped code is another statement (another hash), with no proof
+    const d3 = D({ code_sha256: p3.facts.code_sha256, code_length: p3.facts.code_length });
+    check("the swapped code needs a statement of its own: another hash, nothing proven", descriptorHash(d3) !== hash);
   } finally { h2.stop(); }
 } finally { h.stop(); }
 void PREFLIGHT_KEYS; void archiveOf;

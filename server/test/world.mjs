@@ -203,7 +203,7 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000), { farm = fal
     // standard the one in force replaced)
     ...(name.startsWith("farm") && { standard: hostile === "standard" && name === "farmP3" ? "farm-safety-v0" : "farm-safety-v1", slot: name.slice(4),
       ...(hostile === "adapter" && name === "farmP5" && { adapter: "b".repeat(64) }), ...(hostile === "source" && { level: "source" }), ...(hostile === "nolevel" && name === "farmP1" && { level: null }), ...(hostile === "superseded" && { standard: "farm-safety-v0", level: "source" }) }),
-    ...(hostile === "trivial" && name === "farmP4" && { flags: ["TRIVIAL"] }), ...(hostile === "model" && name === "farmP2" && { flags: ["MODEL_LEVEL"] }), t: preflightT }) });
+    ...(hostile === "trivial" && name === "farmP4" && { flags: ["TRIVIAL"] }), ...(hostile === "unmodelled" && name === "farmP6" && { flags: ["UNMODELLED_SYSCALL:0xdeadbeef"] }), ...(hostile === "version" && name === "farmP6" && { flags: ["NOT_SBPF_V3:0"] }), ...(hostile === "model" && name === "farmP2" && { flags: ["MODEL_LEVEL"] }), t: preflightT }) });
 
   const post = (name, { kind = M.SOL, sp = sponsor, time, reward, refundTo, vault, bump = 0, expiry }) => {
     const b = B[name], p = pk[name];

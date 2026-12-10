@@ -32,6 +32,7 @@ import * as C from '../checker/common.mjs';
 import * as Std from '../checker/standards.mjs';
 import { descriptor, descriptorHash, descriptorText } from '../web/src/standard.js';
 import { readProgram, digest } from '../server/programdata.mjs';
+import * as Elf from '../checker/elf.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..'), BIND = join(root, 'checker', 'inside', 'bind.mjs');
 const die = (m) => { console.error(`lf-prove: ${m}`); process.exit(1); };
@@ -97,9 +98,14 @@ try {
     const project = resolve(args[0] ?? die('init PROJECT')), s = std(opt.standard);
     cpSync(join(stdDir(opt.standard), 'Bounty'), join(project, 'Bounty'), { recursive: true });
     const code = await codeOf(), tmp = join(cache(project), 'program.so');
+    // the checker's own strict check and decoding (checker/elf.mjs): a program it refuses has no data-only statement
+    const m = Elf.modelled(code);
+    if (!m.ok) die(m.reason);
     writeFileSync(tmp, code);
+    // the kit's generator writes the definition and its lemmas; the definition must be the checker's, to the letter
     const g = spawnSync(process.execPath, [specGen(project), tmp, 'prog'], { encoding: 'utf8', maxBuffer: 1 << 30 });
-    if (g.status !== 0) die(`the decoder refuses these bytes: ${g.stderr.slice(0, 300)}`);
+    if (g.status !== 0) die(`the kit's generator refuses these bytes: ${g.stderr.slice(0, 300)}`);
+    if (Elf.defOf(g.stdout) !== Elf.builtLean(m.decode)) die('the kit\'s generator and the checker\'s decoder do not write the same definition for these bytes: the kit in this project is not the pinned one');
     writeFileSync(join(project, 'Bounty', 'Built.lean'), g.stdout.replace(basename(tmp), 'program.so'));
     const dg = digest(code), prog = s.build.of ? `(${s.build.of} ${s.build.const})` : s.build.const;
     console.log(`${Object.keys(s.files).length} files of ${opt.standard} and Bounty/Built.lean (the decoding of ${dg.length} bytes, sha256 ${dg.sha256}) are in ${project}.`);
@@ -131,6 +137,9 @@ try {
     if (opt.docker) {
       // the checker's own code and sandbox; the tables are made in the sandbox too (kept under the project)
       process.env.LPM_STATE = process.env.LPM_STATE || join(cache(project), 'state');
+      // the data environment's image (envs.json: the one marked `data`), by its digest
+      const denv = JSON.parse(readFileSync(join(root, 'checker', 'envs.json'), 'utf8')).find((e) => e.data);
+      if (denv && !process.env.LPM_IMAGE) process.env.LPM_IMAGE = denv.digest;
       const so = join(cache(project), 'program.so');
       const r = Data.checkExport(id, upload, { built: existsSync(so) ? Data.builtTable(id, readFileSync(so)) : null, allowSource: !!process.env.LF_ALLOW_SOURCE });
       console.log(r.log); console.log(JSON.stringify({ result: r.result, reason: r.reason, tools: r.tools, slot: r.bound?.slot, level: r.bound?.level, adapter: r.bound?.adapter }));
@@ -145,10 +154,16 @@ try {
     if (lc !== 0) { console.log(`leanchecker: refused (exit ${lc}${lc === 152 || lc === 137 ? ': its CPU limit' : ''})`); console.log('verdict: rejected'); process.exit(1); }
     const cfg = join(cache(project), 'nanoda.json');
     writeFileSync(cfg, JSON.stringify({ export_file_path: norm, permitted_axioms: ['propext', 'Classical.choice', 'Quot.sound'], unpermitted_axiom_hard_error: true, nat_extension: true, string_extension: true, pp_declars: [], pp_to_stdout: false, print_success_message: true }));
-    const nd = lake(project, ['env', 'nanoda_bin', cfg], { limit: L.kernelCpu });
+    // the checker's second kernel is nanoda 0.4.33 or later (its data environment); the Lean release ships 0.4.17.
+    // NANODA names another nanoda_bin (built from github.com/ammkrn/nanoda_lib); --docker runs the checker's own.
+    const nanoda = process.env.NANODA || 'nanoda_bin';
+    const ver = /nanoda_bin (\d+)\.(\d+)\.(\d+)/.exec(spawnSync('bash', ['-c', 'lake env "$0" --help 2>/dev/null | head -n 1', nanoda], { cwd: project, encoding: 'utf8' }).stdout || '');
+    const old = !ver || Number(ver[1]) * 1e6 + Number(ver[2]) * 1e3 + Number(ver[3]) < 4033;
+    const nd = lake(project, ['env', nanoda, cfg], { limit: L.kernelCpu });
     rmSync(norm, { force: true });
     if (nd !== 0) { console.log(`nanoda: refused (exit ${nd})`); console.log('verdict: rejected'); process.exit(1); }
-    console.log(`verdict: accepted (slot ${b.json.slot}; the upload's sha256 is ${await sha256File(upload)})`);
+    if (old) console.log(`note: this nanoda is ${ver ? ver.slice(1).join('.') : 'of an unknown version'}; the checker runs 0.4.33, which checks more. Set NANODA to a 0.4.33 build, or use --docker, to run the checker's second kernel.`);
+    console.log(`verdict: accepted${old ? ' by Lean\'s kernel and by an older nanoda than the checker\'s' : ''} (slot ${b.json.slot}; the upload's sha256 is ${await sha256File(upload)})`);
   } else if (cmd === 'adapter') {
     const project = resolve(args[0] ?? die('adapter PROJECT MODULE CONSTANT')), [, mod, name] = args, id = opt.standard ?? die('--standard ID');
     if (!mod || !name || !/^[A-Za-z0-9_.]+$/.test(mod)) die('adapter PROJECT MODULE CONSTANT');
@@ -160,9 +175,12 @@ try {
     if (!b.json?.ok) die(`refused: ${b.json?.reason ?? b.err}`);
     console.log(`adapter ${b.json.adapter}\n\n${b.json.adapter_text}`);
   } else if (cmd === 'statement') {
-    const s = std(opt.standard), code = digest(await codeOf()), cluster = opt.cluster || 'devnet';
+    const bytes = await codeOf(), m = Elf.modelled(bytes);
+    if (!m.ok) die(m.reason);
+    const s = std(opt.standard), code = digest(bytes), cluster = opt.cluster || 'devnet';
     if (!s.slots[opt.slot]) die(`--slot: one of ${Object.keys(s.slots).join(', ')}`);
-    const envs = JSON.parse(readFileSync(join(root, 'checker', 'envs.json'), 'utf8'));
+    const envs = JSON.parse(readFileSync(join(root, 'checker', 'envs.json'), 'utf8')).filter((e) => e.data);
+    if (!envs.length) die('no environment in checker/envs.json takes data-only statements');
     const d = descriptor({ standard: opt.standard, trusted: s.data.trusted, slot: opt.slot, cluster, program: opt.program ?? die('--program ADDRESS'), code_sha256: code.sha256, code_length: code.length, adapter: opt.adapter || 'any', env: envs[0].name });
     const out = { descriptor: d, text: descriptorText(d), post: { statement_hash: descriptorHash(d), env_hash: envs[0].digest.replace(/^sha256:/, ''), build_hash: d.code_sha256, program_id: d.program } };
     if (opt.api) { const r = await fetch(`${opt.api.replace(/\/$/, '')}/api/standard-statements`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: out.text }); out.posted = { status: r.status, answer: await r.json().catch(() => null) }; }

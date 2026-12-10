@@ -250,10 +250,11 @@ expect('allow-list: and checked: an accepted record', results[j1.id]?.record?.re
 {
   const D = await import('../data.mjs'), { digest } = await import('../../server/programdata.mjs');
   const std = JSON.parse(readFileSync(join(root, 'corpus/standards.json'), 'utf8'))['demo-sem-v0'];
+  const denv = JSON.parse(readFileSync(join(root, 'envs.json'), 'utf8')).find((e) => e.data), dEnvHash = denv.digest.replace('sha256:', '');
   const so = Buffer.concat([readFileSync(join(root, 'corpus/statements/std-sem-bytecode/program.so')), Buffer.alloc(64)]), code = digest(so), program = k58();
-  const desc = { v: 1, kind: 'standard-slot', standard: 'demo-sem-v0', trusted: std.data.trusted, slot: 'S1', cluster: 'devnet', program, code_sha256: code.sha256, code_length: code.length, adapter: 'any', env: 'lean-4.36.0-kit-0.2.0' };
+  const desc = { v: 1, kind: 'standard-slot', standard: 'demo-sem-v0', trusted: std.data.trusted, slot: 'S1', cluster: 'devnet', program, code_sha256: code.sha256, code_length: code.length, adapter: 'any', env: denv.name };
   const upload = readFileSync(join(root, 'test/fixtures/demo-proof.ndjson.gz')), upSha = put(upload), dBounty = k58(), dPayee = k58(), hash = D.descriptorHash(desc);
-  const acc = Buffer.from(d); acc.writeUInt32LE(1, 12); Buffer.from(hash, 'hex').copy(acc, 272);
+  const acc = Buffer.from(d); acc.writeUInt32LE(1, 12); Buffer.from(hash, 'hex').copy(acc, 272); Buffer.from(dEnvHash, 'hex').copy(acc, 304);
   writeFileSync(join(scratch, 'chain-data.json'), JSON.stringify({ now, programs: { [program]: so.toString('base64') }, accounts: { [dBounty]: { owner: market, data: acc.toString('base64') } },
     submits: { [`${dBounty}:0`]: { commitment: C.commitment(dBounty, dPayee, upSha), payee: dPayee, blockTime: now - 100, prover: N } } }));
   runEnv = { ...allowEnv, LPM_CHAIN_FIXTURE: join(scratch, 'chain-data.json'), LPM_STANDARDS: join(root, 'corpus/standards.json'), LPM_STATE: join(scratch, 'state-data') };
@@ -263,7 +264,7 @@ expect('allow-list: and checked: an accepted record', results[j1.id]?.record?.re
   const p = results['pf-data'];
   expect('data-only: a descriptor is preflighted with no package and no listed wallet (ok; standard, slot, bytecode level)', p?.record?.result === 'ok' && p.record.statement_hash === hash && p.record.standard === 'demo-sem-v0' && p.record.slot === 'S1'
     && p.record.level === 'bytecode' && p.record.adapter === 'any' && p.record.chain_match === 'match' && Object.keys(p.record).join() === C.PREFLIGHT_KEYS_STD.join() && C.verifySigned(p));
-  queue.sign.push({ id: 'ck-data', type: 'check', bounty: dBounty, index: 0, statement_hash: hash, env_hash: envHash, archive_sha256: upSha, descriptor: desc, statement_auth: [],
+  queue.sign.push({ id: 'ck-data', type: 'check', bounty: dBounty, index: 0, statement_hash: hash, env_hash: dEnvHash, archive_sha256: upSha, descriptor: desc, statement_auth: [],
     upload_receipt: C.signReceipt({ bounty: dBounty, index: 0, archive_sha256: upSha, uploaded: now - 50 }, backend) });
   await run('sign.mjs', 'serve');
   const c = results['ck-data'];

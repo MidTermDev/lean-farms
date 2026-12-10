@@ -17,6 +17,10 @@ import { readProgram, digest, digestsMatch, scanBuild, parseMint, WELL_KNOWN, RI
 export const CLUSTERS = ["mainnet-beta", "devnet"];
 export const TIERS = ["pure", "frozen_partly", "proven_upgradeable", "listed"];
 const BAD = /^(TRIVIAL|REFUTED)\b/;
+// flags that say the kit's model does not describe the pinned build: another sBPF version, a file that could not
+// be read, a system call the model lacks. A bytecode property that carries one does not count (the checker refuses
+// such statements on the data-only path, §3.12; a package's preflight only flags them)
+const UNMODELLED = /^(NOT_SBPF_V3|BAD_ELF|UNMODELLED_SYSCALL)\b/;
 
 // ------------------------------------------------------------------ texts a lister gives
 
@@ -74,7 +78,7 @@ export function tierOf({ frozen, properties = [] }, slots = []) {
     slots_bytecode: slots.filter((s) => level[s] === "bytecode").length, slots_source: slots.filter((s) => level[s] === "source").length, slots: slots.filter((s) => level[s]).length,
     bytecode: counted.filter((p) => p.subject === "bytecode").length, source: counted.filter((p) => p.subject === "source").length,
     model: counted.filter((p) => p.subject !== "bytecode" && p.subject !== "source").length,
-    flagged: properties.filter((p) => (p.flags || []).some((f) => BAD.test(f))).length,
+    flagged: properties.filter((p) => (p.flags || []).some((f) => BAD.test(f) || (p.subject === "bytecode" && UNMODELLED.test(f)))).length,
     stale: properties.filter((p) => (p.subject === "bytecode" && p.build !== "match") || (p.subject === "source" && p.build === "stale")).length,
   };
   const isFrozen = frozen === "frozen", all = slots.length > 0 && counts.slots_bytecode === slots.length;
@@ -85,7 +89,7 @@ export function tierOf({ frozen, properties = [] }, slots = []) {
     : counted.length && frozen !== "closed" ? "proven_upgradeable" : "listed";
   return { tier, rank: TIERS.indexOf(tier) + 1, slots: level, adapter: tier === "pure" ? adapter : null, adapters_differ: all && !adapter, counts };
 }
-export const propertyCounts = (p) => !(p.flags || []).some((f) => BAD.test(f)) && (p.subject === "bytecode" ? p.build === "match" : p.subject === "source" ? p.build !== "stale" : true);
+export const propertyCounts = (p) => !(p.flags || []).some((f) => BAD.test(f)) && (p.subject === "bytecode" ? p.build === "match" && !(p.flags || []).some((f) => UNMODELLED.test(f)) : p.subject === "source" ? p.build !== "stale" : true);
 
 /** The order of rows (§9.5): by tier; within one, more standard slots proven of the bytecode, more slots at any
  * level, more bytecode properties, more source-level ones, more model-level ones, fewer flagged statements; and only then, to break ties,

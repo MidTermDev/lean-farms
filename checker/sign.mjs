@@ -31,6 +31,7 @@ import { spawnSync } from 'node:child_process';
 import * as C from './common.mjs';
 import * as Std from './standards.mjs';
 import * as Data from './data.mjs';
+import * as Elf from './elf.mjs';
 import { chainMatch as chainMatchOf, readProgram, digest } from '../server/programdata.mjs';
 
 const E = process.env;
@@ -39,8 +40,18 @@ const cfg = {
   R: Number(E.LPM_REVEAL || 600), env: E.LPM_ENV || 'lean-4.36.0-kit-0.2.0', state: E.LPM_STATE || join(C.HERE, 'state'),
   kernelTimeout: Number(E.LPM_KERNEL_TIMEOUT || 1800), otherCluster: E.LPM_OTHER_CLUSTER || '', otherRpc: E.LPM_OTHER_RPC || '',
 };
-const ENV = JSON.parse(readFileSync(join(C.HERE, 'envs.json'), 'utf8')).find((e) => e.name === cfg.env) ?? C.fail(`unknown env ${cfg.env}`);
-const envHash = ENV.digest.replace(/^sha256:/, '');
+// Environments (envs.json): a bounty names one by its digest, and this signer serves every one listed, each in
+// its own image. LPM_ENV is the default (a package's bounty.json names its own); an environment marked `data`
+// is one whose two kernels the data-only path may rely on (§3.12: nanoda 0.4.33 or later).
+const ENVS = JSON.parse(readFileSync(join(C.HERE, 'envs.json'), 'utf8')).map((e) => ({ ...e, hash: String(e.digest).replace(/^sha256:/, '') }));
+const ENV = ENVS.find((e) => e.name === cfg.env) ?? C.fail(`unknown env ${cfg.env}`);
+const envHash = ENV.hash;
+const IMAGE0 = E.LPM_IMAGE; // (as given: the default environment's image; another environment runs by its digest)
+/** Makes `env` the environment of the sandboxes started from here on (sandbox.sh reads LPM_IMAGE). */
+function useEnv(env) {
+  if (env.name === cfg.env) { if (IMAGE0 === undefined) delete process.env.LPM_IMAGE; else process.env.LPM_IMAGE = IMAGE0; } else process.env.LPM_IMAGE = E[`LPM_IMAGE_${env.name.replace(/[^A-Za-z0-9]/g, '_')}`] || env.digest;
+  return env;
+}
 const ZERO = '0'.repeat(64);
 const now = () => Math.floor(Date.now() / 1000);
 const commit = () => spawnSync('git', ['-C', C.HERE, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() || 'unknown';
@@ -145,7 +156,9 @@ export async function preflight(pkgPath, job = {}) {
   try { files = C.readPackage(pkgPath); bj = C.bountyJson(files); } catch (e) { return done({ reason: `package: ${e.message}` }); }
   base.statement_hash = C.manifestHash(files);
   base.program = bj.program ?? '';
-  if (bj.env !== cfg.env) return done({ reason: `bounty.json env ${bj.env} is not ${cfg.env}` });
+  const penv = ENVS.find((e) => e.name === bj.env);
+  if (!penv) return done({ reason: `bounty.json env ${bj.env} is not an environment of this checker (${ENVS.map((e) => e.name).join(', ')})` });
+  base.env_hash = useEnv(penv).hash;
   // a statement may be about a program on the other cluster (LPM_OTHER_CLUSTER, read through LPM_OTHER_RPC:
   // account reads only, for the build match); the record's `cluster` stays the market's, where the bounty lives
   if (bj.cluster !== cfg.cluster && !(bj.cluster === cfg.otherCluster && cfg.otherRpc && bj.program)) return done({ reason: `bounty.json cluster ${bj.cluster} is not ${cfg.cluster}` });
@@ -237,7 +250,9 @@ export async function preflightData(desc) {
   Object.assign(base, { statement_hash: Data.descriptorHash(d), build_hash: d.code_sha256, program: d.program });
   let std;
   try { std = Data.standard(d.standard); } catch (e) { return done({ reason: e.message }); }
-  if (d.env !== cfg.env) return done({ reason: `env ${d.env} is not ${cfg.env}` });
+  const denv = ENVS.find((e) => e.name === d.env);
+  if (!denv?.data) return done({ reason: `env ${d.env} is not an environment the data-only path uses (${ENVS.filter((e) => e.data).map((e) => e.name).join(', ') || 'none'})` });
+  base.env_hash = useEnv(denv).hash;
   if (!std.data?.trusted || d.trusted !== std.data.trusted) return done({ reason: `trusted table ${d.trusted} is not the one pinned for ${d.standard}` });
   if (!std.slots[d.slot]) return done({ reason: `${d.slot} is not a slot of ${d.standard}` });
   const url = d.cluster === cfg.cluster ? cfg.rpc : d.cluster === cfg.otherCluster ? cfg.otherRpc : null;
@@ -248,10 +263,14 @@ export async function preflightData(desc) {
   const dg = digest(code);
   if (dg.sha256 !== d.code_sha256 || dg.length !== d.code_length) return done({ chain_match: 'differs', flags: ['CHAIN_DIFFERS'], reason: `the code on chain (${dg.length} bytes, sha256 ${dg.sha256}) is not the code the statement names` });
   base.chain_match = 'match';
-  try { const s = C.sbpfScan(code); if (s.version !== 3) flags.push(`NOT_SBPF_V3:${s.version}`); if (s.unmodelled.length) flags.push(`UNMODELLED_SYSCALL:${s.unmodelled.join(',')}`); } catch { flags.push('BAD_ELF'); }
+  // The record will say "of the program at this address": the bytes must be a program the chain's strict sBPF v3
+  // loader loads exactly as we decode it, making only system calls the model knows (elf.mjs). Anything else is
+  // refused here, finally, with its flag: no bytecode-level statement exists about a program the model does not describe.
+  const m = Elf.modelled(code);
+  if (!m.ok) return done({ flags: m.flags, reason: m.reason, tools: { decode: 'refused' } });
   if (d.adapter === 'any') flags.push('ANY_ADAPTER');
   let built;
-  try { built = Data.builtTable(d.standard, code); } catch (e) { base.tools.decode = 'failed'; return done({ reason: e.message.slice(0, 400) }); }
+  try { built = Data.builtTable(d.standard, code); } catch (e) { if (!e.refuse) C.fail(`decoding: ${e.message}`); base.tools.decode = 'failed'; return done({ reason: e.message.slice(0, 400), flags: e.flags?.length ? e.flags : flags }); }
   base.tools.decode = 'ok';
   return done({ result: 'ok', x_s_sha256: built.sha256, kernel_print: Data.statementText(std, d), standard: d.standard, slot: d.slot, level: 'bytecode', adapter: d.adapter });
 }
@@ -281,7 +300,9 @@ export async function check(job, dir, { award = true } = {}) {
   if (b.state !== 1) return done('error', 'bounty not OPEN (awarded: retried, in case of a Veto)');
   if (!(ch.now < b.expiry + b.grace)) return done('rejected', 'past expiry + grace');
   if (b.statement_hash !== job.statement_hash || b.env_hash !== job.env_hash) return done('rejected', 'statement or environment differs from the chain');
-  if (b.env_hash !== envHash) return done('error', `environment ${b.env_hash} is not this signer's`);
+  const benv = ENVS.find((e) => e.hash === b.env_hash);
+  if (!benv) return done('error', `environment ${b.env_hash} is not one of this signer's`);
+  useEnv(benv);
   if (job.index >= b.submissions || !ch.submit) return done('error', 'Submit transaction not found');
   rec.commitment = ch.submit.commitment; rec.payee = ch.submit.payee;
   if (!has('archive.tar.gz')) {
@@ -298,6 +319,8 @@ export async function check(job, dir, { award = true } = {}) {
   if (job.descriptor) {
     let d = null; try { d = Data.descriptor(job.descriptor); } catch {}
     if (!d || Data.descriptorHash(d) !== b.statement_hash) return done('error', 'the descriptor is not the bounty\'s statement');
+    // the bounty's environment is the descriptor's, and one the data-only path may use
+    if (benv.name !== d.env || !benv.data) return done('rejected', `the bounty's environment is not the statement's (${d.env}), or not one the data-only path uses`);
     return checkData(d, f('archive.tar.gz'), rec, done);
   }
   // a source submission: before the archive's rules give a verdict, the statement must be known here as a package
@@ -363,7 +386,14 @@ async function checkData(d, upload, rec, done) {
       if (!code || digest(code).sha256 !== d.code_sha256) return finish('error', 'the decoding of the statement\'s code is not kept here, and the chain has other code now');
       built = Data.builtTable(d.standard, code);
     }
-  } catch (e) { return finish('error', `decoding: ${e.message}`); }
+  } catch (e) { return e.refuse ? finish('rejected', `the statement's program is not one the model describes: ${e.message}`) : finish('error', `decoding: ${e.message}`); }
+  // again, when the code is still on chain: a table is kept only for a program the strict check passed, and this
+  // reads the bytes themselves once more (a kept table from another checker's state would not be believed)
+  try {
+    const url = d.cluster === cfg.cluster ? cfg.rpc : d.cluster === cfg.otherCluster ? cfg.otherRpc : null;
+    const code = url || E.LPM_CHAIN_FIXTURE ? await codeOnChain(d.program, url) : null;
+    if (code && digest(code).sha256 === d.code_sha256) { const m = Elf.modelled(code); if (!m.ok) return finish('rejected', `the statement's program is not one the model describes: ${m.reason}`); }
+  } catch { /* the chain could not be read now: the kept table stands */ }
   const k = Data.checkExport(d.standard, upload, { built });
   rec.tools = k.tools; rec.export_sha256 = k.norm_sha256;
   const bound = k.bound?.ok ? k.bound : null;

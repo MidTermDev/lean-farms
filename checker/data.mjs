@@ -21,6 +21,7 @@ import * as Std from './standards.mjs';
 import { VERSION as BIND_VERSION } from './inside/bind.mjs';
 import { digest } from '../server/programdata.mjs';
 import * as S from '../web/src/standard.js';
+import * as Elf from './elf.mjs';
 
 const E = process.env;
 const num = (v, d) => (Number(v) > 0 ? Number(v) : d);
@@ -31,6 +32,7 @@ export const LIMITS = () => ({
   bindCpu: num(E.LPM_BIND_CPU, 300), bindMem: E.LPM_BIND_MEM || '3g', bindWall: 900,
   kernelCpu: num(E.LPM_KERNEL_CPU, 900), kernelMem: E.LPM_KERNEL_MEM || '6g', kernelWall: num(E.LPM_KERNEL_WALL, 2700),
 });
+const NANODA_MIN = 4033; // 0.4.33
 const state = () => E.LPM_STATE || join(C.HERE, 'state');
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const sh256 = (b) => C.hex(C.sha256(b));
@@ -102,28 +104,35 @@ export function trustedTable(id, { pin = true } = {}) {
     return { path: f, sha256: got };
   } finally { b.done(); rmSync(src, { recursive: true, force: true }); }
 }
-/** The table of a program's decoding: `Spec.Built.prog` as our generator writes it from `code` (the program's
- * bytes), elaborated and exported by us, less what the trusted table already has (with which it must agree).
- * Kept by the hash of the code with trailing zeros trimmed. */
+/** The table of a program's decoding: `Spec.Built.prog` as the checker's strict decoder (elf.mjs) writes it from
+ * `code`, the program's bytes AS READ (never a trimmed copy), elaborated and exported by us, less what the trusted
+ * table already has (with which it must agree). Made only for bytes the chain's strict sBPF v3 loader loads exactly
+ * so and whose system calls the model knows (`Elf.modelled`): anything else throws, with `refuse` set (a final
+ * refusal, not a fault). Kept by the hash of the code with trailing zeros trimmed: given that the strict check
+ * passed on the bytes as read, the decoding does not depend on the zeros after them (elf.mjs says why). */
 export function builtTable(id, code) {
-  const t = trustedTable(id), dg = digest(code), f = join(state(), 'built', `${t.sha256.slice(0, 16)}-${dg.sha256}.table`);
+  const m = Elf.modelled(code);
+  if (!m.ok) throw Object.assign(new Error(m.reason), { refuse: true, flags: m.flags });
+  const t = trustedTable(id), dg = digest(code), f = join(state(), BUILT, `${t.sha256.slice(0, 16)}-${dg.sha256}.table`);
   if (existsSync(f)) return { path: f, sha256: tableHash(f), code: dg };
-  if (dg.length > LIMITS().code) C.fail(`the program is ${dg.length} bytes: over the decoder's limit of ${LIMITS().code}`);
-  const src = stage({ 'program.so': code }), tb = stage({ 'trusted.table': t.path });
+  if (dg.length > LIMITS().code) throw Object.assign(new Error(`the program is ${dg.length} bytes: over the decoder's limit of ${LIMITS().code}`), { refuse: true, flags: [] });
+  const src = stage({ 'Built.lean': Buffer.from(Elf.builtLean(m.decode)) }), tb = stage({ 'trusted.table': t.path });
   const b = box(['sh', '/checker/data.sh', 'built'], { input: { b: src, t: tb }, capture: ['out/built.table', 'out/built.json'], mem: '8g', cpus: 2, wall: 1200, pids: 256, job: '1g', cap: 16 << 20 });
   try {
     if (b.rc !== 0 || !existsSync(b.file('out/built.table'))) C.fail(`decoding: ${b.log.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}`);
     const n = readFileSync(b.file('out/built.table'), 'latin1').split('\n').length - 3;
     if (n < 1) C.fail('decoding: the build\'s table is empty');
-    mkdirSync(join(state(), 'built'), { recursive: true });
+    mkdirSync(join(state(), BUILT), { recursive: true });
     copyFileSync(b.file('out/built.table'), f + '.part'); renameSync(f + '.part', f);
     return { path: f, sha256: tableHash(f), code: dg };
   } finally { b.done(); rmSync(src, { recursive: true, force: true }); rmSync(tb, { recursive: true, force: true }); }
 }
+// (tables of this folder exist only for programs the strict check and the model's system calls passed)
+const BUILT = 'built-strict';
 
 /** The kept table of the decoding of the code with that hash (trailing zeros trimmed), or null. */
 export function builtTableOf(id, codeSha256) {
-  const t = trustedTable(id), f = join(state(), 'built', `${t.sha256.slice(0, 16)}-${codeSha256}.table`);
+  const t = trustedTable(id), f = join(state(), BUILT, `${t.sha256.slice(0, 16)}-${codeSha256}.table`);
   return /^[0-9a-f]{64}$/.test(codeSha256) && existsSync(f) ? { path: f, sha256: tableHash(f) } : null;
 }
 
@@ -135,9 +144,10 @@ export function builtTableOf(id, codeSha256) {
  * bind's answer (slot, level, adapter, …), norm_sha256, log }. A kernel sees only the normal form bind wrote. */
 export function checkExport(id, exportFile, { built = null, allowSource = false } = {}) {
   const L = LIMITS(), t = trustedTable(id);
-  const tools = { bind: '', leanchecker: '', nanoda: '' };
+  const tools = { bind: '', leanchecker: '', nanoda: '', nanoda_version: '' };
   const tb = stage({ 'trusted.table': t.path, 'standards.json': Std.configFile(), ...(built && { 'built.table': built.path }) }), ex = stage({ export: exportFile });
   let norm = null, log = '';
+  const rcs = {};
   const out = (result, reason, bound = null) => ({ result, reason: String(reason).slice(0, 400), tools, bound, norm_sha256: bound?.export?.norm_sha256 ?? '', log, trusted: t.sha256, built: built?.sha256 ?? null });
   try {
     const b = box(['sh', '/checker/data.sh', 'bind', id, ...(allowSource ? ['allow-source'] : [])], { input: { e: ex, t: tb }, capture: ['out/result.json', 'out/norm.ndjson'],
@@ -160,8 +170,18 @@ export function checkExport(id, exportFile, { built = null, allowSource = false 
       const kb = box(['sh', '/checker/data.sh', k], { input: { n: norm }, capture: ['out/rc'], env: { LPM_CPU: L.kernelCpu }, mem: L.kernelMem, wall: L.kernelWall, pids: 64, job: '16m', cap: 64 });
       try {
         const rc = existsSync(kb.file('out/rc')) ? readFileSync(kb.file('out/rc'), 'utf8').trim() : '';
-        const said = k === 'leanchecker' ? kb.log.includes('Lean default kernel accepts the solution') : /Checked \d+ declarations with no (typechecker )?errors/.test(kb.log);
-        log += `## ${k} (sandbox rc ${kb.rc}, its rc ${rc || 'none'})\n${kb.log.slice(-4000)}\n`;
+        // a kernel's verdict is ITS exit code, which our script wrote to a file of its own; its success line (a whole
+        // line of output) is asked for as well, and is never enough by itself: output can carry a file's names
+        const said = k === 'leanchecker' ? /^Lean default kernel accepts the solution$/m.test(kb.log) : /^Checked \d+ declarations with no (typechecker )?errors/m.test(kb.log);
+        rcs[k] = rc;
+        log += `## ${k} (sandbox rc ${kb.rc}, its rc ${rc || 'none'})\n${kb.log.slice(0, 200).split('\n')[0]}\n…\n${kb.log.slice(-4000)}\n`;
+        if (k === 'nanoda') {
+          // the second kernel must be the data environment's (0.4.33 or later: what it checks that 0.4.17 did not
+          // is in DESIGN.md §3.12); an image with an older one is a fault of the deployment, not a verdict
+          const v = /^version: nanoda_bin (\d+)\.(\d+)\.(\d+)\s*$/.exec(kb.log.split('\n')[0] ?? '');
+          tools.nanoda_version = v ? `${v[1]}.${v[2]}.${v[3]}` : '';
+          if (!v || [v[1], v[2], v[3]].map(Number).reduce((a, x) => a * 1000 + x, 0) < NANODA_MIN) { tools.nanoda = 'error'; return out('error', `the second kernel in this environment is ${tools.nanoda_version || 'of an unknown version'}: the data-only path needs nanoda 0.4.33 or later`, r); }
+        }
         // rc 124: our wall clock (a busy machine: tried again). No exit code of its own, or 137/152/153: killed by
         // its CPU or memory limit: final, the proof does not check within the limits a prover can test against.
         tools[k] = kb.rc === 124 ? 'timeout' : kb.rc === 125 ? 'error' : rc === '0' && kb.rc === 0 && said ? 'accept' : rc === '' || ['137', '152', '153', '134', '139'].includes(rc) ? 'limit' : 'reject';
@@ -174,7 +194,8 @@ export function checkExport(id, exportFile, { built = null, allowSource = false 
     // Lean's kernel accepted and the second kernel refused: a disagreement. Both must accept, so the verdict is a
     // refusal (final: a stranger's file must not be able to hold a bounty's queue open); the log goes to the owner.
     if (bad === 'nanoda' && tools.nanoda === 'reject') return out('reject', 'the two kernels disagree: Lean\'s accepts, nanoda refuses (reported to the owner)', r);
-    return out('reject', tools[bad] === 'limit' ? `${bad}: stopped by its CPU or memory limit (${L.kernelCpu} s, ${L.kernelMem})` : `${bad}: ${(log.split('\n').filter((l) => /reject|error/i.test(l)).pop() || 'refused').slice(0, 300)}`, r);
+    // (the reason is in our own words: a kernel's output can carry names and strings of the file, and is in the log)
+    return out('reject', tools[bad] === 'limit' ? `${bad}: stopped by its CPU or memory limit (${L.kernelCpu} s, ${L.kernelMem})` : `${bad}: refuses the export (its exit code ${/^\d+$/.test(rcs[bad]) ? rcs[bad] : 'unknown'}; its output is in the log)`, r);
   } finally { for (const d of [tb, ex, norm]) if (d) rmSync(d, { recursive: true, force: true }); }
 }
 

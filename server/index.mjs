@@ -363,7 +363,7 @@ function configView() {
     delay: c?.delay ?? null, grace: c?.grace ?? null, reveal_window: R, environments: ENVS, listing_min: { sol: LISTING.sol.toString(), lean: LISTING.lean.toString() },
     checking: S.allow === null ? "open" : "allow-list", waiting_note: S.allow === null ? null : WAITING,
     // the data-only path is open to anyone whatever the list says: an export is checked as data, nothing is built
-    data_checking: STANDARD && Object.keys(STANDARD.data).length ? "open" : "none", data_limits: { export_gz: DLIM.exportGz, waiting_per_wallet: DLIM.perWallet, waiting: DLIM.queue, backoff: DLIM.backoff },
+    data_checking: STANDARD && Object.keys(STANDARD.data).length && ENVS.some((e) => e.data) ? "open" : "none", data_limits: { export_gz: DLIM.exportGz, waiting_per_wallet: DLIM.perWallet, waiting: DLIM.queue, backoff: DLIM.backoff },
     farm: FARMS.config(), receipt_key: receiptKey.publicKey, checker_commit: S.records.at(-1)?.checker_commit ?? null, indexed_through: S.indexedAt, records: S.records.length };
 }
 
@@ -510,7 +510,8 @@ function postStandardStatement(body) {
   if (!std) throw refuse(400, `no standard "${d.standard}" takes statements without a package here`);
   if (d.trusted !== std.trusted) throw refuse(400, `trusted: the table pinned for ${d.standard} is ${std.trusted}`);
   if (!std.slots[d.slot]) throw refuse(400, `slot: ${d.standard} has ${Object.keys(std.slots).join(", ")}`);
-  if (!ENVS.some((e) => e.name === d.env)) throw refuse(400, `env: unknown environment "${d.env}" (known: ${ENVS.map((e) => e.name).join(", ")})`);
+  // (an environment marked `data` in envs.json: one whose second kernel is recent enough for this path, §3.12)
+  if (!ENVS.some((e) => e.name === d.env && e.data)) throw refuse(400, `env: a statement without a package names one of ${ENVS.filter((e) => e.data).map((e) => e.name).join(", ") || "(no environment here takes them)"}`);
   if (!DIR.get(d.program, d.cluster)) throw refuse(400, `program: ${d.program} is not listed on ${d.cluster} (list it first: POST /api/programs)`);
   const hash = descriptorHash(d);
   if (!S.statements.has(hash)) {
