@@ -6,7 +6,8 @@
 // DEPLOYER (default the owner's funded devnet wallet, ~/.config/lean-proof-market/devnet-deployer.json). RPC: RPC
 // (default https://api.devnet.solana.com). The same steps set up a local validator (scripts/e2e.sh local).
 // Terms (environment): DELAY (60 s), GRACE (900 s), MAX_IN (lamports, 10,000,000), INTERVAL (60 s), POOL_SOL
-// (lamports, 500,000,000), POOL_LEAN (base units, 57,500,000,000: the mainnet pool's price).
+// (lamports, 500,000,000), POOL_LEAN (base units, 57,500,000,000: the mainnet pool's price), MIN_SOL (lamports,
+// 10,000,000) and MIN_LEAN (base units, 1,000,000): the least contribution, TERM (604,800 s): a canonical vault's life.
 // No dependencies: web/src/market.js builds the instructions; transactions are serialized here (legacy format).
 import { readFileSync, existsSync } from 'fs';
 import { createPrivateKey, sign } from 'crypto';
@@ -22,6 +23,7 @@ const ROLES = ['market', 'treasury', 'amm', 'mint', 'admin', 'checker', 'treasur
   'treasury-config', 'pool', 'lp-mint'];
 // devnet terms: veto window 60 s, grace 15 min; buyback at most 0.01 SOL a minute; a pool at mainnet's price
 const E = process.env, DELAY = Number(E.DELAY ?? 60), GRACE = Number(E.GRACE ?? 900), MAX_IN = Number(E.MAX_IN ?? 10_000_000);
+const MIN_SOL = BigInt(E.MIN_SOL ?? 10_000_000), MIN_LEAN = BigInt(E.MIN_LEAN ?? 1_000_000), TERM = Number(E.TERM ?? 604_800);
 const INTERVAL = Number(E.INTERVAL ?? 60), POOL_SOL = BigInt(E.POOL_SOL ?? 500_000_000), POOL_LEAN = BigInt(E.POOL_LEAN ?? 57_500_000_000), FEE = 100;
 
 // ---------------------------------------------------------------- keys, transactions, RPC
@@ -118,7 +120,7 @@ async function market() {
   const D = keypair(DEPLOYER), A = keypair(K('admin')), C = keypair(K('market-config'));
   await send('market config', [M.createAccount({ from: D.pubkey, to: C.pubkey, space: M.CONFIG_SIZE, owner: pub('market') }),
     M.initConfig({ market: pub('market'), admin: A.pubkey, config: C.pubkey, checker: pub('checker'),
-      feeVault: pub('treasury-config'), leanMint: pub('mint'), delay: DELAY, grace: GRACE })], [A, C]);
+      feeVault: pub('treasury-config'), leanMint: pub('mint'), delay: DELAY, grace: GRACE, minSol: MIN_SOL, minLean: MIN_LEAN, term: TERM })], [A, C]);
 }
 
 /** The treasury config, with its authority's wSOL and $LEAN accounts. */
@@ -139,7 +141,7 @@ async function treasury() {
 async function show() {
   const out = { cluster: 'devnet', market: pub('market'), treasury: pub('treasury'), amm: pub('amm'), leanMint: pub('mint'),
     marketConfig: pub('market-config'), treasuryConfig: pub('treasury-config'), pool: pub('pool'), checker: pub('checker'),
-    admin: pub('admin'), treasuryAdmin: pub('treasury-admin'), buybackAuthority: pub('buyback'), delay: DELAY, grace: GRACE };
+    admin: pub('admin'), treasuryAdmin: pub('treasury-admin'), buybackAuthority: pub('buyback'), delay: DELAY, grace: GRACE, minSol: String(MIN_SOL), minLean: String(MIN_LEAN), term: TERM };
   for (const k of ['marketConfig', 'treasuryConfig', 'pool']) out[`${k}Exists`] = await exists(out[k]);
   console.log(JSON.stringify(out, null, 1));
 }
@@ -176,7 +178,7 @@ spl-token create-account ${p('mint')} --owner ${p('admin')} --fee-payer ${DEPLOY
 spl-token mint ${p('mint')} 10000000 ${ready ? M.ataAddress(pub('admin'), pub('mint')) : '<the admin\'s $LEAN account>'} --mint-authority ${K('admin')} --fee-payer ${DEPLOYER} ${u}
 
 # 5. the steps with no CLI: the pool (${Number(POOL_SOL) / 1e9} SOL / ${Number(POOL_LEAN) / 1e6} test $LEAN, 1% fee), the market config (delay ${DELAY} s,
-#    grace ${GRACE} s, fee vault = the treasury config), the treasury config (max_in ${MAX_IN}, interval ${INTERVAL} s)
+#    grace ${GRACE} s, least contribution ${MIN_SOL} lamports or ${MIN_LEAN} $LEAN units, canonical term ${TERM} s, fee vault = the treasury config), the treasury config (max_in ${MAX_IN}, interval ${INTERVAL} s)
 node scripts/devnet-setup.mjs pool
 node scripts/devnet-setup.mjs market
 node scripts/devnet-setup.mjs treasury

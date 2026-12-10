@@ -78,8 +78,7 @@ for (const slot of slots) {
   if (!s.bounty) {
     const b = signer(randomBytes(32)), now = await rpc.call('getBlockTime', [await rpc.call('getSlot', [{ commitment: 'confirmed' }])]);
     await send(`${slot}: Post`, [M.createAccount({ from: sponsor.publicKey, to: b.publicKey, space: M.BOUNTY_SIZE, owner: market }),
-      M.post({ market, sponsor: sponsor.publicKey, bounty: b.publicKey, config, kind: M.SOL, expiry: now + 7 * 86400, programId: program, buildHash: st.build_hash, statementHash: s.statement_hash, envHash,
-        refundTo: null, vault: null, vaultAuth: null, bump: 0 }),
+      M.post({ market, sponsor: sponsor.publicKey, bounty: b.publicKey, config, kind: M.SOL, expiry: now + 7 * 86400, programId: program, buildHash: st.build_hash, statementHash: s.statement_hash, envHash, }),
       M.transfer({ from: sponsor.publicKey, to: b.publicKey, lamports: REWARD })], sponsor, [b]);
     s.bounty = b.publicKey; save();
   }

@@ -33,7 +33,8 @@ if [ "$cluster" = local ]; then
   export KEYS=${KEYS:-$WORK/keys} RPC=http://127.0.0.1:$RPC_PORT
   export DEPLOYER=$KEYS/deployer.json DELAY=${DELAY:-30} GRACE=${GRACE:-420} INTERVAL=${INTERVAL:-30}
   export POOL_SOL=${POOL_SOL:-2000000000} POOL_LEAN=${POOL_LEAN:-230000000000}
-  REVEAL=${REVEAL:-180}
+  REVEAL=${REVEAL:-180} REFUSE=${REFUSE:-240}
+  export TERM_SECONDS=${TERM_SECONDS:-3600}
   rm -rf "$WORK/ledger" "$WORK/data" "$WORK/checker-state" "$KEYS"
   mkdir -p "$KEYS" && chmod 700 "$KEYS"
   for k in deployer market treasury amm mint admin checker treasury-admin buyback market-config treasury-config pool lp-mint receipt cranker; do
@@ -64,11 +65,11 @@ if [ "$cluster" = local ]; then
   spl-token "${u[@]}" create-account "$mint" --owner "$admin" --fee-payer "$DEPLOYER" > /dev/null
   spl-token "${u[@]}" mint "$mint" 10000000 --recipient-owner "$admin" --mint-authority "$KEYS/admin.json" --fee-payer "$DEPLOYER" > /dev/null
   log "pool, market config, treasury config"
-  (cd "$repo" && node scripts/devnet-setup.mjs pool && node scripts/devnet-setup.mjs market && node scripts/devnet-setup.mjs treasury) > "$WORK/logs/setup.log"
+  (cd "$repo" && node scripts/devnet-setup.mjs pool && TERM=$TERM_SECONDS node scripts/devnet-setup.mjs market && node scripts/devnet-setup.mjs treasury) > "$WORK/logs/setup.log"
 else
   export KEYS=${KEYS:-$HOME/.config/lean-proof-market/devnet} RPC=${RPC:-https://api.devnet.solana.com}
   export DEPLOYER=${DEPLOYER:-$HOME/.config/lean-proof-market/devnet-deployer.json}
-  REVEAL=${REVEAL:-300}
+  REVEAL=${REVEAL:-300} REFUSE=${REFUSE:-600}
   mkdir -p "$WORK"
 fi
 
@@ -76,7 +77,7 @@ pk() { solana-keygen pubkey "$KEYS/$1.json"; }
 token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 log "backend on :$PORT"
 CLUSTER=devnet RPC_URL=$RPC PORT=$PORT MARKET_PROGRAM=$(pk market) MARKET_CONFIG=$(pk market-config) \
-  TREASURY_PROGRAM=$(pk treasury) TREASURY_CONFIG=$(pk treasury-config) REVEAL_WINDOW=$REVEAL DATA_DIR=$WORK/data \
+  TREASURY_PROGRAM=$(pk treasury) TREASURY_CONFIG=$(pk treasury-config) REVEAL_WINDOW=$REVEAL REFUSE_AFTER=$REFUSE DATA_DIR=$WORK/data \
   CHECKER_TOKEN=$token RECEIPT_KEY=$KEYS/receipt.json CRANK_KEY=$KEYS/cranker.json BUYBACK_KEY=$KEYS/buyback.json \
   RELEASE_EVERY=10 BUYBACK_EVERY=15 POLL_MS=${POLL_MS:-3000} LISTING_MIN_SOL=0 LISTING_MIN_LEAN=0 \
   nice node "$repo/server/index.mjs" > "$WORK/logs/backend.log" 2>&1 &
@@ -86,7 +87,7 @@ log "checker: build host and signer (one sandbox at a time, allow-list $WORK/all
 : > "$WORK/allow.txt"
 export LPM_ALLOW=$WORK/allow.txt
 export LPM_API=http://127.0.0.1:$PORT LPM_TOKEN=$token LPM_KEY=$KEYS/checker.json LPM_CLUSTER=devnet LPM_RPC=$RPC \
-  LPM_MARKET=$(pk market) LPM_CONFIG=$(pk market-config) LPM_REVEAL=$REVEAL LPM_STATE=$WORK/checker-state \
+  LPM_MARKET=$(pk market) LPM_CONFIG=$(pk market-config) LPM_REVEAL=$REVEAL LPM_REFUSE_AFTER=$REFUSE LPM_STATE=$WORK/checker-state \
   LPM_BACKEND_KEY=$(pk receipt) LPM_SEND=1 LPM_LOCK=$WORK/sandbox.lock LEAN_NUM_THREADS=4
 nice node "$repo/checker/buildhost.mjs" > "$WORK/logs/buildhost.log" 2>&1 & pids+=($!)
 nice node "$repo/checker/sign.mjs" serve > "$WORK/logs/signer.log" 2>&1 & pids+=($!)
@@ -95,5 +96,10 @@ log "scenario (scripts/e2e.mjs)"
 API=http://127.0.0.1:$PORT ACTORS=$WORK/actors-$(date +%s).json ALLOW_FILE=$WORK/allow.txt node "$repo/scripts/e2e.mjs" 2>&1 | tee "$WORK/logs/e2e.log"
 rc=${PIPESTATUS[0]}
 log "watchdog"
-node "$repo/scripts/watch.mjs" --rpc "$RPC" --api "http://127.0.0.1:$PORT" --market "$(pk market)" --config "$(pk market-config)" --once | tee -a "$WORK/logs/e2e.log" || rc=1
+# (exit 3: no mismatch, but an Award rests on a refused lower index whose veto window is still open: a warning to review)
+set +e
+node "$repo/scripts/watch.mjs" --rpc "$RPC" --api "http://127.0.0.1:$PORT" --market "$(pk market)" --config "$(pk market-config)" --once | tee -a "$WORK/logs/e2e.log"
+w=${PIPESTATUS[0]}
+set -e
+[ "$w" = 0 ] || [ "$w" = 3 ] || rc=1
 exit "$rc"
