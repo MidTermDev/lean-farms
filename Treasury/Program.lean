@@ -48,7 +48,7 @@ namespace Treasury
 
 abbrev magic       : UInt64 := 0x31595352544d504c  -- "LPMTRSY1"
 abbrev tagAuth     : UInt32 := 0x31737274          -- "trs1"
-abbrev configMagic : UInt64 := 0x32464e4f434d504c  -- the market's "LPMCONF2"
+abbrev configMagic : UInt64 := 0x33464e4f434d504c  -- the market's "LPMCONF3"
 abbrev bountyMagic : UInt64 := 0x3259544e424d504c  -- the market's "LPMBNTY2"
 abbrev bountySize  : UInt64 := 464                 -- and its bounty's size
 abbrev ammMagic    : UInt64 := 0x314d4d414e41454c  -- the Lean AMM's "LEANAMM1"

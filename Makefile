@@ -14,7 +14,14 @@ NICE ?= nice
 KIT ?= .lake/packages/lean-solana-kit
 export LEAN_NUM_THREADS ?= 4
 
-all: build/market.so build/treasury.so
+all: build/market.so build/market-devnet.so build/treasury.so
+
+# the devnet build: the same source with the floor of `delay` at 30 s (Market.entrypointDevnet) instead of two days
+build/market-devnet.so: Market/Program.lean lakefile.toml lean-toolchain
+	$(NICE) $(LAKE) build Market.Program
+	mkdir -p build
+	$(NICE) $(LAKE) exe lean-svm build Market.Program Market.entrypointDevnet -o $@ > /dev/null
+	sha256sum $@
 
 build/market.so: Market/Program.lean lakefile.toml lean-toolchain
 	$(NICE) $(LAKE) build Market.Program

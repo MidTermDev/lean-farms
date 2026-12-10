@@ -1,6 +1,7 @@
 .lake/
 build/*
 !build/market.so
+!build/market-devnet.so
 !build/treasury.so
 target/
 node_modules/

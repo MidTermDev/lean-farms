@@ -32,12 +32,19 @@ pub fn refund_contribution_lean_ix(c: &Chain, b: &Bounty, receipt: &Address, con
 }
 /// The canonical bounty address of a statement: the seeds `["cbt1", sha256(config ‖ kind ‖ the four hashes)]`.
 pub fn canonical(c: &Chain, config: &Address, kind: u8, hashes: &[[u8; 32]; 4]) -> (Address, u8) {
+    // sha256(base ‖ seed ‖ program), seed = sha256(kind ‖ the four hashes) with each byte's top bit cleared: no bump
+    let mut seed = sha(&[&[kind], &hashes[0], &hashes[1], &hashes[2], &hashes[3]]);
+    for b in seed.iter_mut() { *b &= 0x7f; }
+    (Address::from(sha(&[canon_base(c, config).0.as_ref(), &seed, c.market.as_ref()])), 0)
+}
+#[allow(dead_code)]
+fn canonical_old(c: &Chain, config: &Address, kind: u8, hashes: &[[u8; 32]; 4]) -> (Address, u8) {
     let h = sha(&[config.as_ref(), &[kind], &hashes[0], &hashes[1], &hashes[2], &hashes[3]]);
     Address::find_program_address(&[b"cbt1", &h], &c.market)
 }
 pub fn post_canonical_sol_ix(c: &Chain, sponsor: &Address, config: &Address, hashes: &[[u8; 32]; 4]) -> Instruction {
     let (bounty, bump) = canonical(c, config, 0, hashes);
-    Instruction { program_id: c.market, accounts: vec![meta(*sponsor, true, false), meta(bounty, false, true), meta(*config, false, false), meta(SYSTEM, false, false)],
+    Instruction { program_id: c.market, accounts: vec![meta(*sponsor, true, false), meta(bounty, false, true), meta(*config, false, false), meta(SYSTEM, false, false), meta(canon_base(c, config).0, false, false)],
         data: post_data_of(0, 0, 0, hashes, bump) }
 }
 pub fn sweep_ix(c: &Chain, t: &Treasury, from: &Address, mint: &Address) -> Instruction {
@@ -150,7 +157,7 @@ fn config_tests(r: &mut Report, c: &mut Chain, fixtures: &std::path::Path) {
 }
 
 pub const LEAN: Address = address!("B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111");
-fn load_fixture(c: &mut Chain, dir: &std::path::Path, addr: &Address) {
+pub fn load_fixture(c: &mut Chain, dir: &std::path::Path, addr: &Address) {
     let text = std::fs::read_to_string(dir.join(format!("{addr}.txt"))).unwrap_or_else(|e| panic!("fixture {addr}: {e}"));
     let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).unwrap_or_else(|| panic!("fixture {addr}: no {k}")).to_string();
     let hex = field("data");
@@ -473,7 +480,7 @@ fn lean_tests(r: &mut Report, c: &mut Chain, m: &Market, name: &str) {
     // expiry: refunds into any $LEAN account the contributor owns
     let prover = c.wallet();
     let pa = c.ata(&TOKEN_2022, &m.mint, &prover.pubkey());
-    submit(c, &b, &prover, &pa).unwrap();
+    submit(c, &b, &prover, &prover.pubkey()).unwrap();
     c.set_now(t + 10 * DAY + GRACE - 1);
     r.refused(&format!("{name}: RefundContribution $LEAN: one second early"), c.send(&[refund_contribution_lean_ix(c, &b, &ra, &a, &aa, &m.mint)], &[]), &custom(4));
     c.set_now(t + 10 * DAY + GRACE);
@@ -566,19 +573,34 @@ fn canonical_tests(r: &mut Report, c: &mut Chain) {
     let sponsor = c.wallet();
     let s = sponsor.pubkey();
     let post = post_canonical_sol_ix(c, &s, &m.config, &h);
-    c.record_ix("PostCanonical", &post, &format!("{{\"sponsor\":\"{s}\",\"bounty\":\"{addr}\",\"config\":\"{}\",\"kind\":0,\"canonical\":true,\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\",\"bountyBump\":{bump},\"market\":\"{}\"}}",
-        m.config, hex(&h[0]), hex(&h[1]), hex(&h[2]), hex(&h[3]), c.market));
+    c.record_ix("PostCanonical", &post, &format!("{{\"sponsor\":\"{s}\",\"bounty\":\"{addr}\",\"config\":\"{}\",\"kind\":0,\"canonical\":true,\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\",\"canonBase\":\"{}\",\"market\":\"{}\"}}",
+        m.config, hex(&h[0]), hex(&h[1]), hex(&h[2]), hex(&h[3]), canon_base(c, &m.config).0, c.market));
     r.refused("Post canonical: with no lamports sent to the address", c.send(&[post.clone()], &[&sponsor]), "InsufficientFunds");
     r.refused("Post canonical: with one lamport less than the rent", c.send(&[c.transfer(&s, &addr, rent(BOUNTY) - 1), post.clone()], &[&sponsor]), "InsufficientFunds");
     let mut bad = post.clone();
     bad.data[3..11].copy_from_slice(&(t + DAY).to_le_bytes());
     r.refused("Post canonical: an expiry in the data (the poster has no say)", c.send(&[c.transfer(&s, &addr, rent(BOUNTY)), bad], &[&sponsor]), &custom(10));
+    let _ = bump;
+    // the address has no bump: the old program-derived addresses of the statement (any of their bumps) are refused
+    let old_seed = sha(&[m.config.as_ref(), &[0], &h[0], &h[1], &h[2], &h[3]]);
+    let mut pdas = 0;
+    for b in 0..=255u8 {
+        if let Ok(a) = Address::create_program_address(&[b"cbt1", &old_seed, &[b]], &c.market) {
+            let mut bad = post.clone();
+            bad.accounts[1] = meta(a, false, true);
+            if c.send(&[c.transfer(&s, &a, rent(BOUNTY)), bad], &[&sponsor]).map_err(|e| e.contains(&custom(7))) == Err(true) { pdas += 1; } else { pdas = 1000; }
+        }
+    }
+    r.check("Post canonical: none of the program-derived addresses a bump would give is accepted: the statement has one address", pdas > 100 && pdas < 256, format!("{pdas}"));
     let mut bad = post.clone();
-    bad.data[139] = bump.wrapping_sub(1);
-    r.refused("Post canonical: another bump", c.send(&[c.transfer(&s, &addr, rent(BOUNTY)), bad], &[&sponsor]), "");
+    bad.data.push(254);
+    r.refused("Post canonical: a bump byte after the data", c.send(&[c.transfer(&s, &addr, rent(BOUNTY)), bad], &[&sponsor]), "InvalidInstructionData");
+    let mut bad = post.clone();
+    bad.accounts[4] = meta(Address::find_program_address(&[b"cbs1", m.fee_vault.as_ref()], &c.market).0, false, false);
+    r.refused("Post canonical: another base than the config's", c.send(&[c.transfer(&s, &addr, rent(BOUNTY)), bad], &[&sponsor]), &custom(7));
     let mut bad = post.clone();
     bad.accounts[1] = meta(Address::new_unique(), false, true);
-    r.refused("Post canonical: another address than the statement's", c.send(&[bad], &[&sponsor]), "PrivilegeEscalation");
+    r.refused("Post canonical: another address than the statement's", c.send(&[bad], &[&sponsor]), &custom(7));
     let mut bad = post.clone();
     bad.data[11] ^= 1;
     r.refused("Post canonical: the statement's address with one bit of a hash changed", c.send(&[c.transfer(&s, &addr, rent(BOUNTY)), bad], &[&sponsor]), "");
@@ -674,10 +696,11 @@ fn canonical_tests(r: &mut Report, c: &mut Chain) {
     let s = sp.pubkey();
     let (vault_auth, vbump) = Address::find_program_address(&[b"vlt1", addr.as_ref()], &c.market);
     let vault = Chain::ata_address(&TOKEN_2022, &m.mint, &vault_auth);
-    let post = Instruction { program_id: c.market, accounts: vec![meta(s, true, false), meta(addr, false, true), meta(m.config, false, false), meta(SYSTEM, false, false),
+    let post = Instruction { program_id: c.market, accounts: vec![meta(s, true, false), meta(addr, false, true), meta(m.config, false, false), meta(SYSTEM, false, false), meta(canon_base(c, &m.config).0, false, false),
         meta(s, false, false), meta(vault, false, false), meta(vault_auth, false, true)], data: post_data_of(1, vbump, 0, &h, bump) };
-    c.record_ix("PostCanonicalLean", &post, &format!("{{\"sponsor\":\"{s}\",\"bounty\":\"{addr}\",\"config\":\"{}\",\"kind\":1,\"canonical\":true,\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\",\"bountyBump\":{bump},\"refundOwner\":\"{s}\",\"vault\":\"{vault}\",\"vaultAuth\":\"{vault_auth}\",\"bump\":{vbump},\"market\":\"{}\",\"leanMint\":\"{}\"}}",
-        m.config, hex(&h[0]), hex(&h[1]), hex(&h[2]), hex(&h[3]), c.market, m.mint));
+    c.record_ix("PostCanonicalLean", &post, &format!("{{\"sponsor\":\"{s}\",\"bounty\":\"{addr}\",\"config\":\"{}\",\"kind\":1,\"canonical\":true,\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\",\"canonBase\":\"{}\",\"refundOwner\":\"{s}\",\"vault\":\"{vault}\",\"vaultAuth\":\"{vault_auth}\",\"bump\":{vbump},\"market\":\"{}\",\"leanMint\":\"{}\"}}",
+        m.config, hex(&h[0]), hex(&h[1]), hex(&h[2]), hex(&h[3]), canon_base(c, &m.config).0, c.market, m.mint));
+    let _ = bump;
     let ixs = [c.transfer(&s, &addr, rent(BOUNTY)), c.create_ata(&TOKEN_2022, &m.mint, &vault_auth), post, c.transfer_checked(&TOKEN_2022, &src, &m.mint, &vault, &s, 5_000_000, 6)];
     let res = c.send(&ixs, &[&sp]);
     r.check("Post canonical $LEAN: the bounty at the statement's $LEAN address, its vault the account of [\"vlt1\", bounty]",
@@ -708,8 +731,7 @@ fn treasury_vault_tests(r: &mut Report, c: &mut Chain) {
     let (alice, aa) = lean_wallet(c, &m, 4_000_000);
     let ra = contribute(c, &m, &tb, &alice, None, 4_000_000).unwrap();
     let prover = c.wallet();
-    let pa = c.ata(&TOKEN_2022, &m.mint, &prover.pubkey());
-    submit(c, &tb, &prover, &pa).unwrap();
+    submit(c, &tb, &prover, &prover.pubkey()).unwrap();
     c.set_now(c.now() + DAY + GRACE);
     let stray = Keypair::new();
     let mut init = vec![18u8];
@@ -739,7 +761,7 @@ fn treasury_vault_tests(r: &mut Report, c: &mut Chain) {
 // ---------------------------------------------------------------- the real mint
 
 /// A market whose $LEAN is mainnet's mint, byte for byte (no mint authority: balances are set in place).
-fn real_market(c: &mut Chain) -> Market {
+pub fn real_market(c: &mut Chain) -> Market {
     let admin = c.wallet();
     let checker = c.wallet();
     let fee_vault = Address::new_unique();
@@ -808,7 +830,7 @@ fn random_run(r: &mut Report, c: &mut Chain, m: &Market, steps: u64, seed: u64) 
             let (vault_auth, vb) = Address::find_program_address(&[b"vlt1", addr.as_ref()], &c.market);
             let vault = if lean { Chain::ata_address(&TOKEN_2022, &m.mint, &vault_auth) } else { Address::default() };
             let mut ixs = vec![if canon { c.transfer(&s, &addr, rent(BOUNTY)) } else { c.create_account(&s, &addr, BOUNTY, &c.market) }];
-            let mut accounts = vec![meta(s, true, false), meta(addr, !canon, true), meta(m.config, false, false), meta(SYSTEM, false, false)];
+            let mut accounts = vec![meta(s, true, false), meta(addr, !canon, true), meta(m.config, false, false), meta(SYSTEM, false, false), meta(canon_base(c, &m.config).0, false, false)];
             if lean {
                 ixs.push(c.create_ata(&TOKEN_2022, &m.mint, &vault_auth));
                 accounts.extend([meta(s, false, false), meta(vault, false, false), meta(vault_auth, false, true)]);
@@ -855,7 +877,7 @@ fn random_run(r: &mut Report, c: &mut Chain, m: &Market, steps: u64, seed: u64) 
                 40..=49 => {
                     let payee = k.pubkey();
                     let res = submit(c, &x.b, &k, &payee);
-                    let want = x.st == St::Open && now < x.expiry;
+                    let want = x.st == St::Open && now < x.expiry && (x.lean || w != sp);
                     if res.is_ok() != want { bad = format!("step {step}: submit {res:?}, expected {want}"); break; }
                     if want { x.subs += 1; done[2] += 1; } else { refused += 1; }
                 }
@@ -1100,12 +1122,126 @@ fn reachable_tests(r: &mut Report, c: &mut Chain) {
         c.send(&[create, ix], &[&admin, &k])
     };
     r.refused("InitConfig: a fee vault not passed writable", try_fee(c, &Address::new_unique(), false), &custom(14));
-    r.refused("InitConfig: the System program as the fee vault", try_fee(c, &SYSTEM, true), &custom(14));
+    r.refused("InitConfig: the System program as the fee vault", try_fee(c, &SYSTEM, true), "");
     r.refused("InitConfig: a sysvar as the fee vault", try_fee(c, &address!("SysvarRent111111111111111111111111111111111"), true), &custom(14));
     let mut ix = set_config_ix(c, &m.admin.pubkey(), &m.config, &m.admin.pubkey(), &m.checker.pubkey(), &SYSTEM, DELAY, GRACE);
     r.refused("SetConfig: the System program as the fee vault", c.send(&[ix.clone()], &[&m.admin]), &custom(14));
     ix.accounts[4] = meta(m.fee_vault, false, false);
     r.refused("SetConfig: a fee vault not passed writable", c.send(&[ix], &[&m.admin]), &custom(14));
+}
+
+// ---------------------------------------------------------------- the second red team's fixes, the program's part
+
+fn round3_tests(r: &mut Report, c: &mut Chain) {
+    let m = market(c, None);
+    let t = c.now();
+    let a = m.admin.pubkey();
+    // H2: the floor of delay, and what a config change can do at once
+    r.refused("floor: SetConfig with delay one second under two days", c.send(&[set_config_ix(c, &a, &m.config, &a, &m.checker.pubkey(), &m.fee_vault, DELAY - 1, GRACE)], &[&m.admin]), &custom(14));
+    r.ok("floor: SetConfig with delay exactly two days", c.send(&[set_config_ix(c, &a, &m.config, &a, &m.checker.pubkey(), &m.fee_vault, DELAY, GRACE)], &[&m.admin]));
+    // raising the delay and naming a checker in one instruction: the wait is the new, longer delay
+    let nc = c.wallet();
+    c.send(&[set_config_ix(c, &a, &m.config, &a, &nc.pubkey(), &m.fee_vault, 5 * DAY, GRACE)], &[&m.admin]).unwrap();
+    r.check("rotation: with the delay raised in the same instruction the new checker waits the longer, new delay", c.u64_at(&m.config, 192) == t + 5 * DAY, String::new());
+    // the pending admin vetoes only from its time; the admin in force until then
+    let m = market(c, None);
+    let a = m.admin.pubkey();
+    let sponsor = c.wallet();
+    let b = post_sol(c, &m, sponsor, t + 30 * DAY, SOL).unwrap();
+    let p = c.wallet();
+    submit(c, &b, &p, &p.pubkey()).unwrap();
+    let next = c.wallet();
+    c.send(&[set_config_ix(c, &a, &m.config, &next.pubkey(), &m.checker.pubkey(), &m.fee_vault, DELAY, GRACE)], &[&m.admin]).unwrap();
+    award(c, &m, &b, &p.pubkey(), 0).unwrap();
+    r.refused("handover: the admin named but not yet in force cannot veto", c.send(&[veto_ix(c, &next.pubkey(), &m.config, &b.key)], &[&next]), &custom(6));
+    r.ok("handover: the admin in force still vetoes", c.send(&[veto_ix(c, &a, &m.config, &b.key)], &[&m.admin]));
+    c.set_now(t + DELAY);
+    award(c, &m, &b, &p.pubkey(), 0).unwrap();
+    r.refused("handover: from its time the old admin cannot veto", c.send(&[veto_ix(c, &a, &m.config, &b.key)], &[&m.admin]), &custom(6));
+    r.ok("handover: and the new admin does (the config still records the old one until the next SetConfig)", c.send(&[veto_ix(c, &next.pubkey(), &m.config, &b.key)], &[&next]));
+    c.set_now(t);
+    // L3: the fee vault is not a program
+    let m = market(c, None);
+    let a = m.admin.pubkey();
+    let (mk, stub) = (c.market, c.stub);
+    r.refused("SetConfig: the market program as the fee vault", c.send(&[set_config_ix(c, &a, &m.config, &a, &m.checker.pubkey(), &mk, DELAY, GRACE)], &[&m.admin]), "");
+    r.refused("SetConfig: another program's account (executable) as the fee vault", c.send(&[set_config_ix(c, &a, &m.config, &a, &m.checker.pubkey(), &stub, DELAY, GRACE)], &[&m.admin]), &custom(14));
+    let admin = c.wallet();
+    let k = Keypair::new();
+    let p0 = c.payer.pubkey();
+    let ixs = [c.create_account(&p0, &k.pubkey(), CONFIG, &c.market), init_config_ix(c, &admin.pubkey(), &k.pubkey(), &m.checker.pubkey(), &stub, &m.mint, DELAY, GRACE)];
+    r.refused("InitConfig: an executable account as the fee vault", c.send(&ixs, &[&admin, &k]), &custom(14));
+    // InitConfig: the base of the canonical addresses must be the address its bump derives
+    let k = Keypair::new();
+    let mut ix = init_config_ix(c, &admin.pubkey(), &k.pubkey(), &m.checker.pubkey(), &m.fee_vault, &m.mint, DELAY, GRACE);
+    ix.accounts[5] = meta(Address::new_unique(), false, true);
+    r.refused("InitConfig: a canon_base that is not the address of [\"cbs1\", config, bump]", c.send(&[c.create_account(&p0, &k.pubkey(), CONFIG, &c.market), ix], &[&admin, &k]), "PrivilegeEscalation");
+    let k = Keypair::new();
+    let ix = init_config_ix(c, &admin.pubkey(), &k.pubkey(), &m.checker.pubkey(), &m.fee_vault, &m.mint, DELAY, GRACE);
+    let res = c.send(&[c.create_account(&p0, &k.pubkey(), CONFIG, &c.market), ix], &[&admin, &k]);
+    r.check("InitConfig: the config records canon_base and its bump", res.is_ok() && c.key_at(&k.pubkey(), 264) == canon_base(c, &k.pubkey()).0 && c.data(&k.pubkey())[137] == canon_base(c, &k.pubkey()).1, format!("{res:?}"));
+    // sponsors that Release could not credit
+    let kp = Keypair::new();
+    let t22 = Keypair::new(); // (nobody holds Token-2022's key: the check is tried with the instruction's own data)
+    let _ = t22;
+    let mut ix = post_sol_ix(c, &TOKEN_2022, &kp.pubkey(), &m.config, t + DAY);
+    ix.accounts[0].is_signer = false;
+    r.refused("Post: the Token-2022 program as sponsor (it cannot sign; refused before that would matter)", c.send(&[c.create_account(&p0, &kp.pubkey(), BOUNTY, &c.market), ix], &[&kp]), "");
+    // L2 / L4: what Award would refuse is refused at Submit
+    let m = market(c, None);
+    let sponsor = c.wallet();
+    let b = post_sol(c, &m, sponsor, t + 30 * DAY, SOL).unwrap();
+    let p = c.wallet();
+    r.refused("Submit SOL: payee = the sponsor", submit(c, &b, &p, &b.sponsor.pubkey()), &custom(11));
+    r.refused("Submit SOL: payee = the fee vault", submit(c, &b, &p, &m.fee_vault), &custom(11));
+    r.refused("Submit SOL: payee = the bounty", submit(c, &b, &p, &b.key), "");
+    r.refused("Submit SOL: payee = a sysvar", submit(c, &b, &p, &address!("SysvarC1ock11111111111111111111111111111111")), &custom(11));
+    let mut ix = submit_ix(c, &p.pubkey(), &b.key, &Address::new_unique(), &[1; 32]);
+    ix.accounts[2].is_writable = false;
+    r.refused("Submit SOL: a payee not passed writable", c.send(&[ix], &[&p]), &custom(11));
+    r.check("Submit SOL: none of them was counted", c.u32_at(&b.key, 12) == 0, String::new());
+    r.ok("Submit SOL: payee = the prover itself", submit(c, &b, &p, &p.pubkey()));
+    let lb = { let s = c.wallet(); post_lean(c, &m, s, None, t + 30 * DAY, 5_000_000).unwrap() };
+    r.refused("Submit $LEAN: payee = the bounty's vault (a token account)", submit(c, &lb, &p, &lb.vault), &custom(11));
+    r.refused("Submit $LEAN: payee = the mint", submit(c, &lb, &p, &m.mint), &custom(11));
+    r.refused("Submit $LEAN: payee = the market program", submit(c, &lb, &p, &mk), &custom(11));
+    r.ok("Submit $LEAN: payee = a wallet that does not exist yet", submit(c, &lb, &p, &Address::new_unique()));
+    let w = c.wallet();
+    r.ok("Submit $LEAN: payee = a funded wallet", submit(c, &lb, &p, &w.pubkey()));
+    // the wallet is given to a program after the Submit: Award refuses it then
+    let mut acc = c.account(&w.pubkey());
+    acc.owner = c.treasury;
+    c.svm.set_account(w.pubkey(), acc).unwrap();
+    r.refused("Award $LEAN: a payee that is no longer a System account", award(c, &m, &lb, &w.pubkey(), 1), &custom(11));
+    // L6: a $LEAN bounty that owes its sponsor nothing closes with no token account of the refund owner
+    let ghost = Address::new_unique();
+    let s = c.wallet();
+    let sk = s.pubkey();
+    let gb = post_lean(c, &m, s, Some((ghost, sk)), t + DAY, 0).unwrap();
+    c.set_now(t + DAY + GRACE);
+    let mut ix = refund_lean_ix(c, &gb, &m.mint, false);
+    ix.accounts[2] = meta(ghost, false, true);
+    let res = c.send(&[ix], &[]);
+    r.check("Refund $LEAN: nothing owed and no receipt: closed with the refund owner's wallet in the place of a token account", res.is_ok() && c.gone(&gb.key) && c.gone(&gb.vault), format!("{res:?}"));
+    c.set_now(t);
+    // the devnet build: the same program with a floor of thirty seconds
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dev = std::fs::read(root.join("build/market-devnet.so")).expect("build/market-devnet.so (run make)");
+    let main = std::fs::read(root.join("build/market.so")).unwrap();
+    let differing = main.iter().zip(dev.iter()).filter(|(x, y)| x != y).count();
+    let id = Address::new_unique();
+    c.svm.add_program(id, &dev).expect("market-devnet.so does not load");
+    c.market = id;
+    let try_delay = |c: &mut Chain, delay: u64| {
+        let k = Keypair::new();
+        let ixs = [c.create_account(&p0, &k.pubkey(), CONFIG, &c.market), init_config_ix(c, &admin.pubkey(), &k.pubkey(), &m.checker.pubkey(), &m.fee_vault, &m.mint, delay, GRACE)];
+        c.send(&ixs, &[&admin, &k])
+    };
+    let (d29, d30) = (try_delay(c, 29), try_delay(c, 30));
+    c.market = mk;
+    let m30 = try_delay(c, 30);
+    r.check(&format!("the devnet build (build/market-devnet.so: the same length, {differing} bytes differ) takes delay 30 s and refuses 29; the mainnet build refuses 30"),
+        main.len() == dev.len() && differing > 0 && differing < 32 && d30.is_ok() && d29.is_err() && m30.is_err(), format!("{d29:?} {d30:?} {m30:?}"));
 }
 
 pub fn all(r: &mut Report, c: &mut Chain, fixtures: &std::path::Path) {
@@ -1122,6 +1258,7 @@ pub fn all(r: &mut Report, c: &mut Chain, fixtures: &std::path::Path) {
     canonical_tests(r, c);
     treasury_vault_tests(r, c);
     reachable_tests(r, c);
+    round3_tests(r, c);
     let steps = std::env::var("STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(4000);
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let m = market(c, None);

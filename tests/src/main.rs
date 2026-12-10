@@ -6,6 +6,9 @@
 //!     cargo run --release --manifest-path tests/Cargo.toml [FIXTURES=web/src/market-fixtures.json]
 
 mod vaults;
+mod redteam;
+mod rt2;
+mod rt2b;
 
 use {
     litesvm::LiteSVM,
@@ -228,8 +231,13 @@ fn init_config_ix(c: &Chain, admin: &Address, config: &Address, checker: &Addres
     d.extend_from_slice(&delay.to_le_bytes());
     d.extend_from_slice(&grace.to_le_bytes());
     for v in [MIN_SOL, MIN_LEAN, TERM] { d.extend_from_slice(&v.to_le_bytes()); }
-    Instruction { program_id: c.market, accounts: vec![meta(*admin, true, false), meta(*config, true, true), meta(*checker, false, false), meta(*fee_vault, false, true), meta(*mint, false, false)], data: d }
+    let (base, bump) = canon_base(c, config);
+    d.push(bump);
+    Instruction { program_id: c.market, accounts: vec![meta(*admin, true, false), meta(*config, true, true), meta(*checker, false, false), meta(*fee_vault, false, true), meta(*mint, false, false),
+        meta(base, false, true), meta(SYSTEM, false, false)], data: d }
 }
+/// The base of a config's canonical bounty addresses: the address of the seeds ["cbs1", config], and its bump.
+fn canon_base(c: &Chain, config: &Address) -> (Address, u8) { Address::find_program_address(&[b"cbs1", config.as_ref()], &c.market) }
 fn set_config_ix(c: &Chain, admin: &Address, config: &Address, new_admin: &Address, checker: &Address, fee_vault: &Address, delay: u64, grace: u64) -> Instruction {
     let mut d = vec![1u8];
     d.extend_from_slice(&delay.to_le_bytes());
@@ -241,7 +249,7 @@ fn set_config_ix(c: &Chain, admin: &Address, config: &Address, new_admin: &Addre
 const MIN_SOL: u64 = 10_000_000;
 const MIN_LEAN: u64 = 1_000_000;
 const TERM: u64 = 90 * DAY;
-const CONFIG: usize = 224;
+const CONFIG: usize = 296;
 const BOUNTY: usize = 464;
 const RECEIPT: usize = 80;
 const HASHES: [[u8; 32]; 4] = [[0x11; 32], [0x22; 32], [0x33; 32], [0x44; 32]];
@@ -250,16 +258,16 @@ fn post_data_of(kind: u8, bump: u8, expiry: u64, hashes: &[[u8; 32]; 4], bounty_
     let mut d = vec![2u8, kind, bump];
     d.extend_from_slice(&expiry.to_le_bytes());
     for h in hashes { d.extend_from_slice(h); }
-    d.push(bounty_bump);
+    let _ = bounty_bump; // (a canonical address has no bump)
     d
 }
 fn post_sol_ix(c: &Chain, sponsor: &Address, bounty: &Address, config: &Address, expiry: u64) -> Instruction {
-    Instruction { program_id: c.market, accounts: vec![meta(*sponsor, true, false), meta(*bounty, true, true), meta(*config, false, false), meta(SYSTEM, false, false)], data: post_data(0, 0, expiry) }
+    Instruction { program_id: c.market, accounts: vec![meta(*sponsor, true, false), meta(*bounty, true, true), meta(*config, false, false), meta(SYSTEM, false, false), meta(canon_base(c, config).0, false, false)], data: post_data(0, 0, expiry) }
 }
 fn post_lean_ix(c: &Chain, sponsor: &Address, bounty: &Address, config: &Address, expiry: u64, refund_owner: &Address, vault: &Address, vault_auth: &Address, bump: u8) -> Instruction {
     Instruction {
         program_id: c.market,
-        accounts: vec![meta(*sponsor, true, false), meta(*bounty, true, true), meta(*config, false, false), meta(SYSTEM, false, false),
+        accounts: vec![meta(*sponsor, true, false), meta(*bounty, true, true), meta(*config, false, false), meta(SYSTEM, false, false), meta(canon_base(c, config).0, false, false),
             meta(*refund_owner, false, false), meta(*vault, false, false), meta(*vault_auth, false, true)],
         data: post_data(1, bump, expiry),
     }
@@ -270,7 +278,7 @@ fn commitment(bounty: &Address, payee: &Address, archive: &[u8]) -> [u8; 32] {
 fn submit_ix(c: &Chain, prover: &Address, bounty: &Address, payee: &Address, commit: &[u8; 32]) -> Instruction {
     let mut d = vec![3u8];
     d.extend_from_slice(commit);
-    Instruction { program_id: c.market, accounts: vec![meta(*prover, true, false), meta(*bounty, false, true), meta(*payee, false, false)], data: d }
+    Instruction { program_id: c.market, accounts: vec![meta(*prover, true, false), meta(*bounty, false, true), meta(*payee, false, true)], data: d }
 }
 fn award_ix(c: &Chain, checker: &Address, config: &Address, bounty: &Address, payee: &Address, index: u32, commit: &[u8; 32], verdict: &[u8; 32]) -> Instruction {
     let mut d = vec![4u8];
@@ -422,13 +430,13 @@ fn config_tests(r: &mut Report, c: &mut Chain) {
     let config_kp = config_kp.unwrap();
     let config = config_kp.pubkey();
     r.check("InitConfig: it records magic, admin, checker, fee vault, mint, decimals, delay and grace",
-        c.u64_at(&config, 0) == 0x32464e4f434d504c && c.key_at(&config, 8) == admin.pubkey() && c.key_at(&config, 40) == checker.pubkey()
+        c.u64_at(&config, 0) == 0x33464e4f434d504c && c.key_at(&config, 8) == admin.pubkey() && c.key_at(&config, 40) == checker.pubkey()
             && c.key_at(&config, 72) == fee && c.key_at(&config, 104) == mint && c.data(&config)[136] == 6
             && c.u64_at(&config, 144) == DELAY && c.u64_at(&config, 152) == GRACE && c.data(&config)[160..200] == [0; 40]
             && c.u64_at(&config, 200) == MIN_SOL && c.u64_at(&config, 208) == MIN_LEAN && c.u64_at(&config, 216) == TERM, String::new());
     let p = c.payer.pubkey();
     c.record_ix("InitConfig", &init_config_ix(c, &admin.pubkey(), &config, &checker.pubkey(), &fee, &mint, DELAY, GRACE),
-        &format!("{{\"admin\":\"{}\",\"config\":\"{config}\",\"checker\":\"{}\",\"feeVault\":\"{fee}\",\"leanMint\":\"{mint}\",\"delay\":{DELAY},\"grace\":{GRACE},\"minSol\":{MIN_SOL},\"minLean\":{MIN_LEAN},\"term\":{TERM}}}", admin.pubkey(), checker.pubkey()));
+        &format!("{{\"admin\":\"{}\",\"config\":\"{config}\",\"checker\":\"{}\",\"feeVault\":\"{fee}\",\"leanMint\":\"{mint}\",\"delay\":{DELAY},\"grace\":{GRACE},\"minSol\":{MIN_SOL},\"minLean\":{MIN_LEAN},\"term\":{TERM},\"canonBase\":\"{}\",\"canonBump\":{}}}", admin.pubkey(), checker.pubkey(), canon_base(c, &config).0, canon_base(c, &config).1));
     c.record_account("config", &config);
 
     let ix = init_config_ix(c, &admin.pubkey(), &config, &checker.pubkey(), &fee, &mint, DELAY, GRACE);
@@ -461,18 +469,41 @@ fn config_tests(r: &mut Report, c: &mut Chain) {
     let ix = set_config_ix(c, &admin.pubkey(), &config, &admin.pubkey(), &checker.pubkey(), &fee, 31 * DAY, GRACE);
     r.refused("SetConfig: delay out of bounds", c.send(&[ix], &[&admin]), &custom(14));
     let fee2 = Address::new_unique();
-    let ix = set_config_ix(c, &admin.pubkey(), &config, &admin.pubkey(), &checker.pubkey(), &fee2, DAY, 3 * DAY);
+    let ix = set_config_ix(c, &admin.pubkey(), &config, &admin.pubkey(), &checker.pubkey(), &fee2, 3 * DAY, 4 * DAY);
     c.record_ix("SetConfig", &ix, &format!("{{\"admin\":\"{}\",\"config\":\"{config}\",\"newAdmin\":\"{}\",\"checker\":\"{}\",\"feeVault\":\"{fee2}\",\"delay\":{},\"grace\":{},\"minSol\":{MIN_SOL},\"minLean\":{MIN_LEAN},\"term\":{TERM}}}",
-        admin.pubkey(), admin.pubkey(), checker.pubkey(), DAY, 3 * DAY));
+        admin.pubkey(), admin.pubkey(), checker.pubkey(), 3 * DAY, 4 * DAY));
     r.ok("SetConfig: same admin (account 2 repeats account 0), new fee vault and times", c.send(&[ix], &[&admin]));
     r.check("SetConfig: fee vault, delay and grace changed at once; the checker kept, nothing pending",
-        c.key_at(&config, 72) == fee2 && c.u64_at(&config, 144) == DAY && c.u64_at(&config, 152) == 3 * DAY
+        c.key_at(&config, 72) == fee2 && c.u64_at(&config, 144) == 3 * DAY && c.u64_at(&config, 152) == 4 * DAY
             && c.key_at(&config, 40) == checker.pubkey() && c.data(&config)[160..200] == [0; 40], String::new());
+    // a handover of the admin takes effect only after max(old delay, new delay): here the old delay, 3 days
     let admin2 = c.wallet();
+    let t = c.now();
     let ix = set_config_ix(c, &admin.pubkey(), &config, &admin2.pubkey(), &checker.pubkey(), &fee, DELAY, GRACE);
-    r.ok("SetConfig: a new admin", c.send(&[ix], &[&admin]));
-    let ix = set_config_ix(c, &admin.pubkey(), &config, &admin.pubkey(), &checker.pubkey(), &fee, DELAY, GRACE);
-    r.refused("SetConfig: the old admin no longer can", c.send(&[ix], &[&admin]), &custom(6));
+    r.ok("SetConfig: a new admin is named", c.send(&[ix], &[&admin]));
+    r.check("SetConfig: the admin in force stays; the new one is pending from now + the longer of the old and the new delay",
+        c.key_at(&config, 8) == admin.pubkey() && c.key_at(&config, 224) == admin2.pubkey() && c.u64_at(&config, 256) == t + 3 * DAY, format!("{}", c.u64_at(&config, 256)));
+    let ix = set_config_ix(c, &admin2.pubkey(), &config, &admin2.pubkey(), &checker.pubkey(), &fee, DELAY, GRACE);
+    r.refused("SetConfig: the new admin cannot act before its time", c.send(&[ix.clone()], &[&admin2]), &custom(6));
+    c.set_now(t + 3 * DAY - 1);
+    r.refused("SetConfig: nor in the last second before it", c.send(&[ix.clone()], &[&admin2]), &custom(6));
+    let back = set_config_ix(c, &admin.pubkey(), &config, &admin.pubkey(), &checker.pubkey(), &fee, DELAY, GRACE);
+    r.ok("SetConfig: until then the admin in force can take the handover back (it names itself)", c.send(&[back], &[&admin]));
+    r.check("SetConfig: nothing is pending any more", c.data(&config)[224..264] == [0; 40], String::new());
+    c.set_now(t + 3 * DAY);
+    r.refused("SetConfig: the handover taken back never takes effect", c.send(&[ix.clone()], &[&admin2]), &custom(6));
+    let t = c.now();
+    let again = set_config_ix(c, &admin.pubkey(), &config, &admin2.pubkey(), &checker.pubkey(), &fee, DELAY, GRACE);
+    c.send(&[again.clone()], &[&admin]).unwrap();
+    c.set_now(t + DAY);
+    c.send(&[again], &[&admin]).unwrap();
+    r.check("SetConfig: the same handover sent again keeps its time", c.u64_at(&config, 256) == t + DELAY, String::new());
+    c.set_now(t + DELAY);
+    let old = set_config_ix(c, &admin.pubkey(), &config, &admin.pubkey(), &checker.pubkey(), &fee, DELAY, GRACE);
+    r.refused("SetConfig: from its time the old admin no longer can", c.send(&[old], &[&admin]), &custom(6));
+    r.ok("SetConfig: and the new admin can", c.send(&[ix], &[&admin2]));
+    r.check("SetConfig: it is then recorded as the admin, nothing pending", c.key_at(&config, 8) == admin2.pubkey() && c.data(&config)[224..264] == [0; 40], String::new());
+    c.set_now(T0);
 }
 
 /// A change of checker takes effect after the config's delay: until then the old checker awards, the new does not.
@@ -527,8 +558,9 @@ fn post_tests(r: &mut Report, c: &mut Chain) {
         String::new());
     r.check("Post SOL: the bounty holds rent + reward; the sponsor paid exactly that", c.lamports(&b.key) == rent(BOUNTY) + 2 * SOL
         && before - c.lamports(&b.key.clone()) == c.lamports(&s), format!("{} lamports", c.lamports(&b.key)));
+    let cb = canon_base(c, &m.config).0;
     c.record_ix("PostSol", &post_sol_ix(c, &s, &b.key, &m.config, t + 30 * DAY),
-        &format!("{{\"sponsor\":\"{s}\",\"bounty\":\"{}\",\"config\":\"{}\",\"kind\":0,\"expiry\":{},\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\"}}",
+        &format!("{{\"canonBase\":\"{cb}\",\"sponsor\":\"{s}\",\"bounty\":\"{}\",\"config\":\"{}\",\"kind\":0,\"expiry\":{},\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\"}}",
             b.key, m.config, t + 30 * DAY, hex(&HASHES[0]), hex(&HASHES[1]), hex(&HASHES[2]), hex(&HASHES[3])));
     c.record_account("bountySolOpen", &b.key);
 
@@ -585,8 +617,9 @@ fn post_lean_tests(r: &mut Report, c: &mut Chain) {
     r.check("Post $LEAN: the record (kind 1, vault bump, refund_owner = the sponsor, vault, no fee vault) and the vault holds the reward",
         d[9] == 1 && d[10] == b.bump && c.key_at(&b.key, 80) == b.refund_owner && c.key_at(&b.key, 112) == b.vault && d[144..176] == [0; 32]
             && c.balance(&b.vault) == 5_000_000 && c.account(&b.vault).data.len() == 170, format!("vault {} bytes", c.account(&b.vault).data.len()));
+    let cb = canon_base(c, &m.config).0;
     c.record_ix("PostLean", &post_lean_ix(c, &s, &b.key, &m.config, t + 30 * DAY, &b.refund_owner, &b.vault, &b.vault_auth, b.bump),
-        &format!("{{\"sponsor\":\"{s}\",\"bounty\":\"{}\",\"config\":\"{}\",\"kind\":1,\"expiry\":{},\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\",\"refundOwner\":\"{}\",\"vault\":\"{}\",\"vaultAuth\":\"{}\",\"bump\":{},\"market\":\"{}\",\"leanMint\":\"{}\"}}",
+        &format!("{{\"canonBase\":\"{cb}\",\"sponsor\":\"{s}\",\"bounty\":\"{}\",\"config\":\"{}\",\"kind\":1,\"expiry\":{},\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\",\"refundOwner\":\"{}\",\"vault\":\"{}\",\"vaultAuth\":\"{}\",\"bump\":{},\"market\":\"{}\",\"leanMint\":\"{}\"}}",
             b.key, m.config, t + 30 * DAY, hex(&HASHES[0]), hex(&HASHES[1]), hex(&HASHES[2]), hex(&HASHES[3]), b.refund_owner, b.vault, b.vault_auth, b.bump, c.market, m.mint));
     c.record_account("bountyLeanOpen", &b.key);
 
@@ -630,7 +663,7 @@ fn post_lean_tests(r: &mut Report, c: &mut Chain) {
     let signer = Keypair::new();
     let vault = c.ata(&TOKEN_2022, &m.mint, &signer.pubkey());
     let mut ix = post_lean_ix(c, &w.pubkey(), &kp.pubkey(), &m.config, t + DAY, &src, &vault, &signer.pubkey(), 255);
-    ix.accounts[6].is_signer = true;
+    ix.accounts[7].is_signer = true;
     let ixs = [c.create_account(&w.pubkey(), &kp.pubkey(), BOUNTY, &c.market), ix];
     r.refused("Post $LEAN: vault_auth signed the transaction", c.send(&ixs, &[&w, &kp, &signer]), &custom(8));
     let kp = Keypair::new();
@@ -864,7 +897,9 @@ fn lean_flow(r: &mut Report, c: &mut Chain) {
     c.send(&[ix], &[&top]).unwrap();
     let prover = c.wallet();
     let p_acc = c.ata(&TOKEN_2022, &m.mint, &prover.pubkey());
-    submit(c, &b, &prover, &p_acc).unwrap();
+    submit(c, &b, &prover, &prover.pubkey()).unwrap();
+    r.refused("Submit $LEAN: a payee that is a token account, not a wallet", submit(c, &b, &prover, &p_acc), &custom(11));
+    r.refused("Submit $LEAN: a payee that is another program's account (the config)", submit(c, &b, &prover, &m.config), &custom(11));
     // the payee of a $LEAN bounty is a wallet's key: Release pays any $LEAN account that wallet owns
     let other_mint = c.lean_mint();
     let wrong = c.ata(&TOKEN_2022, &other_mint, &prover.pubkey());
@@ -906,7 +941,7 @@ fn lean_flow(r: &mut Report, c: &mut Chain) {
         let t = c.now();
         let b = post_lean(c, &m, sponsor, None, t + DAY, 3_000_000).unwrap();
         if !cancel {
-            submit(c, &b, &prover, &p_acc).unwrap();
+            submit(c, &b, &prover, &prover.pubkey()).unwrap();
             r.refused("Refund $LEAN: too early", c.send(&[refund_lean_ix(c, &b, &m.mint, false)], &[]), &custom(4));
             c.set_now(t + DAY + GRACE);
             let mut bad = refund_lean_ix(c, &b, &m.mint, false);
@@ -1226,6 +1261,9 @@ fn main() {
     treasury_tests(&mut r, &mut c);
     if std::env::var("MAINNET_ELF").is_ok() { println!("token programs: mainnet's own builds\n"); }
     vaults::all(&mut r, &mut c, &root.join("farm/tests/fixtures"));
+    redteam::run(&mut r, &mut c);
+    // the second red team's tests (targeted cases, the alias matrix, the dispatch fuzz), with the outcomes of the fixed build
+    rt2::run(&mut r, &mut c, &root.join("farm/tests/fixtures"));
     if let Ok(path) = std::env::var("FIXTURES") {
         let body = format!("{{\"market\":\"{}\",\"treasury\":\"{}\",\"amm\":\"{}\",\"entries\":[\n{}\n]}}\n", c.market, c.treasury, c.amm, c.fx.join(",\n"));
         std::fs::write(&path, body).unwrap();

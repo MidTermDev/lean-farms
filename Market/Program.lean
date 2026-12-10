@@ -12,24 +12,29 @@ whole escrow to the winner (SOL: 5% to the fee vault). An unawarded bounty is re
 back exactly its amount, and the rest of the escrow goes to the sponsor. Nothing else moves escrow.
 
 A bounty account is a fresh keypair's (the sponsor chooses the expiry), or the **canonical** account of its
-statement: the address of the seeds `["cbt1", sha256(config ‖ kind ‖ program_id ‖ build_hash ‖ statement_hash ‖
-env_hash), bump]`, which this program allocates itself and whose expiry is `now + term` of the config. There is
-one canonical bounty per config, kind and statement at a time.
+statement: the address `sha256(canon_base ‖ seed ‖ this program's id)`, `seed = sha256(kind ‖ program_id ‖
+build_hash ‖ statement_hash ‖ env_hash)` with the top bit of each byte cleared, which this program computes and
+allocates itself (the System program's address "with a seed": it has no bump, so a statement has exactly one),
+and whose expiry is `now + term` of the config. There is one canonical bounty per config, kind and statement.
 
 Every account of an instruction is a distinct, full account (a repeat is refused), except where noted:
 SetConfig's `new_admin`, Submit's `payee` and a $LEAN Post's `refund_owner` may repeat account 0.
 
 ## Accounts
 
-Config (owned by this program, 224 bytes):
+Config (owned by this program, 296 bytes):
 
-    [0..8]     magic "LPMCONF2"        [8..40]    admin            [40..72]   checker
+    [0..8]     magic "LPMCONF3"        [8..40]    admin            [40..72]   checker
     [72..104]  fee_vault               [104..136] lean_mint        [136]      lean_decimals
     [144..152] delay                   [152..160] grace
     [160..192] next_checker            [192..200] next_from: from this time on, next_checker is the checker
                                                   (0: no change pending)
     [200..208] min_sol                 [208..216] min_lean: the least amount of one Contribute
     [216..224] term: a canonical bounty expires this long after it is posted
+    [137]      canon_bump              [264..296] canon_base: the address of ["cbs1", config, canon_bump], the
+                                                  base of the config's canonical bounty addresses
+    [224..256] next_admin              [256..264] admin_from: from this time on, next_admin is the admin
+                                                  (0: no handover pending)
 
 Bounty (owned by this program, 464 bytes):
 
@@ -52,15 +57,15 @@ refund takes only what is above.
 
 ## Instructions (tag = first byte)
 
-    0 InitConfig  [0, delay u64, grace u64, min_sol u64, min_lean u64, term u64]
-                  admin (S), config (S, W), checker, fee_vault (W), lean_mint
+    0 InitConfig  [0, delay u64, grace u64, min_sol u64, min_lean u64, term u64, canon_bump]
+                  admin (S), config (S, W), checker, fee_vault (W), lean_mint, canon_base (W), system_program
     1 SetConfig   [1, delay u64, grace u64, min_sol u64, min_lean u64, term u64]
                   admin (S), config (W), new_admin, checker, fee_vault (W)
-    2 Post        [2, kind, vault_bump, expiry u64, program_id, build_hash, statement_hash, env_hash, bounty_bump]
-                  SOL: sponsor (S), bounty (W; S unless canonical), config, system_program
+    2 Post        [2, kind, vault_bump, expiry u64, program_id, build_hash, statement_hash, env_hash]
+                  SOL: sponsor (S), bounty (W; S unless canonical), config, system_program, canon_base
                   $LEAN: + refund_owner, vault, vault_auth (W)
                   canonical (the bounty did not sign): expiry is 0 in the data
-    3 Submit      [3, commitment 32]          prover (S), bounty (W), payee
+    3 Submit      [3, commitment 32]          prover (S), bounty (W), payee (SOL: W)
     4 Award       [4, index u32, commitment 32, verdict_hash 32]   checker (S), config, bounty (W), payee (SOL: W)
     5 Veto        [5]                         admin (S), config, bounty (W)
     6 Release     [6]   SOL: bounty (W), winner (W), fee_vault (W), sponsor (W)
@@ -90,14 +95,14 @@ namespace Market
 
 /-! ## Constants -/
 
-abbrev configMagic  : UInt64 := 0x32464e4f434d504c  -- "LPMCONF2"
+abbrev configMagic  : UInt64 := 0x33464e4f434d504c  -- "LPMCONF3"
 abbrev bountyMagic  : UInt64 := 0x3259544e424d504c  -- "LPMBNTY2"
 abbrev receiptMagic : UInt64 := 0x31545043524d504c  -- "LPMRCPT1"
 abbrev tagVault     : UInt32 := 0x31746c76          -- "vlt1"
-abbrev tagBounty    : UInt32 := 0x31746263          -- "cbt1"
+abbrev tagBase      : UInt32 := 0x31736263          -- "cbs1"
 abbrev submitLog   : UInt64 := 0x4c504d53          -- "SMPL": the indexer's tag for a Submit's log line
 
-abbrev configSize  : UInt64 := 224
+abbrev configSize  : UInt64 := 296
 abbrev bountySize  : UInt64 := 464
 abbrev receiptSize : UInt64 := 80
 
@@ -113,6 +118,10 @@ abbrev cNextFrom    : UInt64 := 192
 abbrev cMinSol      : UInt64 := 200
 abbrev cMinLean     : UInt64 := 208
 abbrev cTerm        : UInt64 := 216
+abbrev cCanonBump   : UInt64 := 137
+abbrev cNextAdmin   : UInt64 := 224
+abbrev cAdminFrom   : UInt64 := 256
+abbrev cCanonBase   : UInt64 := 264
 
 abbrev bState      : UInt64 := 8
 abbrev bKind       : UInt64 := 9
@@ -146,6 +155,12 @@ abbrev stRefunding : UInt8 := 3
 abbrev stPaid    : UInt8 := 4
 
 abbrev maxDelay  : UInt64 := 2592000    -- 30 days
+/-- The least `delay` a config may have: the veto window of its bounties, and the wait before a new checker or a
+new admin is in force, are never shorter. A constant of the build: the program deployed on mainnet
+(`Market.entrypoint`, build/market.so) has two days; the devnet build (`Market.entrypointDevnet`,
+build/market-devnet.so) is the same source with thirty seconds, for test runs. -/
+abbrev floorMainnet : UInt64 := 172800
+abbrev floorDevnet  : UInt64 := 30
 abbrev maxGrace  : UInt64 := 7776000    -- 90 days
 abbrev maxExpiry : UInt64 := 63158400   -- two years
 /-- The rent-exempt minimum of a bounty account (464 bytes): what a bounty must hold when it is posted, so that
@@ -254,31 +269,67 @@ decreasing_by
   requireOwner receipt progId Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen receipt) == receiptSize) Err.invalidAccountData
 
-/-- `delay`, `grace` and `term` within their bounds. -/
-@[inline] def checkTimes (delay grace term : UInt64) : SolanaM Unit :=
-  SolanaM.require (delay <= maxDelay && grace <= maxGrace && term > 0 && term <= maxExpiry) E.badConfig
+/-- `delay`, `grace` and `term` within their bounds; `delay` is at least the build's floor. -/
+@[inline] def checkTimes (delay grace term floor : UInt64) : SolanaM Unit :=
+  SolanaM.require (delay >= floor && delay <= maxDelay && grace <= maxGrace && term > 0 && term <= maxExpiry) E.badConfig
 
 /-- Where the checker's key is in a config's data `d` at time `now`: a pending change counts from `next_from`. -/
 @[inline] def checkerAt (d : Ptr) (now : UInt64) : SolanaM Ptr := do
   let t ← loadU64 d cNextFrom
   return (if t != 0 && now >= t then d + cNextChecker else d + cChecker)
 
+/-- Where the admin's key is in a config's data `d` at time `now`: a handover counts from `admin_from`. -/
+@[inline] def adminAt (d : Ptr) (now : UInt64) : SolanaM Ptr := do
+  let t ← loadU64 d cAdminFrom
+  return (if t != 0 && now >= t then d + cNextAdmin else d + cAdmin)
+
+/-- Is the key at `p` 32 zero bytes (the System program's id)? -/
+@[noinline] def isZeroKey (p : Ptr) : SolanaM Bool := do
+  return ((← loadU64 p 0) == 0 && (← loadU64 p 8) == 0 && (← loadU64 p 16) == 0 && (← loadU64 p 24) == 0)
+
+/-- What a payee must be, at Submit and again at Award (so that the checker is never asked to award what Award
+would refuse). A SOL bounty's is the account Release pays: none of the accounts Release names beside it (an
+account given twice is refused), and passed writable, which the runtime allows of no reserved address and of no
+program the transaction calls: so a Release can always name it and credit it. A $LEAN bounty's is a key, the
+winner's wallet: Release pays any $LEAN account that key owns; it must be an account the System program owns (one
+that does not exist yet counts), so that a token account or another program's account is not named by mistake,
+which would leave the prize in an account nobody can sign for. -/
+@[noinline] def checkPayee (payee bounty : AccountView) : SolanaM Unit := do
+  let d := bounty.dataPtr
+  if (← loadU8 d bKind) == 0 then
+    requireNotKey payee bounty.keyPtr E.badPayee
+    requireNotKey payee (d + bSponsor) E.badPayee
+    requireNotKey payee (d + bFeeVault) E.badPayee
+    SolanaM.require (← AccountView.isWritable payee) E.badPayee
+  else
+    SolanaM.require (← isZeroKey payee.ownerPtr) E.badPayee
+
 /-! ## Config -/
 
 /-- Writes the five terms of the instruction data (`delay`, `grace`, `min_sol`, `min_lean`, `term`), checked. -/
-@[noinline] def storeTerms (d ixPtr : Ptr) : SolanaM Unit := do
+@[noinline] def storeTerms (d ixPtr : Ptr) (floor : UInt64) : SolanaM Unit := do
   let delay ← loadU64 ixPtr 1
   let grace ← loadU64 ixPtr 9
   let term ← loadU64 ixPtr 33
-  checkTimes delay grace term
+  checkTimes delay grace term floor
   storeU64 d cDelay delay
   storeU64 d cGrace grace
   storeU64 d cMinSol (← loadU64 ixPtr 17)
   storeU64 d cMinLean (← loadU64 ixPtr 25)
   storeU64 d cTerm term
 
-@[noinline] def initConfig (admin config checker feeVault leanMint : AccountView) (progId ixPtr : Ptr) :
-    SolanaM Unit := do
+/-- A fee vault is an account Release can credit: passed writable (the runtime allows that of no reserved address),
+not this program and not any program's account. -/
+@[noinline] def checkFeeVault (feeVault : AccountView) (progId : Ptr) : SolanaM Unit := do
+  SolanaM.require (← AccountView.isWritable feeVault) E.badConfig
+  SolanaM.require (!(← AccountView.isExecutable feeVault)) E.badConfig
+  requireNotKey feeVault progId E.badConfig
+
+/-- `canon_base` is the address of the seeds `["cbs1", config, bump]` with this program's id, which a zero-byte
+allocation signed with them proves (the base did not sign the transaction itself). It is the base of every
+canonical bounty address of the config. -/
+@[noinline] def initConfig (admin config checker feeVault leanMint base sysProg : AccountView) (progId ixPtr : Ptr)
+    (floor : UInt64) : SolanaM Unit := do
   requireSigner admin
   requireSigner config
   requireWritable config
@@ -293,77 +344,147 @@ decreasing_by
   SolanaM.require ((← AccountView.readDataU8 leanMint 45) == 1) Err.uninitializedAccount
   SolanaM.require ((← AccountView.readDataU32 leanMint 46) == 0) E.badMint
   mintExts leanMint.dataPtr ml 166 8
-  -- (the fee vault was passed writable: the runtime allows that of no reserved address, so Release can credit it)
-  SolanaM.require (← AccountView.isWritable feeVault) E.badConfig
+  checkFeeVault feeVault progId
+  SolanaM.require (!(← AccountView.isSigner base)) E.badConfig
+  checkSystemProg sysProg
+  let bump ← loadU8 ixPtr 41
+  systemAllocateSigned sysProg base 0 tagBase config.keyPtr bump
   let d := config.dataPtr
-  zeroWords d 0 28
+  zeroWords d 0 37
   storeU64 d 0 configMagic
   copyKey (d + cAdmin) admin.keyPtr
   copyKey (d + cChecker) checker.keyPtr
   copyKey (d + cFeeVault) feeVault.keyPtr
   copyKey (d + cLeanMint) leanMint.keyPtr
   storeU8 d cDecimals (← AccountView.readDataU8 leanMint 44)
-  storeTerms d ixPtr
+  storeU8 d cCanonBump bump
+  copyKey (d + cCanonBase) base.keyPtr
+  storeTerms d ixPtr floor
 
-/-- A new checker key takes effect `delay` seconds after the change (the config's delay before it), so that a
-watcher can veto what a stolen admin key installs: until then the current checker stays. -/
-@[noinline] def setConfig (admin config newAdmin checker feeVault : AccountView) (progId ixPtr : Ptr) (now : UInt64) :
+/-- A key of the config that changes only after a wait (the checker, the admin): the key in force is at `cur`, the
+pending one at `next`, its time in the word after it. First a change that has come due takes effect. Then, of the
+key wanted (at `want`): the key in force clears what is pending; the pending key keeps its time (the same change
+sent again does not start the wait anew, nor shorten it); any other key becomes pending, in force from `due`. -/
+@[noinline] def setDelayed (d : Ptr) (cur next : UInt64) (want : Ptr) (now due : UInt64) : SolanaM Unit := do
+  let t ← loadU64 d (next + 32)
+  if t != 0 && now >= t then
+    copyKey (d + cur) (d + next)
+    zeroWords d next 5
+  if (← pubkeyEq want (d + cur)) then
+    zeroWords d next 5
+  else
+    let t ← loadU64 d (next + 32)
+    let same ← pubkeyEq want (d + next)
+    if !(same && t != 0) then
+      copyKey (d + next) want
+      storeU64 d (next + 32) due
+
+/-- The admin in force changes the config. A new checker key and a new admin take effect only `max(old delay, new
+delay)` seconds later, and `delay` is never under the build's floor: until then the checker and the admin in
+force stay, so that the admin in force can still veto and can take the change back (by naming the keys in force
+again), whatever else the same or a later instruction of the transaction sets. The fee vault, the times and the
+minimums change at once, for bounties posted afterwards: a bounty keeps the fee vault, delay and grace it was
+posted with. -/
+@[noinline] def setConfig (admin config newAdmin checker feeVault : AccountView) (progId ixPtr : Ptr) (now floor : UInt64) :
     SolanaM Unit := do
   checkConfig config progId
   requireWritable config
   let d := config.dataPtr
   requireSigner admin
-  requireKey admin (d + cAdmin) E.wrongAdmin
-  SolanaM.require (← AccountView.isWritable feeVault) E.badConfig
-  -- a change that has come due becomes the checker
-  let cur ← checkerAt d now
-  copyKey (d + cChecker) cur
-  if (← pubkeyEq checker.keyPtr (d + cChecker)) then
-    -- the checker stays: nothing pending
-    zeroWords d cNextChecker 5
-  else
-    let t ← loadU64 d cNextFrom
-    let same ← pubkeyEq checker.keyPtr (d + cNextChecker)
-    -- (the same change sent again keeps its time)
-    if !(same && t != 0) then
-      copyKey (d + cNextChecker) checker.keyPtr
-      storeU64 d cNextFrom (← checkedAdd64 now (← loadU64 d cDelay))
-  copyKey (d + cAdmin) newAdmin.keyPtr
+  requireKey admin (← adminAt d now) E.wrongAdmin
+  checkFeeVault feeVault progId
+  let old ← loadU64 d cDelay
+  let new ← loadU64 ixPtr 1
+  let due ← checkedAdd64 now (if new > old then new else old)
+  setDelayed d cChecker cNextChecker checker.keyPtr now due
+  setDelayed d cAdmin cNextAdmin newAdmin.keyPtr now due
   copyKey (d + cFeeVault) feeVault.keyPtr
-  storeTerms d ixPtr
+  storeTerms d ixPtr floor
 
 /-! ## Post -/
 
-/-- Makes the canonical bounty account of the statement in the instruction data: allocates it and assigns it to
-this program, signing for the address of the seeds `["cbt1", h, bump]`, `h = sha256(config ‖ kind ‖ the four
-hashes)`. The runtime refuses either call unless `bounty` is that address. Lamports sent to the address
-beforehand do not matter. An account that has data already is not allocated again: it is this program's (only
-this program signs for the address), either a bounty that is still there, which the caller refuses by its magic,
-or the emptied account of a closed one that was sent lamports in the transaction that closed it and so was not
-deleted; the assignment, which then changes nothing, still proves the address. -/
-@[noinline] def createCanonical (bounty config sysProg : AccountView) (progId ixPtr : Ptr) : SolanaM Unit := do
-  checkSystemProg sysProg
-  -- 48 bytes of slices, 32 of digest
-  let buf ← stackAlloc 80
-  storeU64 buf 0 config.keyPtr
-  storeU64 buf 8 32
-  storeU64 buf 16 (ixPtr + 1)
-  storeU64 buf 24 1
-  storeU64 buf 32 (ixPtr + 11)
-  storeU64 buf 40 128
-  let rc ← sha256 buf 3 (buf + 48)
+/-- System `AllocateWithSeed` of `space` bytes for `account`, owned by the program whose id is at `owner`, at the
+address the System program derives from `base`, the 32-byte `seed` and that owner; `base` signs with the seeds
+`["cbs1", key at keySeed, bump]`. -/
+@[noinline] def allocateWithSeed (sysProg account base : AccountView) (seed owner keySeed : Ptr) (space : UInt64)
+    (bump : UInt8) : SolanaM Unit := do
+  -- 40 instruction + 32 metas + 112 infos + 120 data + 8 seed bytes + 48 seeds + 16 signer = 376
+  let buf ← stackAlloc 376
+  let metas := buf + 40
+  let infos := buf + 72
+  let data := buf + 184
+  let sb := buf + 304
+  let seeds := buf + 312
+  let signer := buf + 360
+  -- [9 u32] ‖ base ‖ [32 u64] ‖ seed ‖ space ‖ owner
+  storeU32 data 0 9
+  copyKey (data + 4) base.keyPtr
+  storeU64 data 36 32
+  copyKey (data + 44) seed
+  storeU64 data 76 space
+  copyKey (data + 84) owner
+  writeMeta metas account 1 0
+  writeMeta (metas + 16) base 0 1
+  writeAccountInfo infos account
+  writeAccountInfo (infos + 56) base
+  writeInstruction buf sysProg.keyPtr metas 2 data 116
+  storeU32 sb 0 tagBase
+  storeU8 sb 4 bump
+  storeU64 seeds 0 sb
+  storeU64 seeds 8 4
+  storeU64 seeds 16 keySeed
+  storeU64 seeds 24 32
+  storeU64 seeds 32 (sb + 4)
+  storeU64 seeds 40 1
+  storeU64 signer 0 seeds
+  storeU64 signer 8 3
+  let rc ← sysInvokeSignedC buf infos 2 signer 1
   SolanaM.require (rc == 0) rc
-  let bump ← loadU8 ixPtr 139
+
+/-- The canonical bounty account of the statement in the instruction data. Its address has no free part: it is
+`sha256(base ‖ seed ‖ this program's id)`, the address the System program gives an account made "with a seed",
+where `base` is the config's recorded `canon_base` and `seed` is `sha256(kind ‖ the four hashes)` with the top bit
+of each byte cleared (a seed is text). The address is computed here and `bounty` must be it: one statement, one
+address. An account there with no data yet is allocated and given to this program (the base signs; lamports sent
+beforehand do not matter). One that has data already is this program's: a bounty that is still there, which the
+caller refuses by its magic, or the emptied account of a closed one that was sent lamports in the transaction that
+closed it and so was not deleted. -/
+@[noinline] def createCanonical (bounty config base sysProg : AccountView) (progId ixPtr : Ptr) : SolanaM Unit := do
+  checkSystemProg sysProg
+  let c := config.dataPtr
+  requireKey base (c + cCanonBase) E.wrongAccount
+  -- 48 bytes of slices, the seed, the address
+  let buf ← stackAlloc 112
+  let seed := buf + 48
+  let addr := buf + 80
+  storeU64 buf 0 (ixPtr + 1)
+  storeU64 buf 8 1
+  storeU64 buf 16 (ixPtr + 11)
+  storeU64 buf 24 128
+  let rc ← sha256 buf 2 seed
+  SolanaM.require (rc == 0) rc
+  storeU64 seed 0 ((← loadU64 seed 0) &&& 0x7f7f7f7f7f7f7f7f)
+  storeU64 seed 8 ((← loadU64 seed 8) &&& 0x7f7f7f7f7f7f7f7f)
+  storeU64 seed 16 ((← loadU64 seed 16) &&& 0x7f7f7f7f7f7f7f7f)
+  storeU64 seed 24 ((← loadU64 seed 24) &&& 0x7f7f7f7f7f7f7f7f)
+  storeU64 buf 0 base.keyPtr
+  storeU64 buf 8 32
+  storeU64 buf 16 seed
+  storeU64 buf 24 32
+  storeU64 buf 32 progId
+  storeU64 buf 40 32
+  let rc ← sha256 buf 3 addr
+  SolanaM.require (rc == 0) rc
+  requireKey bounty addr E.wrongAccount
   if (← AccountView.dataLen bounty) == 0 then
-    systemAllocateSigned sysProg bounty bountySize tagBounty (buf + 48) bump
-  systemAssignSigned sysProg bounty progId tagBounty (buf + 48) bump
+    allocateWithSeed sysProg bounty base seed progId config.keyPtr bountySize (← loadU8 c cCanonBump)
 
 /-- The common part of Post: the sponsor signed; the config is this program's; the bounty is a writable,
 uninitialized account of this program of 464 bytes holding its rent, which signed, or else is the canonical
 account of the statement and is made here; neither the sponsor nor the bounty is the config's fee vault, and the sponsor is not
 the $LEAN mint; `now < expiry ≤ now + 2 years`, or for a canonical bounty `expiry = now + term`.
 Writes the bounty's record (the $LEAN fields are written by `postLean`). -/
-@[noinline] def postCommon (sponsor bounty config sysProg : AccountView) (progId ixPtr : Ptr) (now : UInt64) :
+@[noinline] def postCommon (sponsor bounty config sysProg base : AccountView) (progId ixPtr : Ptr) (now : UInt64) :
     SolanaM Unit := do
   requireSigner sponsor
   checkConfig config progId
@@ -372,7 +493,7 @@ Writes the bounty's record (the $LEAN fields are written by `postLean`). -/
   let canonical := !(← AccountView.isSigner bounty)
   if canonical then
     SolanaM.require (given == 0) E.badExpiry
-    createCanonical bounty config sysProg progId ixPtr
+    createCanonical bounty config base sysProg progId ixPtr
   requireWritable bounty
   requireOwner bounty progId Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen bounty) == bountySize) Err.invalidAccountData
@@ -382,6 +503,9 @@ Writes the bounty's record (the $LEAN fields are written by `postLean`). -/
   requireNotKey sponsor (c + cFeeVault) E.wrongAccount
   requireNotKey sponsor (c + cLeanMint) E.wrongAccount
   requireNotKey bounty (c + cFeeVault) E.wrongAccount
+  -- (nor a program the Release would call: the runtime does not let a called program's account be written)
+  requireNotKey sponsor progId E.wrongAccount
+  SolanaM.require (!(← isToken2022 sponsor.keyPtr)) E.wrongAccount
   let kind ← loadU8 ixPtr 1
   SolanaM.require (kind <= 1) E.badKind
   let term ← loadU64 c cTerm
@@ -436,12 +560,13 @@ Records the vault, its bump and the owner of the accounts the sponsor's refund m
 
 /-- Counts a submission: the bounty is open and not expired. The commitment stays in the transaction; the index
 (the count before) is logged. -/
-@[noinline] def submit (prover bounty : AccountView) (progId : Ptr) (now : UInt64) : SolanaM Unit := do
+@[noinline] def submit (prover bounty payee : AccountView) (progId : Ptr) (now : UInt64) : SolanaM Unit := do
   requireSigner prover
   checkBounty bounty progId
   let d := bounty.dataPtr
   SolanaM.require ((← loadU8 d bState) == stOpen) E.notOpen
   SolanaM.require (now < (← loadU64 d bExpiry)) E.tooLate
+  checkPayee payee bounty
   let k ← loadU32 d bSubs
   SolanaM.require (k < 0xFFFFFFFF) Err.arithmeticOverflow
   storeU32 d bSubs (k + 1)
@@ -462,16 +587,7 @@ Records the vault, its bump and the owner of the accounts the sponsor's refund m
   SolanaM.require (index < (← loadU32 d bSubs)) E.badIndex
   let last ← checkedAdd64 (← loadU64 d bExpiry) (← loadU64 d bGrace)
   SolanaM.require (now < last) E.tooLate
-  -- (so that Release never sees one account twice)
-  -- SOL: the payee is the account Release pays. It is none of the accounts Release names beside it (an account
-  -- given twice is refused), and it was passed writable, which the runtime allows of no reserved address: so a
-  -- Release can always name it and credit it. $LEAN: the payee is only a key, the winner's wallet; Release pays
-  -- any $LEAN account that key owns, so nothing done to one token account can keep the payout from it.
-  if (← loadU8 d bKind) == 0 then
-    requireNotKey payee bounty.keyPtr E.badPayee
-    requireNotKey payee (d + bSponsor) E.badPayee
-    requireNotKey payee (d + bFeeVault) E.badPayee
-    SolanaM.require (← AccountView.isWritable payee) E.badPayee
+  checkPayee payee bounty
   storeU8 d bState stAwarded
   copyKey (d + bWinner) payee.keyPtr
   copyKey (d + bCommitment) (ixPtr + 5)
@@ -485,7 +601,7 @@ Records the vault, its bump and the owner of the accounts the sponsor's refund m
   checkBounty bounty progId
   let d := bounty.dataPtr
   requireSigner admin
-  requireKey admin (config.dataPtr + cAdmin) E.wrongAdmin
+  requireKey admin (← adminAt config.dataPtr now) E.wrongAdmin
   requireKey config (d + bConfig) E.wrongAccount
   SolanaM.require ((← loadU8 d bState) == stAwarded) E.notAwarded
   let last ← checkedAdd64 (← loadU64 d bAwardTime) (← loadU64 d bDelay)
@@ -661,14 +777,17 @@ Token-2022. -/
   tokenTransferCheckedSigned tokProg vault mint dest vaultAuth amount (← AccountView.readDataU8 mint 44) tagVault
     bounty.keyPtr (← loadU8 bounty.dataPtr bBump)
 
-/-- Pays `dest` what a $LEAN bounty's vault holds above `contributed`; then, with no receipt left, closes the
-vault to the sponsor, gives the bounty's lamports to the sponsor and leaves it empty. `dest` and `sponsor` are
-checked by the caller. -/
-@[noinline] def payOutLean (bounty sponsor dest vault vaultAuth mint tokProg : AccountView) : SolanaM Unit := do
+/-- Pays what a $LEAN bounty's vault holds above `contributed` into `dest`, which must then be a $LEAN account
+that the key at `owner` owns (with nothing to pay, `dest` is not looked at: closing needs no token account);
+then, with no receipt left, closes the vault to the sponsor, gives the bounty's lamports to the sponsor and leaves
+it empty. `sponsor` is checked by the caller. -/
+@[noinline] def payOutLean (bounty sponsor dest vault vaultAuth mint tokProg : AccountView) (owner : Ptr) :
+    SolanaM Unit := do
   let d := bounty.dataPtr
   checkVaultCall bounty vault mint tokProg
   let t ← checkedSub64 (← AccountView.readDataU64 vault 64) (← loadU64 d bContributed) Err.insufficientFunds
   if t > 0 then
+    checkOwnedLean dest mint.keyPtr owner
     payLean bounty dest vault vaultAuth mint tokProg t
   if (← loadU64 d bReceipts) == 0 then
     closeSigned tokProg vault sponsor vaultAuth bounty.keyPtr (← loadU8 d bBump)
@@ -681,18 +800,16 @@ owns: whoever sends Release chooses which, but only among the winner's own. With
     (now : UInt64) : SolanaM Unit := do
   checkDue bounty progId now 1
   let d := bounty.dataPtr
-  checkOwnedLean dest mint.keyPtr (d + bWinner)
   requireKey sponsor (d + bSponsor) E.wrongAccount
   storeU8 d bState stPaid
   storeU64 d bContributed 0
-  payOutLean bounty sponsor dest vault vaultAuth mint tokProg
+  payOutLean bounty sponsor dest vault vaultAuth mint tokProg (d + bWinner)
 
 /-- The sponsor's refund of a $LEAN bounty, into a $LEAN account that `refund_owner` owns. -/
 @[noinline] def refundLean (bounty sponsor dest vault vaultAuth mint tokProg : AccountView) (progId : Ptr)
     (now : UInt64) : SolanaM Unit := do
   checkRefund bounty sponsor progId now 1
-  checkOwnedLean dest mint.keyPtr (bounty.dataPtr + bRefundTo)
-  payOutLean bounty sponsor dest vault vaultAuth mint tokProg
+  payOutLean bounty sponsor dest vault vaultAuth mint tokProg (bounty.dataPtr + bRefundTo)
 
 /-- Settles a receipt: it is this bounty's and `contributor` is its contributor. On a PAID bounty nothing is
 owed. Else the bounty is REFUNDING, or OPEN past `expiry + grace`, and the receipt's amount is owed: it is
@@ -749,20 +866,23 @@ contributor owns. -/
   let _ ← getClock buf
   loadU64 buf 32
 
-def entrypoint (input : Ptr) : SolanaM Unit := do
+/-- The program, with the build's floor of `delay`. -/
+@[inline] def run (floor : UInt64) (input : Ptr) : SolanaM Unit := do
   let (n, a0, ix, progId) ← Input.parseIxOnly input
   SolanaM.require (ix.len >= 1) Err.invalidInstructionData
   let op ← loadU8 ix.ptr 0
   let now ← clockNow
   AccountView.requireNonDup a0
   if op == 0 then
-    SolanaM.require (n == 5) Err.notEnoughAccountKeys
-    SolanaM.require (ix.len == 41) Err.invalidInstructionData
+    SolanaM.require (n == 7) Err.notEnoughAccountKeys
+    SolanaM.require (ix.len == 42) Err.invalidInstructionData
     let a1 ← nextDistinct a0
     let a2 ← nextDistinct a1
     let a3 ← nextDistinct a2
     let a4 ← nextDistinct a3
-    initConfig a0 a1 a2 a3 a4 progId ix.ptr
+    let a5 ← nextDistinct a4
+    let a6 ← nextDistinct a5
+    initConfig a0 a1 a2 a3 a4 a5 a6 progId ix.ptr floor
   else if op == 1 then
     SolanaM.require (n == 5) Err.notEnoughAccountKeys
     SolanaM.require (ix.len == 41) Err.invalidInstructionData
@@ -771,31 +891,32 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
     let a2 ← AccountView.resolveDup a2c 0 a0
     let a3 ← nextDistinct a2c
     let a4 ← nextDistinct a3
-    setConfig a0 a1 a2 a3 a4 progId ix.ptr now
+    setConfig a0 a1 a2 a3 a4 progId ix.ptr now floor
   else if op == 2 then
-    SolanaM.require (ix.len == 140) Err.invalidInstructionData
+    SolanaM.require (ix.len == 139) Err.invalidInstructionData
     let lean := (← loadU8 ix.ptr 1) == 1
-    SolanaM.require (n == (if lean then 7 else 4)) Err.notEnoughAccountKeys
+    SolanaM.require (n == (if lean then 8 else 5)) Err.notEnoughAccountKeys
     let a1 ← nextDistinct a0
     let a2 ← nextDistinct a1
     let a3 ← nextDistinct a2
+    let a4 ← nextDistinct a3
     if lean then
       -- (the accounts are found before the bounty's data can grow)
-      let a4c ← AccountView.nextCursor a3
-      let a4 ← AccountView.resolveDup a4c 0 a0
-      let a5 ← nextDistinct a4c
-      let a6 ← nextDistinct a5
-      postCommon a0 a1 a2 a3 progId ix.ptr now
-      postLean a1 a2 a4 a5 a6 a3 ix.ptr
+      let a5c ← AccountView.nextCursor a4
+      let a5 ← AccountView.resolveDup a5c 0 a0
+      let a6 ← nextDistinct a5c
+      let a7 ← nextDistinct a6
+      postCommon a0 a1 a2 a3 a4 progId ix.ptr now
+      postLean a1 a2 a5 a6 a7 a3 ix.ptr
     else
-      postCommon a0 a1 a2 a3 progId ix.ptr now
+      postCommon a0 a1 a2 a3 a4 progId ix.ptr now
   else if op == 3 then
     SolanaM.require (n == 3) Err.notEnoughAccountKeys
     SolanaM.require (ix.len == 33) Err.invalidInstructionData
     let a1 ← nextDistinct a0
     let a2c ← AccountView.nextCursor a1
-    let _ ← AccountView.resolveDup a2c 0 a0
-    submit a0 a1 progId now
+    let a2 ← AccountView.resolveDup a2c 0 a0
+    submit a0 a1 a2 progId now
   else if op == 4 then
     SolanaM.require (n == 4) Err.notEnoughAccountKeys
     SolanaM.require (ix.len == 69) Err.invalidInstructionData
@@ -853,5 +974,11 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
               refundLean a0 a1 a2 a3 a4 a5 a6 progId now
   else
     SolanaM.fail Err.invalidInstructionData
+
+/-- The program as deployed on mainnet: `delay` is at least two days. (build/market.so) -/
+def entrypoint (input : Ptr) : SolanaM Unit := run floorMainnet input
+
+/-- The devnet build: the same program with a floor of thirty seconds. (build/market-devnet.so) -/
+def entrypointDevnet (input : Ptr) : SolanaM Unit := run floorDevnet input
 
 end Market
