@@ -731,7 +731,9 @@ theorem readU64_writeU64_zero (s : SvmState) (p v : UInt64) : (s.writeU64 (p + 0
 /-- Post (its common part), of a keypair bounty: under the hypothesis that the bounty account signed (the branch
 that makes a canonical account, with its two calls of the System program, is not taken; it is not proven here).
 The sponsor signed; the config is this program's and initialized; the bounty is this program's, 464 bytes, was not
-initialized (magic 0) and holds at least `bountyRent` lamports; `kind ≤ 1`; `now < expiry ≤ now + 2 years` for the
+initialized (magic 0) and holds at least `bountyRent` lamports; the sponsor is neither the config's fee vault nor
+its $LEAN mint, and the bounty is not the fee vault (so Release and Refund never see one account twice);
+`kind ≤ 1`; `now < expiry ≤ now + 2 years` for the
 expiry in the data. Afterwards the bounty is initialized (its magic) and OPEN; nothing was written outside its data
 (so no lamports moved). -/
 theorem postCommon_ok {sponsor bounty config sysProg : AccountView} {progId ixPtr : Ptr} {now : UInt64}
@@ -740,6 +742,7 @@ theorem postCommon_ok {sponsor bounty config sysProg : AccountView} {progId ixPt
     s.readU8 (sponsor + 1) ≠ 0 ∧ key s (bounty + 40) = key s progId ∧
     s.readU64 (bounty + 80) = 464 ∧ s.readU64 (bounty + 88) = 0 ∧ bountyRent ≤ bal s bounty ∧
     key s (config + 40) = key s progId ∧
+    akey s sponsor ≠ fkey s config 72 ∧ akey s sponsor ≠ fkey s config 104 ∧ akey s bounty ≠ fkey s config 72 ∧
     s.readU8 (ixPtr + 1) ≤ 1 ∧ now < s.readU64 (ixPtr + 3) ∧
     (s.readU64 (ixPtr + 3)).toNat ≤ now.toNat + 63158400 ∧
     s'.readU64 (bounty + 88) = bountyMagic ∧ f8 s' bounty 8 = stOpen ∧
@@ -764,6 +767,9 @@ theorem postCommon_ok {sponsor bounty config sysProg : AccountView} {progId ixPt
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hz, hs⟩ := require_ok h1; rw [hs] at h
   have h := load64_ok h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hrent, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨nk1, hs⟩ := requireNotKey_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨nk2, hs⟩ := requireNotKey_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨nk3, hs⟩ := requireNotKey_ok h1; rw [hs] at h
   have h := load8_ok h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hk, hs⟩ := require_ok h1; rw [hs] at h
   have h := load64_ok h
@@ -776,7 +782,8 @@ theorem postCommon_ok {sponsor bounty config sysProg : AccountView} {progId ixPt
   simp only [rawStoreU8, SvmStep.ok.injEq] at h7; obtain ⟨-, rfl⟩ := h7
   have hm := (WritesIn.run (lo := bounty + 88 + 9) (hi := bounty + 88 + 464) h (by writes)).1
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hex
-  refine ⟨hss, hbo, by simpa using hl, by simpa using hz, by simpa [bal] using hrent, hco, by simpa using hk,
+  refine ⟨hss, hbo, by simpa using hl, by simpa using hz, by simpa [bal] using hrent, hco, nk1, nk2, nk3,
+    by simpa using hk,
     hex.1, ?_, ?_, ?_, hw⟩
   · have := UInt64.le_iff_toNat_le.mp hex.2; simp only [maxExpiry, UInt64.reduceToNat] at hlast; omega
   · rw [read64_frame hm (Or.inl (by place)) (by place),
