@@ -27,7 +27,9 @@ import { readTar, checkPackage } from '../web/src/pkg.js';
 import { gunzipSync } from 'node:zlib';
 
 const E = process.env, repo = join(dirname(fileURLToPath(import.meta.url)), '..'), corpus = join(repo, 'checker/corpus');
-const rpc = rpcClient(E.RPC ?? 'https://api.devnet.solana.com'), API = E.API ?? 'http://127.0.0.1:18080';
+const rpc0 = rpcClient(E.RPC ?? 'https://api.devnet.solana.com'), API = E.API ?? 'http://127.0.0.1:18080';
+// a public node's rate limit is waited out (the client's own few tries are not always enough there)
+const rpc = { call: async (method, params) => { for (let i = 0; ; i++) { try { return await rpc0.call(method, params); } catch (e) { if (!e.retry || i >= 15) throw e; await new Promise((r) => setTimeout(r, 4000 * (i + 1))); } } } };
 const key = (n) => signer(join(E.KEYS, `${n}.json`)), pub = (n) => key(n).publicKey;
 const payer = signer(E.DEPLOYER), REWARD = BigInt(E.REWARD ?? 1_000_000_000), LEAN_REWARD = 1_000_000_000n; // 1,000 $LEAN
 const market = pub('market'), treasury = pub('treasury'), config = pub('market-config'), tconfig = pub('treasury-config');
