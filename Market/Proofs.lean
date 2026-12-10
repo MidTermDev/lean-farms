@@ -452,6 +452,12 @@ macro "place" : tactic => `(tactic| ((try simp only [bState, bKind, bBump, bSubs
   ABI.accLamportsOffset, ABI.accKeyOffset, AccountView.keyPtr, AccountView.dataPtr, Outside32, UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, UInt64.toNat_add,
   UInt64.reduceToNat, Nat.reducePow]) <;> omega))
 
+/-- From `h : x < lo ∨ hi ≤ x`, the same of a range that lies inside `[lo, hi)`. -/
+macro "side" h:ident : tactic => `(tactic| (rcases $h:ident with $h | $h <;>
+  first | (left; revert $h:ident; place) | (right; revert $h:ident; place)))
+/-- A disjunction of two address inequalities, from the disjunction `h` in `Nat`. -/
+macro "bycases" h:ident : tactic => `(tactic| (rcases $h:ident with $h | $h <;> first | (left; place) | (right; place)))
+
 open Lean Elab Tactic Meta in
 /-- Proves `WritesIn lo hi m`, choosing each step by the head of `m` (so that no definition is unfolded to look for a
 match): through binds, branches and `have`s; reads and checks write nothing (the lemmas above, Kit's `_readOnly`);
@@ -1339,6 +1345,209 @@ theorem refundContributionSol_ok {bounty receipt contributor : AccountView} {pro
     refine ⟨fun hne => absurd (UInt64.toNat_inj.mp h0) hne, ?_, ?_, sr, fun _ _ _ => rfl⟩
     · omega
     · omega
+
+/-! ## Contribute (its common part) -/
+
+/-- Another account's key `[acc + 8, acc + 40)` apart from the receipt's data, below the end of memory. -/
+abbrev RKeyApart (acc receipt : AccountView) : Prop :=
+  (acc.toNat + 40 ≤ receipt.toNat + 88 ∨ receipt.toNat + 88 + 80 ≤ acc.toNat + 8) ∧ acc.toNat + 40 < 2 ^ 64
+
+theorem read64_frame2 {s s' : SvmState} {lo1 hi1 lo2 hi2 p : UInt64}
+    (h : ∀ x, x < lo1 ∨ hi1 ≤ x → x < lo2 ∨ hi2 ≤ x → s'.mem x = s.mem x)
+    (h1 : p.toNat + 8 ≤ lo1.toNat ∨ hi1.toNat ≤ p.toNat) (h2 : p.toNat + 8 ≤ lo2.toNat ∨ hi2.toNat ≤ p.toNat)
+    (nw : p.toNat + 8 < 2 ^ 64) : s'.readU64 p = s.readU64 p :=
+  readU64_congr fun k hk => h _ (by rcases h1 with h1 | h1 <;> addr_omega) (by rcases h2 with h2 | h2 <;> addr_omega)
+
+theorem key_frame2 {s s' : SvmState} {lo1 hi1 lo2 hi2 p : UInt64}
+    (h : ∀ x, x < lo1 ∨ hi1 ≤ x → x < lo2 ∨ hi2 ≤ x → s'.mem x = s.mem x)
+    (h1 : p.toNat + 32 ≤ lo1.toNat ∨ hi1.toNat ≤ p.toNat) (h2 : p.toNat + 32 ≤ lo2.toNat ∨ hi2.toNat ≤ p.toNat)
+    (nw : p.toNat + 32 < 2 ^ 64) : key s' p = key s p := by
+  have w : ∀ o : UInt64, o.toNat ≤ 24 → s'.readU64 (p + o) = s.readU64 (p + o) := fun o ho =>
+    read64_frame2 h (by rcases h1 with h1 | h1 <;> addr_omega) (by rcases h2 with h2 | h2 <;> addr_omega)
+      (by addr_omega)
+  have w0 := w 0 (by decide); rw [UInt64.add_zero] at w0
+  unfold key; rw [w0, w 8 (by decide), w 16 (by decide), w 24 (by decide)]
+
+/-- The end of `contribute`, as its source has it: the amount added to the receipt's amount and to the bounty's
+`contributed`, each without overflow. -/
+def contribTail (bounty receipt : AccountView) (amount : UInt64) : SolanaM Unit := do
+  let a ← rawLoadU64 (receipt + 88 + 72)
+  let a' ← checkedAdd64 a amount
+  rawStoreU64 (receipt + 88 + 72) a'
+  let c ← rawLoadU64 (bounty + 88 + 456)
+  let c' ← checkedAdd64 c amount
+  rawStoreU64 (bounty + 88 + 456) c'
+
+theorem contribTail_ok {bounty receipt : AccountView} {amount : UInt64} {t s' : SvmState} {u : Unit}
+    (hb : BountyFits bounty) (hr : ReceiptFits receipt) (da : DataApart bounty receipt)
+    (h : contribTail bounty receipt amount t = .ok u s') :
+    (f64 s' receipt 72).toNat = (f64 t receipt 72).toNat + amount.toNat ∧
+    (f64 s' bounty 456).toNat = (f64 t bounty 456).toNat + amount.toNat ∧
+    (∀ x, x < receipt + 88 + 72 ∨ receipt + 88 + 80 ≤ x → x < bounty + 88 + 456 ∨ bounty + 88 + 464 ≤ x →
+      s'.mem x = t.mem x) := by
+  unfold contribTail at h
+  have h := load64_ok h
+  obtain ⟨a', t1, h1, h⟩ := bind_ok h; obtain ⟨ha, -, hs⟩ := checkedAdd64_ok h1; rw [hs] at h
+  obtain ⟨_, t2, h2, h⟩ := bind_ok h; have e2 := store64_ok h2; subst e2
+  have h := load64_ok h
+  obtain ⟨c', t1, h1, h⟩ := bind_ok h; obtain ⟨hc, -, hs⟩ := checkedAdd64_ok h1; rw [hs] at h
+  have e3 := store64_ok h; subst e3
+  have dj : receipt + 88 + 72 + 8 ≤ bounty + 88 + 456 ∨ bounty + 88 + 456 + 8 ≤ receipt + 88 + 72 := by
+    bycases da
+  have r1 : (t.writeU64 (receipt + 88 + 72) a').readU64 (bounty + 88 + 456) = t.readU64 (bounty + 88 + 456) :=
+    readU64_writeU64_disjoint _ _ _ _ dj (by place) (by place)
+  have r2 : ((t.writeU64 (receipt + 88 + 72) a').writeU64 (bounty + 88 + 456) c').readU64 (receipt + 88 + 72) = a' :=
+    (readU64_writeU64_disjoint _ _ _ _ dj.symm (by place) (by place)).trans (readU64_writeU64_same _ _ _)
+  have r3 : ((t.writeU64 (receipt + 88 + 72) a').writeU64 (bounty + 88 + 456) c').readU64 (bounty + 88 + 456) = c' :=
+    readU64_writeU64_same _ _ _
+  have r1' := congrArg UInt64.toNat r1
+  refine ⟨?_, ?_, fun x x1 x2 => ?_⟩
+  · show (SvmState.readU64 _ (receipt + 88 + 72)).toNat = _
+    rw [r2, ha]
+  · show (SvmState.readU64 _ (bounty + 88 + 456)).toNat = _
+    rw [r3, hc, r1']
+  · rw [mem_writeU64_outside _ _ _ _ (by place) (by side x2), mem_writeU64_outside _ _ _ _ (by place) (by side x1)]
+
+/-- Where the loader put the accounts of a Contribute: the bounty's and the receipt's data below the end of memory
+and not overlapping, and the bounty's and the contributor's keys outside both. -/
+def ContributeLayout (contributor bounty receipt : AccountView) : Prop :=
+  BountyFits bounty ∧ ReceiptFits receipt ∧ DataApart bounty receipt ∧ RKeyApart bounty receipt ∧
+  RKeyApart contributor receipt ∧ KeyApart contributor bounty
+
+/-- Contribute (its common part; the caller then moves `amount` into the escrow): the contributor signed; the
+bounty is this program's, initialized, OPEN, of the kind `kind`, under this config, and not expired
+(`now < expiry`); `amount` is not 0 and at least the config's minimum for the kind; the receipt is this program's
+and holds lamports. Either the receipt was new (magic 0): then the bounty counts one receipt more and the
+receipt's amount is `amount`; or it was a receipt of this bounty and this contributor: then the count is unchanged
+and its amount rose by `amount`. `contributed` rose by `amount`. Afterwards the receipt is initialized, this
+bounty's and this contributor's. Nothing was written outside the bounty's two last words and the receipt's data
+(so no lamports moved). -/
+theorem contribute_ok {contributor bounty receipt config : AccountView} {progId : Ptr} {now amount : UInt64}
+    {kind : UInt8} {s s' : SvmState} {u : Unit} (hl : ContributeLayout contributor bounty receipt)
+    (h : contribute contributor bounty receipt config progId now amount kind s = .ok u s') :
+    s.readU8 (contributor + 1) ≠ 0 ∧ key s (bounty + 40) = key s progId ∧ s.readU64 (bounty + 88) = bountyMagic ∧
+    key s (config + 40) = key s progId ∧ akey s config = fkey s bounty 16 ∧ f8 s bounty 8 = stOpen ∧
+    f8 s bounty 9 = kind ∧ now < f64 s bounty 184 ∧ 0 < amount ∧
+    s.readU64 (config + 88 + (if (kind == 0) = true then cMinSol else cMinLean)) ≤ amount ∧
+    key s (receipt + 40) = key s progId ∧ 0 < bal s receipt ∧
+    ((s.readU64 (receipt + 88) = 0 ∧ (f64 s' bounty 448).toNat = (f64 s bounty 448).toNat + 1 ∧
+        (f64 s' receipt 72).toNat = amount.toNat) ∨
+      (s.readU64 (receipt + 88) = receiptMagic ∧ fkey s receipt 8 = akey s bounty ∧
+        fkey s receipt 40 = akey s contributor ∧ f64 s' bounty 448 = f64 s bounty 448 ∧
+        (f64 s' receipt 72).toNat = (f64 s receipt 72).toNat + amount.toNat)) ∧
+    (f64 s' bounty 456).toNat = (f64 s bounty 456).toNat + amount.toNat ∧
+    s'.readU64 (receipt + 88) = receiptMagic ∧ fkey s' receipt 8 = akey s bounty ∧
+    fkey s' receipt 40 = akey s contributor ∧
+    (∀ x, x < bounty + 88 + 448 ∨ bounty + 88 + 464 ≤ x → x < receipt + 88 ∨ receipt + 88 + 80 ≤ x →
+      s'.mem x = s.mem x) := by
+  obtain ⟨hb, hr, da, kb, kc, kcb⟩ := hl
+  unfold contribute loadU8 loadU64 storeU64 AccountView.lamports AccountView.dataPtr AccountView.keyPtr at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hsg, hs⟩ := requireSigner_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, ho, -, hm, hs⟩ := checkBounty_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hco, -, -, hs⟩ := checkConfig_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hcf, hs⟩ := requireKey_ok h1; rw [hs] at h
+  have h := load8_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hst, hs⟩ := require_ok h1; rw [hs] at h
+  have h := load8_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hk, hs⟩ := require_ok h1; rw [hs] at h
+  have h := load64_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hex, hs⟩ := require_ok h1; rw [hs] at h
+  have h := load64_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hmin, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hro, -, hs⟩ := checkReceipt_ok h1; rw [hs] at h
+  have h := load64_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hlam, hs⟩ := require_ok h1; rw [hs] at h
+  have h := load64_ok h
+  dsimp only at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hmin
+  have kb' := kb.1
+  have kc' := kc.1
+  have kcb' := kcb.1
+  refine ⟨hsg, ho, hm, hco, hcf, by simpa using hst, by simpa using hk, by simpa using hex, hmin.1, hmin.2, hro,
+    by simpa [bal] using hlam, ?_⟩
+  split at h
+  · -- a new receipt
+    rename_i hz
+    have hz' : s.readU64 (receipt + 88) = 0 := by simpa [ABI.accDataOffset] using hz
+    have h := load64_ok h
+    obtain ⟨n1, t0, h1, h⟩ := bind_ok h; obtain ⟨hn, -, hs⟩ := checkedAdd64_ok h1; rw [hs] at h
+    obtain ⟨_, t1, h1, h⟩ := bind_ok h; have e1 := store64_ok h1; subst e1
+    obtain ⟨_, t2, h2, h⟩ := bind_ok h; have e2 := store64_ok h2; subst e2
+    obtain ⟨_, t3, h3, h⟩ := bind_ok h
+    obtain ⟨hk3, hf3, -⟩ := copyKey_ok (by place) h3
+    obtain ⟨_, t4, h4, h⟩ := bind_ok h
+    obtain ⟨hk4, hf4, -⟩ := copyKey_ok (by place) h4
+    obtain ⟨_, t5, h5, h⟩ := bind_ok h; have e5 := store64_ok h5; subst e5
+    have h : contribTail bounty receipt amount _ = .ok u s' := h
+    obtain ⟨ta, tc, tf⟩ := contribTail_ok hb hr da h
+    -- the four writes into the receipt, one by one
+    have w5 : ∀ x, x < receipt + 88 + 72 ∨ receipt + 88 + 72 + 8 ≤ x →
+        (t4.writeU64 (receipt + 88 + 72) 0).mem x = t4.mem x :=
+      fun x hx => mem_writeU64_outside _ _ _ _ (by place) hx
+    have w4 : ∀ x, x < receipt + 88 + 40 ∨ receipt + 88 + 40 + 32 ≤ x → t4.mem x = t3.mem x := fun x hx => hf4 x hx
+    have w3 : ∀ x, x < receipt + 88 + 8 ∨ receipt + 88 + 8 + 32 ≤ x → t3.mem x = _ := fun x hx => hf3 x hx
+    have w2 : ∀ x, x < receipt + 88 + 0 ∨ receipt + 88 + 0 + 8 ≤ x →
+        ((s.writeU64 (bounty + 88 + 448) n1).writeU64 (receipt + 88 + 0) receiptMagic).mem x =
+          (s.writeU64 (bounty + 88 + 448) n1).mem x :=
+      fun x hx => mem_writeU64_outside _ _ _ _ (by place) hx
+    have w1 : ∀ x, x < bounty + 88 + 448 ∨ bounty + 88 + 448 + 8 ≤ x →
+        (s.writeU64 (bounty + 88 + 448) n1).mem x = s.mem x :=
+      fun x hx => mem_writeU64_outside _ _ _ _ (by place) hx
+    -- together: outside the receipt's data nothing changed after the count was written
+    have G : ∀ x, x < receipt + 88 ∨ receipt + 88 + 80 ≤ x →
+        (t4.writeU64 (receipt + 88 + 72) 0).mem x = (s.writeU64 (bounty + 88 + 448) n1).mem x := by
+      intro x hx
+      rw [w5 x (by side hx), w4 x (by side hx), w3 x (by side hx), w2 x (by side hx)]
+    have c448 : s'.readU64 (bounty + 88 + 448) = n1 :=
+      (read64_frame2 tf (by bycases da) (Or.inl (by place)) (by place)).trans <|
+      (read64_frame G (by bycases da) (by place)).trans (readU64_writeU64_same _ _ _)
+    have c456 : (t4.writeU64 (receipt + 88 + 72) 0).readU64 (bounty + 88 + 456) = s.readU64 (bounty + 88 + 456) :=
+      (read64_frame G (by bycases da) (by place)).trans
+        (readU64_writeU64_disjoint _ _ _ _ (Or.inl (by place)) (by place) (by place))
+    have a72 : (t4.writeU64 (receipt + 88 + 72) 0).readU64 (receipt + 88 + 72) = 0 := readU64_writeU64_same _ _ _
+    have m0 : s'.readU64 (receipt + 88) = receiptMagic :=
+      (read64_frame2 tf (Or.inl (by place)) (by bycases da) (by place)).trans <|
+      (read64_frame w5 (Or.inl (by place)) (by place)).trans <|
+      (read64_frame w4 (Or.inl (by place)) (by place)).trans <|
+      (read64_frame w3 (Or.inl (by place)) (by place)).trans <| readU64_writeU64_zero _ _ _
+    have k8 : key s' (receipt + 88 + 8) = key s (bounty + 8) :=
+      (key_frame2 tf (Or.inl (by place)) (by bycases da) (by place)).trans <|
+      (key_frame w5 (Or.inl (by place)) (by place)).trans <|
+      (key_frame w4 (Or.inl (by place)) (by place)).trans <| hk3.trans <|
+      (key_frame w2 (by bycases kb') (by place)).trans (key_frame w1 (Or.inl (by place)) (by place))
+    have k40 : key s' (receipt + 88 + 40) = key s (contributor + 8) :=
+      (key_frame2 tf (Or.inl (by place)) (by bycases da) (by place)).trans <|
+      (key_frame w5 (Or.inl (by place)) (by place)).trans <| hk4.trans <|
+      (key_frame w3 (by bycases kc') (by place)).trans <|
+      (key_frame w2 (by bycases kc') (by place)).trans (key_frame w1 (by bycases kcb') (by place))
+    have c448' := congrArg UInt64.toNat c448
+    have c456' := congrArg UInt64.toNat c456
+    have a72' := congrArg UInt64.toNat a72
+    refine ⟨Or.inl ⟨hz', ?_, ?_⟩, ?_, m0, k8, k40, fun x x1 x2 => ?_⟩
+    · simp only [f64, UInt64.reduceToNat, ABI.accDataOffset, rAmount, bReceipts, bContributed] at *; omega
+    · simp only [f64, UInt64.reduceToNat, ABI.accDataOffset, rAmount, bReceipts, bContributed] at *; omega
+    · simp only [f64, UInt64.reduceToNat, ABI.accDataOffset, rAmount, bReceipts, bContributed] at *; omega
+    · rw [tf x (by side x2) (by side x1), G x x2, w1 x (by side x1)]
+  · -- a receipt of this bounty and this contributor
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hmg, hs⟩ := require_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; rw [pubkeyEq_eq] at h1; cases h1
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hbk, hs⟩ := require_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; rw [pubkeyEq_eq] at h1; cases h1
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hck, hs⟩ := require_ok h1; rw [hs] at h
+    have h : contribTail bounty receipt amount s = .ok u s' := h
+    obtain ⟨ta, tc, tf⟩ := contribTail_ok hb hr da h
+    have hmg' : s.readU64 (receipt + 88) = receiptMagic := by simpa [ABI.accDataOffset] using hmg
+    have hbk' : key s (receipt + 88 + 8) = key s (bounty + 8) := by simpa using hbk
+    have hck' : key s (receipt + 88 + 40) = key s (contributor + 8) := by simpa using hck
+    have c448 : s'.readU64 (bounty + 88 + 448) = s.readU64 (bounty + 88 + 448) :=
+      read64_frame2 tf (by bycases da) (Or.inl (by place)) (by place)
+    have m0 : s'.readU64 (receipt + 88) = receiptMagic :=
+      (read64_frame2 tf (Or.inl (by place)) (by bycases da) (by place)).trans hmg'
+    have k8 : key s' (receipt + 88 + 8) = key s (bounty + 8) :=
+      (key_frame2 tf (Or.inl (by place)) (by bycases da) (by place)).trans hbk'
+    have k40 : key s' (receipt + 88 + 40) = key s (contributor + 8) :=
+      (key_frame2 tf (Or.inl (by place)) (by bycases da) (by place)).trans hck'
+    exact ⟨Or.inr ⟨hmg', hbk', hck', c448, ta⟩, tc, m0, k8, k40, fun x x1 x2 => tf x (by side x2) (by side x1)⟩
 
 /-- The fee: of an escrow `a`, the fee vault gets `⌊a/20⌋` (5%, rounded down) and the winner the rest, so that nothing
 is created or lost and the fee is at most 5%. -/
