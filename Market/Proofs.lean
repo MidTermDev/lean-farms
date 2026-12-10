@@ -17,7 +17,19 @@ What is proven (DESIGN.md §2.8, §10), of the open-vault program:
 * `submit_ok`, `award_ok`, `veto_ok`, `initConfig_ok`, `setConfig_ok` (with `storeTerms_ok`), `postCommon_ok`: what
   each checked, what it wrote, and that it wrote nothing outside one account's data (`WritesIn`): no lamports move.
   `postCommon_ok` is of a keypair bounty (the bounty account signed): the branch that makes a canonical account
-  calls the System program twice and is not proven here.
+  (`createCanonical`: two hashes and the System program's `AllocateWithSeed`) is not proven here. Submit and Award
+  make the same check of the payee (`checkPayee_ok`, `PayeeOk`). `initConfig_ok` also says that the base of the
+  canonical addresses did not sign, that the program called is the System program and, under Agave's signer rule,
+  that the base is the address of `["cbs1", config, bump]`; what it wrote excepts the 200 bytes of stack of that
+  call.
+* `setDelayed_ok`, `setDelayed_inForce`, and from them in `setConfig_ok`: a SetConfig at time `now` is signed by the
+  admin in force (`adminKey`); with `due = now + max(old delay, new delay)` and the new delay at least the build's
+  floor (`storeTerms_ok`; two days in `Market.entrypoint`), at every time before `due` the checker in force and
+  the admin in force are keys the config as it was would have had in force, at `now` or at that time. So one
+  instruction cannot lower the delay, name a checker or an admin and have it in force before `now + floor`; a key
+  named becomes pending with the time `due` exactly, unless it was the pending key already, which keeps its time.
+  This is about one SetConfig; that a later SetConfig by the admin still in force can take the change back is its
+  consequence (the keys in force are unchanged until `due`), argued, not a theorem about sequences.
 * `contribute_ok` (the common part of Contribute, before the amount is moved): the contributor signed; the bounty
   is OPEN, of the kind, under the config, not expired; the amount is not 0 and at least the minimum; the receipt
   is new (then counted, and written for this bounty and this contributor) or this bounty's and this contributor's;
@@ -38,9 +50,11 @@ What is proven (DESIGN.md §2.8, §10), of the open-vault program:
   is left empty; the four balances' total is unchanged.
 * `releaseLean_checks`, `refundLean_checks`, `refundContributionLean_checks`, `contributeLean_checks`,
   `contributeSol_checks`: what a $LEAN payment or a contribution checked before it made any call. A $LEAN
-  payout checks that the bounty is AWARDED with its window over and that the account paid is a $LEAN account whose
-  owner is the recorded winner, the wallet the award named (any such account: none that the winner closed or
-  changed can keep the payout from it); then the recorded vault, Token-2022 and the vault's mint.
+  payout checks that the bounty is AWARDED with its window over; then (`payOutLean_checks`, `PayOutChecks`) the
+  recorded vault, Token-2022 and the vault's mint, and, if the vault holds anything to pay, that the account paid
+  is a $LEAN account whose owner is the recorded winner, the wallet the award named (any such account: none that
+  the winner closed or changed can keep the payout from it). With nothing to pay the destination is not looked
+  at. A refund's destination is checked the same way against the refund owner.
 * `postLean_pda`: under Agave's signer rule (`AgaveSigners`), the vault's owner is the address of the seeds
   `["vlt1", bounty, bump]` with the market's id, so the vault belongs to this bounty alone; `model_*` show a
   model runtime that lets such calls succeed satisfies every hypothesis it takes. The `*_layout_example`s show the
@@ -67,12 +81,13 @@ the bounty is AWARDED, `now ≥ award_time + delay`, the account paid is the rec
 `a − ⌊a/20⌋` of `a = lamports − base`, the fee vault the rest. The state AWARDED, `winner` and `award_time` are
 written only by Award (`award_ok`: signed by the config's checker in force, on an OPEN bounty before
 `expiry + grace`; of a SOL bounty the payee is none of the accounts Release names beside it and was passed
-writable), and Veto (`veto_ok`: the admin, within the window) clears them. Of a $LEAN bounty, `releaseLean_checks`
-says the same of the state and the window and that the account paid is one the recorded winner owns; that the
-whole vault then reaches it is the token program's part, tested.
+writable; of a $LEAN bounty it is an account the System program owns), and Veto (`veto_ok`: the admin in force,
+within the window) clears them. Of a $LEAN bounty, `releaseLean_checks`
+says the same of the state and the window and that an account paid anything is one the recorded winner owns; that
+the whole vault then reaches it is the token program's part, tested.
 
 Not proven here: what the System program and the token programs do in the calls (the transfer into a SOL bounty
-in Contribute, every $LEAN movement, the canonical account's allocation), which is tested in LiteSVM against the
+in Contribute, every $LEAN movement, the canonical account's address and allocation), which is tested in LiteSVM against the
 real programs (tests/); so the accounting above is a theorem for SOL escrow leaving a bounty and an argument, with
 tests, for $LEAN; what `mintExts` establishes of the mint; the entrypoint's walk; and that the compiled bytes do
 what the source says: the bytecode is tested, not proven (DESIGN.md §2.8).
@@ -333,7 +348,7 @@ theorem checkBounty_same (b : AccountView) (progId : Ptr) : ∀ s a s', checkBou
 
 theorem checkConfig_ok {c : AccountView} {progId : Ptr} {s s' : SvmState} {u : Unit}
     (h : checkConfig c progId s = .ok u s') :
-    key s (c + 40) = key s progId ∧ s.readU64 (c + 80) = 224 ∧ s.readU64 (c + 88) = configMagic ∧ s' = s := by
+    key s (c + 40) = key s progId ∧ s.readU64 (c + 80) = 296 ∧ s.readU64 (c + 88) = configMagic ∧ s' = s := by
   unfold checkConfig AccountView.dataLen AccountView.readDataU64 at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨ho, hs⟩ := requireOwner_ok h1; rw [hs] at h
   have h := load64_ok h
@@ -362,6 +377,82 @@ theorem checkerAt_ok {c : AccountView} {now : UInt64} {s s' : SvmState} {p : Ptr
 
 theorem checkerAt_same (d now : UInt64) : ∀ s a s', checkerAt d now s = .ok a s' → s' = s := by
   intro s a s' h; unfold checkerAt loadU64 at h; have h := load64_ok h; exact (pure_ok h).2
+
+/-- The key the config takes for its admin in state `s` at time `now`: the pending admin (at 224) once
+`admin_from` (at 256) is set and has come, else the admin (at 8). -/
+def adminKey (s : SvmState) (config : AccountView) (now : UInt64) :=
+  if (f64 s config 256 != 0 && decide (now ≥ f64 s config 256)) = true then fkey s config 224 else fkey s config 8
+
+theorem adminAt_ok {c : AccountView} {now : UInt64} {s s' : SvmState} {p : Ptr}
+    (h : adminAt (c + 88) now s = .ok p s') : key s p = adminKey s c now ∧ s' = s := by
+  unfold adminAt loadU64 at h
+  have h := load64_ok h
+  obtain ⟨hp, hs⟩ := pure_ok h
+  refine ⟨?_, hs⟩
+  rw [← hp]; unfold adminKey
+  simp only [f64, cAdminFrom, cNextAdmin, cAdmin]
+  split <;> simp_all <;> subst_vars <;> rfl
+
+theorem adminAt_same (d now : UInt64) : ∀ s a s', adminAt d now s = .ok a s' → s' = s := by
+  intro s a s' h; unfold adminAt loadU64 at h; have h := load64_ok h; exact (pure_ok h).2
+
+theorem isZeroKey_eq (p : Ptr) (s : SvmState) :
+    isZeroKey p s = .ok (s.readU64 (p + 0) == 0 && s.readU64 (p + 8) == 0 && s.readU64 (p + 16) == 0 &&
+      s.readU64 (p + 24) == 0) s := rfl
+
+/-- What a payee must be (`checkPayee`), at Submit and at Award. Of a SOL bounty (kind 0): none of the bounty, its
+sponsor and its fee vault, and passed writable. Of a $LEAN bounty: an account whose owner is the System program
+(32 zero bytes): a wallet, or an address with no account yet. -/
+def PayeeOk (s : SvmState) (payee bounty : AccountView) : Prop :=
+  (f8 s bounty 9 = 0 → akey s payee ≠ akey s bounty ∧ akey s payee ≠ fkey s bounty 48 ∧
+    akey s payee ≠ fkey s bounty 144 ∧ s.readU8 (payee + 2) ≠ 0) ∧
+  (f8 s bounty 9 ≠ 0 → key s (payee + 40) = (0, 0, 0, 0))
+
+theorem checkPayee_ok {payee bounty : AccountView} {s s' : SvmState} {u : Unit}
+    (h : checkPayee payee bounty s = .ok u s') : PayeeOk s payee bounty ∧ s' = s := by
+  unfold checkPayee loadU8 AccountView.dataPtr AccountView.ownerPtr at h
+  have h := load8_ok h
+  split at h
+  · rename_i hk0
+    have hk0' : f8 s bounty 9 = 0 := by simpa using hk0
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨n1, hs⟩ := requireNotKey_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨n2, hs⟩ := requireNotKey_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨n3, hs⟩ := requireNotKey_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h
+    simp only [AccountView.isWritable, bind_apply, rawLoadU8_apply, pure_apply, SvmStep.ok.injEq] at h1
+    obtain ⟨rfl, rfl⟩ := h1
+    obtain ⟨hwr, hs⟩ := require_ok h
+    exact ⟨⟨fun _ => ⟨n1, n2, n3, by simpa [ABI.accIsWritableOffset] using hwr⟩, fun hne => absurd hk0' hne⟩, hs⟩
+  · rename_i hk1
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; rw [isZeroKey_eq] at h1; cases h1
+    obtain ⟨hz, hs⟩ := require_ok h
+    simp only [Bool.and_eq_true, beq_iff_eq] at hz
+    have h0 := hz.1.1.1; rw [UInt64.add_zero] at h0
+    refine ⟨⟨fun hk0 => absurd (by simpa using hk0) hk1, fun _ => ?_⟩, hs⟩
+    simp only [key, ABI.accOwnerOffset] at *
+    rw [h0, hz.1.1.2, hz.1.2, hz.2]
+
+theorem checkPayee_same (payee bounty : AccountView) : ∀ s a s', checkPayee payee bounty s = .ok a s' → s' = s :=
+  fun _ _ _ h => (checkPayee_ok h).2
+
+/-- A fee vault (`checkFeeVault`): passed writable, not executable, and not this program. -/
+theorem checkFeeVault_ok {fv : AccountView} {progId : Ptr} {s s' : SvmState} {u : Unit}
+    (h : checkFeeVault fv progId s = .ok u s') :
+    s.readU8 (fv + 2) ≠ 0 ∧ s.readU8 (fv + 3) = 0 ∧ akey s fv ≠ key s progId ∧ s' = s := by
+  unfold checkFeeVault at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  simp only [AccountView.isWritable, bind_apply, rawLoadU8_apply, pure_apply, SvmStep.ok.injEq] at h1
+  obtain ⟨rfl, rfl⟩ := h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hwr, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  simp only [AccountView.isExecutable, bind_apply, rawLoadU8_apply, pure_apply, SvmStep.ok.injEq] at h1
+  obtain ⟨rfl, rfl⟩ := h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hex, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨hnk, hs⟩ := requireNotKey_ok h
+  exact ⟨by simpa [ABI.accIsWritableOffset] using hwr, by simpa [ABI.accIsExecutableOffset] using hex, hnk, hs⟩
+
+theorem checkFeeVault_same (fv : AccountView) (progId : Ptr) :
+    ∀ s a s', checkFeeVault fv progId s = .ok a s' → s' = s := fun _ _ _ h => (checkFeeVault_ok h).2.2.2
 
 theorem checkDue_ok {b : AccountView} {progId : Ptr} {now : UInt64} {kind : UInt8} {s s' : SvmState} {u : Unit}
     (h : checkDue b progId now kind s = .ok u s') :
@@ -486,7 +577,7 @@ theorem mintExts_same (d len : UInt64) : ∀ (n : Nat) (off fuel : UInt64), fuel
 unfolded in the goal alone (the context holds the whole program), then `omega`. -/
 macro "place" : tactic => `(tactic| ((try simp only [bState, bKind, bBump, bSubs, bConfig, bSponsor, bRefundTo, bVault,
   bFeeVault, bBase, bExpiry, bGrace, bDelay, bHashes, bWinner, bCommitment, bVerdict, bAwardTime, bAwardIndex, bReceipts,
-  bContributed, rBounty, rContributor, rAmount, cMinSol, cMinLean, cTerm, cAdmin,
+  bContributed, rBounty, rContributor, rAmount, cMinSol, cMinLean, cTerm, cCanonBump, cNextAdmin, cAdminFrom, cCanonBase, cAdmin,
   cChecker, cFeeVault, cLeanMint, cDecimals, cDelay, cGrace, cNextChecker, cNextFrom, ABI.accDataOffset,
   ABI.accLamportsOffset, ABI.accKeyOffset, AccountView.keyPtr, AccountView.dataPtr, Outside32, UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, UInt64.toNat_add,
   UInt64.reduceToNat, Nat.reducePow]) <;> omega))
@@ -516,7 +607,8 @@ partial def writesGoal : TacticM Unit := do
   let wrappers := [``storeU8, ``storeU16, ``storeU32, ``storeU64, ``loadU8, ``loadU16, ``loadU32, ``loadU64,
     ``AccountView.dataLen, ``AccountView.readDataU8, ``AccountView.readDataU32, ``AccountView.readDataU64,
     ``AccountView.lamports, ``AccountView.dataPtr, ``AccountView.keyPtr, ``log64, ``checkTimes, ``requireNotKey,
-    ``storeTerms, ``checkRefund, ``AccountView.isSigner, ``AccountView.isWritable]
+    ``storeTerms, ``checkRefund, ``AccountView.isSigner, ``AccountView.isWritable,
+    ``setDelayed]
   if let some n := m.getAppFn.constName? then
     if wrappers.contains n then
       go (← `(tactic| unfold $(mkIdent n)))
@@ -541,6 +633,9 @@ partial def writesGoal : TacticM Unit := do
   | some ``checkBounty => leaf (← `(tactic| exact WritesIn.same (checkBounty_same _ _)))
   | some ``checkConfig => leaf (← `(tactic| exact WritesIn.same (checkConfig_same _ _)))
   | some ``checkerAt => leaf (← `(tactic| exact WritesIn.same (checkerAt_same _ _)))
+  | some ``adminAt => leaf (← `(tactic| exact WritesIn.same (adminAt_same _ _)))
+  | some ``checkPayee => leaf (← `(tactic| exact WritesIn.same (checkPayee_same _ _)))
+  | some ``checkFeeVault => leaf (← `(tactic| exact WritesIn.same (checkFeeVault_same _ _)))
   | some ``checkDue => leaf (← `(tactic| exact WritesIn.same (checkDue_same _ _ _ _)))
   | some ``checkReceipt => leaf (← `(tactic| exact WritesIn.same (checkReceipt_same _ _)))
   | some ``mintExts => leaf (← `(tactic| exact WritesIn.same (mintExts_same _ _ _ _ _ rfl)))
@@ -563,45 +658,39 @@ elab "writes" : tactic => writesGoal
 
 /-- The bounty's data `[bounty + 88, bounty + 552)` lies below the end of memory. -/
 abbrev BountyFits (bounty : AccountView) : Prop := bounty.toNat + 88 + 464 < 2 ^ 64
-/-- The config's data `[config + 88, config + 312)` lies below the end of memory. -/
-abbrev ConfigFits (config : AccountView) : Prop := config.toNat + 88 + 224 < 2 ^ 64
+/-- The config's data `[config + 88, config + 384)` lies below the end of memory. -/
+abbrev ConfigFits (config : AccountView) : Prop := config.toNat + 88 + 296 < 2 ^ 64
 
-theorem submit_writes {prover bounty : AccountView} {progId : Ptr} {now : UInt64} (hb : BountyFits bounty) :
-    WritesIn (bounty + 88) (bounty + 88 + 464) (submit prover bounty progId now) := by
+theorem submit_writes {prover bounty payee : AccountView} {progId : Ptr} {now : UInt64} (hb : BountyFits bounty) :
+    WritesIn (bounty + 88) (bounty + 88 + 464) (submit prover bounty payee progId now) := by
   unfold submit log64 storeU32 loadU8 loadU64 loadU32 AccountView.dataPtr; writes
 
 theorem award_writes {checker config bounty payee : AccountView} {progId ixPtr : Ptr} {now : UInt64}
     (hb : BountyFits bounty) :
     WritesIn (bounty + 88) (bounty + 88 + 464) (award checker config bounty payee progId ixPtr now) := by
-  unfold award requireNotKey storeU8 storeU64 storeU32 loadU8 loadU64 loadU32 AccountView.dataPtr AccountView.keyPtr
+  unfold award storeU8 storeU64 storeU32 loadU8 loadU64 loadU32 AccountView.dataPtr AccountView.keyPtr
   writes
 
 theorem veto_writes {admin config bounty : AccountView} {progId : Ptr} {now : UInt64} (hb : BountyFits bounty) :
     WritesIn (bounty + 88) (bounty + 88 + 464) (veto admin config bounty progId now) := by
   unfold veto storeU8 loadU8 loadU64 AccountView.dataPtr; writes
 
-theorem initConfig_writes {admin config checker feeVault leanMint : AccountView} {progId ixPtr : Ptr}
+theorem setConfig_writes {admin config newAdmin checker feeVault : AccountView} {progId ixPtr : Ptr} {now floor : UInt64}
     (hc : ConfigFits config) :
-    WritesIn (config + 88) (config + 88 + 224) (initConfig admin config checker feeVault leanMint progId ixPtr) := by
-  unfold initConfig storeU8 storeU64 AccountView.dataLen AccountView.readDataU64
-    AccountView.readDataU8 AccountView.readDataU32 AccountView.dataPtr AccountView.keyPtr AccountView.ownerPtr
-  writes
-
-theorem setConfig_writes {admin config newAdmin checker feeVault : AccountView} {progId ixPtr : Ptr} {now : UInt64}
-    (hc : ConfigFits config) :
-    WritesIn (config + 88) (config + 88 + 224) (setConfig admin config newAdmin checker feeVault progId ixPtr now) := by
-  unfold setConfig storeU64 loadU64 AccountView.dataPtr AccountView.keyPtr
+    WritesIn (config + 88) (config + 88 + 296) (setConfig admin config newAdmin checker feeVault progId ixPtr now floor) := by
+  unfold setConfig loadU64 AccountView.dataPtr AccountView.keyPtr
   writes
 
 /-! ## Submit -/
 
 /-- Submit: the prover signed; the bounty is this program's, initialized, OPEN, and not expired (`now < expiry`);
+the payee is one Award would take (`PayeeOk`);
 the count of submissions went up by exactly one and the bounty stays OPEN; no byte but the count's four changed
 (so no lamports moved). -/
-theorem submit_ok {prover bounty : AccountView} {progId : Ptr} {now : UInt64} {s s' : SvmState} {u : Unit}
-    (hb : BountyFits bounty) (h : submit prover bounty progId now s = .ok u s') :
+theorem submit_ok {prover bounty payee : AccountView} {progId : Ptr} {now : UInt64} {s s' : SvmState} {u : Unit}
+    (hb : BountyFits bounty) (h : submit prover bounty payee progId now s = .ok u s') :
     s.readU8 (prover + 1) ≠ 0 ∧ key s (bounty + 40) = key s progId ∧ s.readU64 (bounty + 88) = bountyMagic ∧
-    f8 s bounty 8 = stOpen ∧ now < f64 s bounty 184 ∧
+    f8 s bounty 8 = stOpen ∧ now < f64 s bounty 184 ∧ PayeeOk s payee bounty ∧
     (f32 s' bounty 12).toNat = (f32 s bounty 12).toNat + 1 ∧ f8 s' bounty 8 = stOpen ∧
     (∀ x, x < bounty + 88 + 12 ∨ bounty + 88 + 16 ≤ x → s'.mem x = s.mem x) := by
   unfold submit loadU8 loadU64 loadU32 storeU32 log64 AccountView.dataPtr at h
@@ -611,6 +700,7 @@ theorem submit_ok {prover bounty : AccountView} {progId : Ptr} {now : UInt64} {s
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hst, hs⟩ := require_ok h1; rw [hs] at h
   have h := load64_ok h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hex, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hpay, hs⟩ := checkPayee_ok h1; rw [hs] at h
   have h := load32_ok h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hk, hs⟩ := require_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
@@ -618,7 +708,7 @@ theorem submit_ok {prover bounty : AccountView} {progId : Ptr} {now : UInt64} {s
   simp only [sysLog64, SvmStep.ok.injEq] at h; obtain ⟨-, rfl⟩ := h
   have hk' : s.readU32 (bounty + 88 + 12) < 0xFFFFFFFF := by simpa using hk
   have hst' : s.readU8 (bounty + 88 + 8) = stOpen := by simpa using hst
-  refine ⟨hsg, ho, hm, hst', by simpa using hex, ?_, ?_, fun x hx => ?_⟩
+  refine ⟨hsg, ho, hm, hst', by simpa using hex, hpay, ?_, ?_, fun x hx => ?_⟩
   · show ((s.writeU32 (bounty + 88 + 12) (s.readU32 (bounty + 88 + 12) + 1)).readU32 (bounty + 88 + 12)).toNat = _
     rw [readU32_writeU32_same, UInt32.toNat_add]
     have := UInt32.lt_iff_toNat_lt.mp hk'
@@ -639,8 +729,8 @@ abbrev KeyApart (acc bounty : AccountView) : Prop :=
 /-- Award: the config is this program's and the bounty's own; the transaction was signed by the account whose key
 is the config's checker at this time (`checkerKey`); the bounty was OPEN, the index below the count of
 submissions, and `now < expiry + grace`. Of a SOL bounty (kind 0) the payee is none of the bounty, its sponsor and
-its fee vault, and was passed writable; of a $LEAN bounty the payee is only a key (the winner's wallet) and nothing
-is asked of it. Afterwards the bounty is AWARDED and its winner is the payee's key; nothing was written outside
+its fee vault, and was passed writable; of a $LEAN bounty the payee is a key (the winner's wallet) whose account
+the System program owns (`PayeeOk`, the same check Submit makes). Afterwards the bounty is AWARDED and its winner is the payee's key; nothing was written outside
 the bounty's data (so no lamports moved). -/
 theorem award_ok {checker config bounty payee : AccountView} {progId ixPtr : Ptr} {now : UInt64} {s s' : SvmState}
     {u : Unit} (hb : BountyFits bounty) (hp : KeyApart payee bounty)
@@ -648,8 +738,7 @@ theorem award_ok {checker config bounty payee : AccountView} {progId ixPtr : Ptr
     key s (config + 40) = key s progId ∧ key s (bounty + 40) = key s progId ∧ fkey s bounty 16 = akey s config ∧
     s.readU8 (checker + 1) ≠ 0 ∧ akey s checker = checkerKey s config now ∧ f8 s bounty 8 = stOpen ∧
     s.readU32 (ixPtr + 1) < f32 s bounty 12 ∧ now.toNat < (f64 s bounty 184).toNat + (f64 s bounty 192).toNat ∧
-    (f8 s bounty 9 = 0 → akey s payee ≠ akey s bounty ∧ akey s payee ≠ fkey s bounty 48 ∧
-      akey s payee ≠ fkey s bounty 144 ∧ s.readU8 (payee + 2) ≠ 0) ∧
+    PayeeOk s payee bounty ∧
     f8 s' bounty 8 = stAwarded ∧ fkey s' bounty 336 = akey s payee ∧
     (∀ x, x < bounty + 88 ∨ bounty + 88 + 464 ≤ x → s'.mem x = s.mem x) := by
   have hw := (award_writes (checker := checker) (config := config) (payee := payee) (progId := progId)
@@ -671,33 +760,11 @@ theorem award_ok {checker config bounty payee : AccountView} {progId ixPtr : Ptr
   have h := load64_ok h
   obtain ⟨last, s1, h1, h⟩ := bind_ok h; obtain ⟨hl, -, hs⟩ := checkedAdd64_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hn, hs⟩ := require_ok h1; rw [hs] at h
-  have h := load8_ok h
   have hlt : now < last := by simpa using hn
   have hnow := UInt64.lt_iff_toNat_lt.mp hlt
-  -- a SOL bounty's payee: the branch only reads; the state and winner come from the stores after it
-  have hsol : f8 s bounty 9 = 0 → akey s payee ≠ akey s bounty ∧ akey s payee ≠ fkey s bounty 48 ∧
-      akey s payee ≠ fkey s bounty 144 ∧ s.readU8 (payee + 2) ≠ 0 := by
-    intro hk0
-    have h' := h
-    split at h'
-    · obtain ⟨_, s1, h1, h'⟩ := bind_ok h'; obtain ⟨n1, hs⟩ := requireNotKey_ok h1; rw [hs] at h'
-      obtain ⟨_, s1, h1, h'⟩ := bind_ok h'; obtain ⟨n2, hs⟩ := requireNotKey_ok h1; rw [hs] at h'
-      obtain ⟨_, s1, h1, h'⟩ := bind_ok h'; obtain ⟨n3, hs⟩ := requireNotKey_ok h1; rw [hs] at h'
-      obtain ⟨_, s1, h1, h'⟩ := bind_ok h'
-      simp only [AccountView.isWritable, bind_apply, rawLoadU8_apply, pure_apply, SvmStep.ok.injEq] at h1
-      obtain ⟨rfl, rfl⟩ := h1
-      obtain ⟨_, s1, h1, h'⟩ := bind_ok h'; obtain ⟨hwr, hs⟩ := require_ok h1
-      exact ⟨n1, n2, n3, by simpa [ABI.accIsWritableOffset] using hwr⟩
-    · rename_i hne
-      exact absurd (by simpa using hk0) hne
-  split at h <;> (try (
-    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := requireNotKey_ok h1; rw [hs] at h
-    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := requireNotKey_ok h1; rw [hs] at h
-    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := requireNotKey_ok h1; rw [hs] at h
-    obtain ⟨_, s1, h1, h⟩ := bind_ok h
-    simp only [AccountView.isWritable, bind_apply, rawLoadU8_apply, pure_apply, SvmStep.ok.injEq] at h1
-    obtain ⟨rfl, rfl⟩ := h1
-    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h)) <;> (
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hsol, hs⟩ := checkPayee_ok h1; rw [hs] at h
+  -- the state and winner come from the stores
+  (
     obtain ⟨_, s3, h3, h⟩ := bind_ok h
     simp only [rawStoreU8, SvmStep.ok.injEq] at h3; obtain ⟨-, rfl⟩ := h3
     obtain ⟨_, s4, h4, h⟩ := bind_ok h
@@ -720,12 +787,12 @@ theorem award_ok {checker config bounty payee : AccountView} {progId ixPtr : Ptr
 
 /-! ## Veto -/
 
-/-- Veto: the config is this program's and the bounty's own, signed by its admin; the bounty was AWARDED and its veto
+/-- Veto: the config is this program's and the bounty's own, signed by its admin in force at this time (`adminKey`); the bounty was AWARDED and its veto
 window open (`now < award_time + delay`). Afterwards the bounty is OPEN; nothing was written outside its data. -/
 theorem veto_ok {admin config bounty : AccountView} {progId : Ptr} {now : UInt64} {s s' : SvmState} {u : Unit}
     (hb : BountyFits bounty) (h : veto admin config bounty progId now s = .ok u s') :
     key s (config + 40) = key s progId ∧ key s (bounty + 40) = key s progId ∧ s.readU8 (admin + 1) ≠ 0 ∧
-    akey s admin = fkey s config 8 ∧ akey s config = fkey s bounty 16 ∧ f8 s bounty 8 = stAwarded ∧
+    akey s admin = adminKey s config now ∧ akey s config = fkey s bounty 16 ∧ f8 s bounty 8 = stAwarded ∧
     now.toNat < (f64 s bounty 432).toNat + (f64 s bounty 200).toNat ∧ f8 s' bounty 8 = stOpen ∧
     (∀ x, x < bounty + 88 ∨ bounty + 88 + 464 ≤ x → s'.mem x = s.mem x) := by
   have hw := (veto_writes (admin := admin) (config := config) (progId := progId) (now := now) hb).run h
@@ -733,6 +800,7 @@ theorem veto_ok {admin config bounty : AccountView} {progId : Ptr} {now : UInt64
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hco, -, -, hs⟩ := checkConfig_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hbo, -, -, hs⟩ := checkBounty_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hsg, hs⟩ := requireSigner_ok h1; rw [hs] at h
+  obtain ⟨ap, s1, h1, h⟩ := bind_ok h; obtain ⟨hap, hs⟩ := adminAt_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨had, hs⟩ := requireKey_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hcf, hs⟩ := requireKey_ok h1; rw [hs] at h
   have h := load8_ok h
@@ -744,7 +812,7 @@ theorem veto_ok {admin config bounty : AccountView} {progId : Ptr} {now : UInt64
   obtain ⟨_, s3, h3, h⟩ := bind_ok h
   simp only [rawStoreU8, SvmStep.ok.injEq] at h3; obtain ⟨-, rfl⟩ := h3
   have hm := (WritesIn.run (lo := bounty + 88 + 336) (hi := bounty + 88 + 464) h (by writes)).1
-  refine ⟨hco, hbo, hsg, had, hcf, by simpa using hst, ?_, ?_, hw.1⟩
+  refine ⟨hco, hbo, hsg, had.trans hap, hcf, by simpa using hst, ?_, ?_, hw.1⟩
   · have := UInt64.lt_iff_toNat_lt.mp (by simpa using hn : now < last); exact hl ▸ this
   · show s'.mem (bounty + 88 + 8) = _
     rw [hm _ (Or.inl (by place))]; exact mem_writeU8_same _ _ _
@@ -758,17 +826,19 @@ theorem readU64_writeU64_zero (s : SvmState) (p v : UInt64) : (s.writeU64 (p + 0
 that makes a canonical account, with its two calls of the System program, is not taken; it is not proven here).
 The sponsor signed; the config is this program's and initialized; the bounty is this program's, 464 bytes, was not
 initialized (magic 0) and holds at least `bountyRent` lamports; the sponsor is neither the config's fee vault nor
-its $LEAN mint, and the bounty is not the fee vault (so Release and Refund never see one account twice);
+its $LEAN mint, and the bounty is not the fee vault (so Release and Refund never see one account twice); the
+sponsor is neither this program nor Token-2022;
 `kind ≤ 1`; `now < expiry ≤ now + 2 years` for the
 expiry in the data. Afterwards the bounty is initialized (its magic) and OPEN; nothing was written outside its data
 (so no lamports moved). -/
-theorem postCommon_ok {sponsor bounty config sysProg : AccountView} {progId ixPtr : Ptr} {now : UInt64}
+theorem postCommon_ok {sponsor bounty config sysProg base : AccountView} {progId ixPtr : Ptr} {now : UInt64}
     {s s' : SvmState} {u : Unit} (hb : BountyFits bounty) (hsig : s.readU8 (bounty + 1) ≠ 0)
-    (h : postCommon sponsor bounty config sysProg progId ixPtr now s = .ok u s') :
+    (h : postCommon sponsor bounty config sysProg base progId ixPtr now s = .ok u s') :
     s.readU8 (sponsor + 1) ≠ 0 ∧ key s (bounty + 40) = key s progId ∧
     s.readU64 (bounty + 80) = 464 ∧ s.readU64 (bounty + 88) = 0 ∧ bountyRent ≤ bal s bounty ∧
     key s (config + 40) = key s progId ∧
     akey s sponsor ≠ fkey s config 72 ∧ akey s sponsor ≠ fkey s config 104 ∧ akey s bounty ≠ fkey s config 72 ∧
+    akey s sponsor ≠ key s progId ∧ ¬ IsT22 s (sponsor + 8) ∧
     s.readU8 (ixPtr + 1) ≤ 1 ∧ now < s.readU64 (ixPtr + 3) ∧
     (s.readU64 (ixPtr + 3)).toNat ≤ now.toNat + 63158400 ∧
     s'.readU64 (bounty + 88) = bountyMagic ∧ f8 s' bounty 8 = stOpen ∧
@@ -796,6 +866,9 @@ theorem postCommon_ok {sponsor bounty config sysProg : AccountView} {progId ixPt
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨nk1, hs⟩ := requireNotKey_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨nk2, hs⟩ := requireNotKey_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨nk3, hs⟩ := requireNotKey_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨nk4, hs⟩ := requireNotKey_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; rw [isToken2022_eq] at h1; cases h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hnt, hs⟩ := require_ok h1; rw [hs] at h
   have h := load8_ok h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hk, hs⟩ := require_ok h1; rw [hs] at h
   have h := load64_ok h
@@ -808,7 +881,10 @@ theorem postCommon_ok {sponsor bounty config sysProg : AccountView} {progId ixPt
   simp only [rawStoreU8, SvmStep.ok.injEq] at h7; obtain ⟨-, rfl⟩ := h7
   have hm := (WritesIn.run (lo := bounty + 88 + 9) (hi := bounty + 88 + 464) h (by writes)).1
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hex
-  refine ⟨hss, hbo, by simpa using hl, by simpa using hz, by simpa [bal] using hrent, hco, nk1, nk2, nk3,
+  refine ⟨hss, hbo, by simpa using hl, by simpa using hz, by simpa [bal] using hrent, hco, nk1, nk2, nk3, nk4,
+    (fun hT => by
+      obtain ⟨a, b, c, d⟩ := hT; rw [UInt64.add_zero] at a
+      simp [AccountView.keyPtr, ABI.accKeyOffset, a, b, c, d] at hnt),
     by simpa using hk,
     hex.1, ?_, ?_, ?_, hw⟩
   · have := UInt64.le_iff_toNat_le.mp hex.2; simp only [maxExpiry, UInt64.reduceToNat] at hlast; omega
@@ -821,33 +897,372 @@ theorem postCommon_ok {sponsor bounty config sysProg : AccountView} {progId ixPt
 /-! ## InitConfig, SetConfig -/
 
 /-- The five terms of InitConfig and SetConfig (`storeTerms`, their last step): it succeeds only if, in the
-instruction data as it reads it, `delay ≤ 30 days`, `grace ≤ 90 days` and `0 < term ≤ 2 years`. -/
-theorem storeTerms_ok {d ixPtr : Ptr} {s s' : SvmState} {u : Unit} (h : storeTerms d ixPtr s = .ok u s') :
-    s.readU64 (ixPtr + 1) ≤ maxDelay ∧ s.readU64 (ixPtr + 9) ≤ maxGrace ∧ 0 < s.readU64 (ixPtr + 33) ∧
-    s.readU64 (ixPtr + 33) ≤ maxExpiry := by
+instruction data as it reads it, `floor ≤ delay ≤ 30 days` (the floor is the build's: two days in the program
+deployed on mainnet, `Market.entrypoint`), `grace ≤ 90 days` and `0 < term ≤ 2 years`. -/
+theorem storeTerms_ok {d ixPtr : Ptr} {floor : UInt64} {s s' : SvmState} {u : Unit}
+    (h : storeTerms d ixPtr floor s = .ok u s') :
+    floor ≤ s.readU64 (ixPtr + 1) ∧ s.readU64 (ixPtr + 1) ≤ maxDelay ∧ s.readU64 (ixPtr + 9) ≤ maxGrace ∧
+    0 < s.readU64 (ixPtr + 33) ∧ s.readU64 (ixPtr + 33) ≤ maxExpiry := by
   unfold storeTerms checkTimes loadU64 at h
   have h := load64_ok h
   have h := load64_ok h
   have h := load64_ok h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨htm, hs⟩ := require_ok h1
   simp only [Bool.and_eq_true, decide_eq_true_eq] at htm
-  exact ⟨htm.1.1.1, htm.1.1.2, htm.1.2, htm.2⟩
+  exact ⟨htm.1.1.1.1, htm.1.1.1.2, htm.1.1.2, htm.1.2, htm.2⟩
 
-/-- InitConfig: the admin and the config account signed; the config is this program's, 224 bytes, and was not
+theorem read64_frame2 {s s' : SvmState} {lo1 hi1 lo2 hi2 p : UInt64}
+    (h : ∀ x, x < lo1 ∨ hi1 ≤ x → x < lo2 ∨ hi2 ≤ x → s'.mem x = s.mem x)
+    (h1 : p.toNat + 8 ≤ lo1.toNat ∨ hi1.toNat ≤ p.toNat) (h2 : p.toNat + 8 ≤ lo2.toNat ∨ hi2.toNat ≤ p.toNat)
+    (nw : p.toNat + 8 < 2 ^ 64) : s'.readU64 p = s.readU64 p :=
+  readU64_congr fun k hk => h _ (by rcases h1 with h1 | h1 <;> addr_omega) (by rcases h2 with h2 | h2 <;> addr_omega)
+
+theorem key_frame2 {s s' : SvmState} {lo1 hi1 lo2 hi2 p : UInt64}
+    (h : ∀ x, x < lo1 ∨ hi1 ≤ x → x < lo2 ∨ hi2 ≤ x → s'.mem x = s.mem x)
+    (h1 : p.toNat + 32 ≤ lo1.toNat ∨ hi1.toNat ≤ p.toNat) (h2 : p.toNat + 32 ≤ lo2.toNat ∨ hi2.toNat ≤ p.toNat)
+    (nw : p.toNat + 32 < 2 ^ 64) : key s' p = key s p := by
+  have w : ∀ o : UInt64, o.toNat ≤ 24 → s'.readU64 (p + o) = s.readU64 (p + o) := fun o ho =>
+    read64_frame2 h (by rcases h1 with h1 | h1 <;> addr_omega) (by rcases h2 with h2 | h2 <;> addr_omega)
+      (by addr_omega)
+  have w0 := w 0 (by decide); rw [UInt64.add_zero] at w0
+  unfold key; rw [w0, w 8 (by decide), w 16 (by decide), w 24 (by decide)]
+
+/-! ## The delayed keys of a config: the checker and the admin -/
+
+/-- The key in force at time `τ` of a delayed key in config data at `d`: the pending key (at `next`) once its time
+(the word after it) is set and has come, else the key at `cur`. `checkerKey` and `adminKey` are this. -/
+def inForce (s : SvmState) (d cur next τ : UInt64) :=
+  if (s.readU64 (d + (next + 32)) != 0 && decide (τ ≥ s.readU64 (d + (next + 32)))) = true then key s (d + next)
+  else key s (d + cur)
+
+theorem checkerKey_eq (s : SvmState) (c : AccountView) (τ : UInt64) :
+    checkerKey s c τ = inForce s (c + 88) 40 160 τ := by
+  simp only [checkerKey, inForce, f64, fkey, UInt64.reduceAdd]
+
+theorem adminKey_eq (s : SvmState) (c : AccountView) (τ : UInt64) :
+    adminKey s c τ = inForce s (c + 88) 8 224 τ := by
+  simp only [adminKey, inForce, f64, fkey, UInt64.reduceAdd]
+
+theorem inForce_congr {s s' : SvmState} {d cur next : UInt64} (τ : UInt64)
+    (ht : s'.readU64 (d + (next + 32)) = s.readU64 (d + (next + 32))) (hn : key s' (d + next) = key s (d + next))
+    (hk : key s' (d + cur) = key s (d + cur)) : inForce s' d cur next τ = inForce s d cur next τ := by
+  unfold inForce; rw [ht, hn, hk]
+
+theorem zw5_last (s : SvmState) (b o : UInt64) : (Spec.zw s b o 5).readU64 (b + (o + 32)) = 0 := by
+  simp only [Spec.zw]
+  have e : o + 8 + 8 + 8 + 8 = o + 32 := by simp [UInt64.add_assoc]
+  rw [e]; exact readU64_writeU64_same _ _ _
+
+/-- Five words zeroed: the last reads 0, and nothing outside the forty bytes changed. -/
+theorem zeroWords5_ok {d o : UInt64} {s s' : SvmState} {u : Unit} (hfit : (d + o).toNat + 40 < 2 ^ 64)
+    (h : CPI.zeroWords d o 5 s = .ok u s') :
+    s'.readU64 (d + (o + 32)) = 0 ∧ (∀ x, x < d + o ∨ d + o + 40 ≤ x → s'.mem x = s.mem x) := by
+  have fr := (WritesIn.run (lo := d + o) (hi := d + o + 40) h
+    (WritesIn.zeroWords (UInt64.le_refl _) (by addr_omega))).1
+  rw [Spec.zeroWords_apply] at h; cases h
+  exact ⟨zw5_last s d o, fr⟩
+
+/-- The second half of `setDelayed`, as its source has it: what is done with the key wanted, once a change that
+had come due has taken effect. -/
+def delayedTail (d : Ptr) (cur next : UInt64) (want : Ptr) (due : UInt64) : SolanaM Unit := do
+  if (← pubkeyEq want (d + cur)) then
+    CPI.zeroWords d next 5
+  else
+    let t ← rawLoadU64 (d + (next + 32))
+    let same ← pubkeyEq want (d + next)
+    if !(same && t != 0) then
+      copyKey (d + next) want
+      rawStoreU64 (d + (next + 32)) due
+
+/-- Where a delayed key's fields lie: the key at `cur` before the pending key at `next` and its time, all inside
+296 bytes at `d` below the end of memory, and the key wanted outside them. -/
+def DelayedFits (d cur next want : UInt64) : Prop :=
+  d.toNat + 296 < 2 ^ 64 ∧ cur.toNat + 32 ≤ next.toNat ∧ next.toNat + 40 ≤ 296 ∧
+  (want.toNat + 32 ≤ d.toNat ∨ d.toNat + 296 ≤ want.toNat) ∧ want.toNat + 32 < 2 ^ 64
+
+theorem delayedTail_ok {d cur next want due : UInt64} {t s' : SvmState} {u : Unit}
+    (hf : DelayedFits d cur next want) (h : delayedTail d cur next want due t = .ok u s') :
+    key s' (d + cur) = key t (d + cur) ∧
+    (key t want = key t (d + cur) → s'.readU64 (d + (next + 32)) = 0) ∧
+    (key t want ≠ key t (d + cur) →
+      (s'.readU64 (d + (next + 32)) = due ∧ key s' (d + next) = key t want) ∨
+      (key t want = key t (d + next) ∧ t.readU64 (d + (next + 32)) ≠ 0 ∧ s' = t)) ∧
+    (∀ x, x < d + next ∨ d + next + 40 ≤ x → s'.mem x = t.mem x) := by
+  obtain ⟨hd, hcur, hnext, hw, hwn⟩ := hf
+  unfold delayedTail at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; rw [pubkeyEq_eq] at h1; cases h1
+  split at h
+  · rename_i hc
+    have hc' : key t want = key t (d + cur) := by simpa using hc
+    obtain ⟨z, fr⟩ := zeroWords5_ok (by place) h
+    exact ⟨key_frame fr (Or.inl (by place)) (by place), fun _ => z, fun hne => absurd hc' hne, fr⟩
+  · rename_i hc
+    have hc' : key t want ≠ key t (d + cur) := by simpa using hc
+    have h := load64_ok h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; rw [pubkeyEq_eq] at h1; cases h1
+    split at h
+    · obtain ⟨_, t3, h3, h⟩ := bind_ok h
+      obtain ⟨hk3, hf3, -⟩ := copyKey_ok (by place) h3
+      have e := store64_ok h; subst e
+      have w3 : ∀ x, x < d + next ∨ d + next + 32 ≤ x → t3.mem x = t.mem x := fun x hx => hf3 x hx
+      have w4 : ∀ x, x < d + (next + 32) ∨ d + (next + 32) + 8 ≤ x →
+          (t3.writeU64 (d + (next + 32)) due).mem x = t3.mem x :=
+        fun x hx => mem_writeU64_outside _ _ _ _ (by place) hx
+      refine ⟨?_, fun he => absurd he hc', fun _ => Or.inl ⟨readU64_writeU64_same _ _ _, ?_⟩, fun x hx => ?_⟩
+      · exact (key_frame w4 (Or.inl (by place)) (by place)).trans (key_frame w3 (Or.inl (by place)) (by place))
+      · exact (key_frame w4 (Or.inl (by place)) (by place)).trans hk3
+      · rw [w4 x (by side hx), w3 x (by side hx)]
+    · rename_i hcond
+      obtain ⟨-, rfl⟩ := pure_ok h
+      have hcond : (decide (key s' want = key s' (d + next)) && s'.readU64 (d + (next + 32)) != 0) = true := by
+        simpa using hcond
+      simp only [Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne, ne_eq] at hcond
+      exact ⟨rfl, fun he => absurd he hc', fun _ => Or.inr ⟨hcond.1, hcond.2, rfl⟩, fun _ _ => rfl⟩
+
+/-- `setDelayed`, of a delayed key (the checker, the admin) and the key wanted for it, at time `now`. Afterwards the
+key at `cur` is the key that was in force at `now` (a change that had come due has taken effect; nothing else ever
+writes there). If the key wanted is that key, nothing is pending. Otherwise either the key wanted is pending with
+the time `due`, or it was the pending key already, not yet due, and it keeps its time. Nothing is written but the
+key at `cur`, the pending key and its time. -/
+theorem setDelayed_ok {d cur next want now due : UInt64} {s s' : SvmState} {u : Unit}
+    (hf : DelayedFits d cur next want) (h : setDelayed d cur next want now due s = .ok u s') :
+    key s' (d + cur) = inForce s d cur next now ∧
+    (key s want = inForce s d cur next now → s'.readU64 (d + (next + 32)) = 0) ∧
+    (key s want ≠ inForce s d cur next now →
+      (s'.readU64 (d + (next + 32)) = due ∧ key s' (d + next) = key s want) ∨
+      (¬ ((s.readU64 (d + (next + 32)) != 0 && decide (now ≥ s.readU64 (d + (next + 32)))) = true) ∧
+        s'.readU64 (d + (next + 32)) = s.readU64 (d + (next + 32)) ∧ key s' (d + next) = key s (d + next))) ∧
+    (∀ x, x < d + cur ∨ d + cur + 32 ≤ x → x < d + next ∨ d + next + 40 ≤ x → s'.mem x = s.mem x) := by
+  have hf' := hf
+  obtain ⟨hd, hcur, hnext, hw, hwn⟩ := hf
+  unfold setDelayed loadU64 storeU64 at h
+  have h := load64_ok h
+  dsimp only at h
+  split at h
+  · -- a change had come due: it takes effect first
+    rename_i hdue
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h
+    obtain ⟨hk1, hf1, -⟩ := copyKey_ok (by place) h1
+    obtain ⟨_, s2, h2, h⟩ := bind_ok h
+    obtain ⟨z2, fr2⟩ := zeroWords5_ok (by place) h2
+    have h : delayedTail d cur next want due s2 = .ok u s' := h
+    obtain ⟨tk, tb, tc, tfr⟩ := delayedTail_ok hf' h
+    have w1 : ∀ x, x < d + cur ∨ d + cur + 32 ≤ x → s1.mem x = s.mem x := fun x hx => hf1 x hx
+    have kc : key s2 (d + cur) = key s (d + next) :=
+      (key_frame fr2 (Or.inl (by place)) (by place)).trans hk1
+    have kw : key s2 want = key s want :=
+      (key_frame fr2 (by bycases hw) (by place)).trans (key_frame w1 (by bycases hw) (by place))
+    have hF : inForce s d cur next now = key s (d + next) := by unfold inForce; rw [if_pos hdue]
+    rw [hF]; rw [kc, kw] at tb tc; rw [kc] at tk
+    refine ⟨tk, tb, fun hne => ?_, fun x x1 x2 => ?_⟩
+    · rcases tc hne with a | ⟨-, b, -⟩
+      · exact Or.inl a
+      · exact absurd z2 b
+    · rw [tfr x x2, fr2 x x2, w1 x x1]
+  · -- nothing had come due
+    rename_i hdue
+    have h : delayedTail d cur next want due s = .ok u s' := h
+    obtain ⟨tk, tb, tc, tfr⟩ := delayedTail_ok hf' h
+    have hF : inForce s d cur next now = key s (d + cur) := by unfold inForce; rw [if_neg hdue]
+    rw [hF]
+    refine ⟨tk, tb, fun hne => ?_, fun x _ x2 => tfr x x2⟩
+    rcases tc hne with a | ⟨-, -, rfl⟩
+    · exact Or.inl a
+    · exact Or.inr ⟨hdue, rfl, rfl⟩
+
+/-- After `setDelayed` at time `now`, at every time before `due` the key in force is one the config as it was would
+have had in force, at `now` or at that time: never a key this call named (unless it was the pending key already,
+which comes in force at its own time, not sooner). -/
+theorem setDelayed_inForce {d cur next want now due : UInt64} {s s' : SvmState} {u : Unit}
+    (hf : DelayedFits d cur next want) (h : setDelayed d cur next want now due s = .ok u s') (τ : UInt64)
+    (hτ : τ < due) :
+    inForce s' d cur next τ = inForce s d cur next now ∨ inForce s' d cur next τ = inForce s d cur next τ := by
+  obtain ⟨hk, hb, hc, -⟩ := setDelayed_ok hf h
+  by_cases hW : key s want = inForce s d cur next now
+  · left
+    unfold inForce at hk ⊢; rw [hb hW]; simp only [bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    exact hk
+  · rcases hc hW with ⟨ht, -⟩ | ⟨hnd, ht, hn⟩
+    · left
+      have : ¬ τ ≥ due := UInt64.not_le.mpr hτ
+      unfold inForce at hk ⊢; rw [ht]
+      simp only [this, decide_false, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+      exact hk
+    · right
+      have hk' : key s' (d + cur) = key s (d + cur) := by
+        rw [hk]; unfold inForce; rw [if_neg hnd]
+      exact inForce_congr τ ht hn hk'
+
+/-! ## InitConfig, SetConfig -/
+
+/-- What `storeTerms` writes: the two times, the two minimums and the term (the words at 144, 152 and 200 to 224). -/
+theorem storeTerms_frame {d ixPtr : Ptr} {floor : UInt64} {s s' : SvmState} {u : Unit} (hd : d.toNat + 296 < 2 ^ 64)
+    (h : storeTerms d ixPtr floor s = .ok u s') :
+    ∀ x, x < d + 144 ∨ d + 160 ≤ x → x < d + 200 ∨ d + 224 ≤ x → s'.mem x = s.mem x := by
+  unfold storeTerms checkTimes loadU64 storeU64 at h
+  have h := load64_ok h
+  have h := load64_ok h
+  have h := load64_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; have e := store64_ok h1; subst e
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; have e := store64_ok h1; subst e
+  have h := load64_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; have e := store64_ok h1; subst e
+  have h := load64_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; have e := store64_ok h1; subst e
+  have e := store64_ok h; subst e
+  intro x x1 x2
+  rw [mem_writeU64_outside _ _ _ _ (by place) (by side x2), mem_writeU64_outside _ _ _ _ (by place) (by side x2),
+    mem_writeU64_outside _ _ _ _ (by place) (by side x2), mem_writeU64_outside _ _ _ _ (by place) (by side x1),
+    mem_writeU64_outside _ _ _ _ (by place) (by side x1)]
+
+/-- Another account's key `[acc + 8, acc + 40)` apart from the config's data, below the end of memory. -/
+abbrev CKeyApart (acc config : AccountView) : Prop :=
+  (acc.toNat + 40 ≤ config.toNat + 88 ∨ config.toNat + 88 + 296 ≤ acc.toNat + 8) ∧ acc.toNat + 40 < 2 ^ 64
+
+/-- The instruction data of a config instruction (42 bytes at most) apart from the config's data. -/
+abbrev IxApart (ixPtr : Ptr) (config : AccountView) : Prop :=
+  (ixPtr.toNat + 42 ≤ config.toNat + 88 ∨ config.toNat + 88 + 296 ≤ ixPtr.toNat) ∧ ixPtr.toNat + 42 < 2 ^ 64
+
+theorem read64_in {s s' : SvmState} {lo hi p : UInt64} (h : ∀ x, lo ≤ x → x < hi → s'.mem x = s.mem x)
+    (h1 : lo.toNat ≤ p.toNat) (h2 : p.toNat + 8 ≤ hi.toNat) : s'.readU64 p = s.readU64 p := by
+  have := hi.toNat_lt
+  exact readU64_congr fun k hk => h _ (by addr_omega) (by addr_omega)
+
+theorem key_in {s s' : SvmState} {lo hi p : UInt64} (h : ∀ x, lo ≤ x → x < hi → s'.mem x = s.mem x)
+    (h1 : lo.toNat ≤ p.toNat) (h2 : p.toNat + 32 ≤ hi.toNat) : key s' p = key s p := by
+  have := hi.toNat_lt
+  have w : ∀ o : UInt64, o.toNat ≤ 24 → s'.readU64 (p + o) = s.readU64 (p + o) := fun o ho =>
+    read64_in h (by addr_omega) (by addr_omega)
+  have w0 := w 0 (by decide); rw [UInt64.add_zero] at w0
+  unfold key; rw [w0, w 8 (by decide), w 16 (by decide), w 24 (by decide)]
+
+/-- From `lo ≤ x` and `x < hi`, that `x` is outside a range that does not meet `[lo, hi)`. -/
+macro "inside" a:ident b:ident : tactic => `(tactic| first
+  | (left; revert $a:ident $b:ident; place) | (right; revert $a:ident $b:ident; place))
+
+/-- SetConfig at time `now`: the config is this program's, initialized and writable; it was signed by its admin in
+force (`adminKey`); the fee vault account was passed writable, is not executable and is not this program. With
+`due = now + max(old delay, new delay)`, and the new delay at least the build's floor (so `due ≥ now + floor`): at
+every time before `due`, the checker in force is one the config as it was would have had in force, at `now` or at
+that time, and so is the admin in force. So no key this call names is the checker or the admin before `due`
+(unless it was pending already, which keeps its own time); until then the admin that was in force can still veto,
+and can take the change back by naming the keys in force again. Nothing was written outside the config's data. -/
+theorem setConfig_ok {admin config newAdmin checker feeVault : AccountView} {progId ixPtr : Ptr} {now floor : UInt64}
+    {s s' : SvmState} {u : Unit} (hc : ConfigFits config) (kc : CKeyApart checker config)
+    (ka : CKeyApart newAdmin config) (ki : IxApart ixPtr config)
+    (h : setConfig admin config newAdmin checker feeVault progId ixPtr now floor s = .ok u s') :
+    key s (config + 40) = key s progId ∧ s.readU64 (config + 88) = configMagic ∧ s.readU8 (admin + 1) ≠ 0 ∧
+    akey s admin = adminKey s config now ∧
+    s.readU8 (feeVault + 2) ≠ 0 ∧ s.readU8 (feeVault + 3) = 0 ∧ akey s feeVault ≠ key s progId ∧
+    (∃ due : UInt64,
+      due.toNat = now.toNat + max (f64 s config 144).toNat (s.readU64 (ixPtr + 1)).toNat ∧
+      floor ≤ s.readU64 (ixPtr + 1) ∧ now.toNat + floor.toNat ≤ due.toNat ∧
+      (∀ τ, τ < due → checkerKey s' config τ = checkerKey s config now ∨
+        checkerKey s' config τ = checkerKey s config τ) ∧
+      (∀ τ, τ < due → adminKey s' config τ = adminKey s config now ∨
+        adminKey s' config τ = adminKey s config τ)) ∧
+    (∀ x, x < config + 88 ∨ config + 88 + 296 ≤ x → s'.mem x = s.mem x) := by
+  have hw := (setConfig_writes (admin := admin) (newAdmin := newAdmin) (checker := checker) (feeVault := feeVault)
+    (progId := progId) (ixPtr := ixPtr) (now := now) (floor := floor) hc).run h
+  have hd : (config + 88).toNat + 296 < 2 ^ 64 := by place
+  have fc : DelayedFits (config + 88) 40 160 (checker + 8) := by
+    obtain ⟨k1, k2⟩ := kc
+    refine ⟨hd, by decide, by decide, ?_, by place⟩
+    rcases k1 with k | k
+    · left; place
+    · right; place
+  have fa : DelayedFits (config + 88) 8 224 (newAdmin + 8) := by
+    obtain ⟨k1, k2⟩ := ka
+    refine ⟨hd, by decide, by decide, ?_, by place⟩
+    rcases k1 with k | k
+    · left; place
+    · right; place
+  have ki1 := ki.1
+  unfold setConfig loadU64 AccountView.dataPtr AccountView.keyPtr at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hco, -, hm, hs⟩ := checkConfig_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := requireWritable_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨has, hs⟩ := requireSigner_ok h1; rw [hs] at h
+  obtain ⟨ap, s1, h1, h⟩ := bind_ok h; obtain ⟨hap, hs⟩ := adminAt_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨had, hs⟩ := requireKey_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨fv1, fv2, fv3, hs⟩ := checkFeeVault_ok h1; rw [hs] at h
+  have h := load64_ok h
+  have h := load64_ok h
+  obtain ⟨due, s1, h1, h⟩ := bind_ok h; obtain ⟨hdue, -, hs⟩ := checkedAdd64_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h
+  obtain ⟨_, s3, h3, h⟩ := bind_ok h
+  have F1 := (setDelayed_ok fc h1).2.2.2
+  have F2 := (setDelayed_ok fa h2).2.2.2
+  obtain ⟨-, hf3, -⟩ := copyKey_ok (by place) h3
+  have w3 : ∀ x, x < config + 88 + 72 ∨ config + 88 + 72 + 32 ≤ x → s3.mem x = s2.mem x := fun x hx => hf3 x hx
+  have F4 := storeTerms_frame hd h
+  obtain ⟨hfl, -⟩ := storeTerms_ok h
+  -- the new delay, read again by the last step, is the one of `s`
+  have ix : s3.readU64 (ixPtr + 1) = s.readU64 (ixPtr + 1) :=
+    (read64_frame w3 (by bycases ki1) (by place)).trans <|
+    (read64_frame2 F2 (by bycases ki1) (by bycases ki1) (by place)).trans
+      (read64_frame2 F1 (by bycases ki1) (by bycases ki1) (by place))
+  rw [ix] at hfl
+  -- the checker's fields are not written after the first `setDelayed`, the admin's not after the second
+  have G40 : ∀ x, config + 88 + 40 ≤ x → x < config + 88 + 72 → s'.mem x = s1.mem x := fun x a b => by
+    rw [F4 x (by inside a b) (by inside a b), w3 x (by inside a b), F2 x (by inside a b) (by inside a b)]
+  have G160 : ∀ x, config + 88 + 160 ≤ x → x < config + 88 + 200 → s'.mem x = s1.mem x := fun x a b => by
+    rw [F4 x (by inside a b) (by inside a b), w3 x (by inside a b), F2 x (by inside a b) (by inside a b)]
+  have G8 : ∀ x, config + 88 + 8 ≤ x → x < config + 88 + 40 → s'.mem x = s2.mem x := fun x a b => by
+    rw [F4 x (by inside a b) (by inside a b), w3 x (by inside a b)]
+  have G224 : ∀ x, config + 88 + 224 ≤ x → x < config + 88 + 264 → s'.mem x = s2.mem x := fun x a b => by
+    rw [F4 x (by inside a b) (by inside a b), w3 x (by inside a b)]
+  have cfin : ∀ τ, inForce s' (config + 88) 40 160 τ = inForce s1 (config + 88) 40 160 τ := fun τ =>
+    inForce_congr τ (read64_in G160 (by place) (by place)) (key_in G160 (by place) (by place))
+      (key_in G40 (by place) (by place))
+  have afin : ∀ τ, inForce s' (config + 88) 8 224 τ = inForce s2 (config + 88) 8 224 τ := fun τ =>
+    inForce_congr τ (read64_in G224 (by place) (by place)) (key_in G224 (by place) (by place))
+      (key_in G8 (by place) (by place))
+  have a1 : ∀ τ, inForce s1 (config + 88) 8 224 τ = inForce s (config + 88) 8 224 τ := fun τ =>
+    inForce_congr τ (read64_frame2 F1 (Or.inr (by place)) (Or.inr (by place)) (by place))
+      (key_frame2 F1 (Or.inr (by place)) (Or.inr (by place)) (by place))
+      (key_frame2 F1 (Or.inl (by place)) (Or.inl (by place)) (by place))
+  have hmax : due.toNat = now.toNat + max (f64 s config 144).toNat (s.readU64 (ixPtr + 1)).toNat := by
+    rw [hdue]
+    simp only [f64, ABI.accDataOffset, cDelay]
+    split
+    · rename_i hgt; have := UInt64.lt_iff_toNat_lt.mp hgt; omega
+    · rename_i hgt; have := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hgt); omega
+  have hfl' := UInt64.le_iff_toNat_le.mp hfl
+  refine ⟨hco, hm, has, had.trans hap, fv1, fv2, fv3, ⟨due, hmax, hfl, by omega, fun τ hτ => ?_, fun τ hτ => ?_⟩, hw.1⟩
+  · rw [checkerKey_eq, checkerKey_eq, checkerKey_eq, cfin]
+    exact setDelayed_inForce fc h1 τ hτ
+  · rw [adminKey_eq, adminKey_eq, adminKey_eq, afin, ← a1 now, ← a1 τ]
+    exact setDelayed_inForce fa h2 τ hτ
+
+/-- InitConfig: the admin and the config account signed; the config is this program's, 296 bytes, and was not
 initialized; the mint is Token-2022's, initialized, with no freeze authority (the walk over its extensions,
-`mintExts`, succeeded: what that establishes is not stated here); the fee vault account was passed writable.
-Afterwards the config is initialized; nothing was
-written outside its data. Its last step is `storeTerms` (`storeTerms_ok`). -/
-theorem initConfig_ok {admin config checker feeVault leanMint : AccountView} {progId ixPtr : Ptr} {s s' : SvmState}
-    {u : Unit} (hc : ConfigFits config) (h : initConfig admin config checker feeVault leanMint progId ixPtr s = .ok u s') :
+`mintExts`, succeeded: what that establishes is not stated here); the fee vault account was passed writable, is
+not executable and is not this program; the base of the canonical addresses did not sign, the program called is
+the System program, and under Agave's signer rule (`AgaveSigners`) the base is the address of the seeds
+`["cbs1", config, bump]` with the market's id (the hypotheses are Kit's for its zero-byte allocation, as in
+`postLean_pda`). Afterwards the config is initialized; nothing was written outside its data and the 200 bytes of
+stack the call used. Its last step is `storeTerms` (`storeTerms_ok`). -/
+theorem initConfig_ok {admin config checker feeVault leanMint base sysProg : AccountView} {progId ixPtr : Ptr}
+    {floor : UInt64} {s s' : SvmState} {u : Unit} (hc : ConfigFits config)
+    (hsp : 200 ≤ s.stackSp.toNat) (hsys : AboveStack s.stackSp sysProg) (hbase : AboveStack s.stackSp base)
+    (hks : AboveStack s.stackSp (config + 8)) (hA0 : AllocateZeroSpec s.cpiHandler)
+    (h : initConfig admin config checker feeVault leanMint base sysProg progId ixPtr floor s = .ok u s') :
     s.readU8 (admin + 1) ≠ 0 ∧ s.readU8 (config + 1) ≠ 0 ∧ key s (config + 40) = key s progId ∧
-    s.readU64 (config + 80) = 224 ∧ s.readU64 (config + 88) = 0 ∧ IsT22 s (leanMint + 40) ∧
-    f8 s leanMint 45 = 1 ∧ f32 s leanMint 46 = 0 ∧ s.readU8 (feeVault + 2) ≠ 0 ∧
-    s'.readU64 (config + 88) = configMagic ∧ (∀ x, x < config + 88 ∨ config + 88 + 224 ≤ x → s'.mem x = s.mem x) := by
-  have hw := (initConfig_writes (admin := admin) (checker := checker) (feeVault := feeVault) (leanMint := leanMint)
-    (progId := progId) (ixPtr := ixPtr) hc).run h
-  unfold initConfig storeU64 AccountView.dataLen AccountView.readDataU64 AccountView.readDataU8
-    AccountView.readDataU32 AccountView.dataPtr AccountView.ownerPtr at h
+    s.readU64 (config + 80) = 296 ∧ s.readU64 (config + 88) = 0 ∧ IsT22 s (leanMint + 40) ∧
+    f8 s leanMint 45 = 1 ∧ f32 s leanMint 46 = 0 ∧
+    s.readU8 (feeVault + 2) ≠ 0 ∧ s.readU8 (feeVault + 3) = 0 ∧ akey s feeVault ≠ key s progId ∧
+    s.readU8 (base + 1) = 0 ∧ key s (sysProg + 8) = (0, 0, 0, 0) ∧
+    (∀ (cs : ByteArray → Prop) (pid : ByteArray), AgaveSigners s.cpiHandler cs pid →
+      ¬ cs (bytesAt s.mem (base + 8) 32) →
+      createProgramAddress [tagBytes tagBase, bytesAt s.mem (config + 8) 32, ⟨#[s.readU8 (ixPtr + 41)]⟩] pid =
+        some (bytesAt s.mem (base + 8) 32)) ∧
+    s'.readU64 (config + 88) = configMagic ∧
+    (∀ x, x < config + 88 ∨ config + 88 + 296 ≤ x →
+      x.toNat < (s.stackSp - 200).toNat ∨ s.stackSp.toNat ≤ x.toNat → s'.mem x = s.mem x) := by
+  unfold initConfig storeU64 storeU8 loadU8 AccountView.dataLen AccountView.readDataU64 AccountView.readDataU8
+    AccountView.readDataU32 AccountView.dataPtr AccountView.ownerPtr AccountView.keyPtr at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨has, hs⟩ := requireSigner_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hcs, hs⟩ := requireSigner_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := requireWritable_ok h1; rw [hs] at h
@@ -866,41 +1281,27 @@ theorem initConfig_ok {admin config checker feeVault leanMint : AccountView} {pr
   have h := load32_ok h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hfr, hs⟩ := require_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; rw [mintExts_same _ _ _ _ _ rfl _ _ _ h1] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨fv1, fv2, fv3, hs⟩ := checkFeeVault_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
-  simp only [AccountView.isWritable, bind_apply, rawLoadU8_apply, pure_apply, SvmStep.ok.injEq] at h1
+  simp only [AccountView.isSigner, bind_apply, rawLoadU8_apply, pure_apply, SvmStep.ok.injEq] at h1
   obtain ⟨rfl, rfl⟩ := h1
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hfw, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hbs, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hsk, hs⟩ := checkSystemProg_ok' h1; rw [hs] at h
+  have h := load8_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨-, -, fr1, hpd⟩ := systemAllocateSigned_ok hsp hsys hbase hks hA0 hsk h1
+  have hw := (WritesIn.run (lo := config + 88) (hi := config + 88 + 296) h (by writes)).1
   obtain ⟨_, s5, h5, h⟩ := bind_ok h
   obtain ⟨_, s6, h6, h⟩ := bind_ok h
   simp only [rawStoreU64, SvmStep.ok.injEq] at h6; obtain ⟨-, rfl⟩ := h6
-  have hm := (WritesIn.run (lo := config + 88 + 8) (hi := config + 88 + 224) h (by writes)).1
+  have hm := (WritesIn.run (lo := config + 88 + 8) (hi := config + 88 + 296) h (by writes)).1
   refine ⟨has, hcs, hco, by simpa using hl, by simpa using hz, isToken2022_true ht,
     by (show s.readU8 (leanMint + 88 + 45) = 1); rw [UInt64.add_assoc]; simpa [ABI.accDataOffset] using hini,
     by (show s.readU32 (leanMint + 88 + 46) = 0); rw [UInt64.add_assoc]; simpa [ABI.accDataOffset] using hfr,
-    by simpa [ABI.accIsWritableOffset] using hfw, ?_, hw.1⟩
-  rw [read64_frame hm (Or.inl (by place)) (by place)]
-  exact readU64_writeU64_zero _ _ _
-
-/-- SetConfig: the config is this program's, initialized and writable; it was signed by its recorded admin; the fee vault account was passed writable. Nothing
-was written outside the config's data. Its last step is `storeTerms` (`storeTerms_ok`). -/
-theorem setConfig_ok {admin config newAdmin checker feeVault : AccountView} {progId ixPtr : Ptr} {now : UInt64}
-    {s s' : SvmState} {u : Unit} (hc : ConfigFits config)
-    (h : setConfig admin config newAdmin checker feeVault progId ixPtr now s = .ok u s') :
-    key s (config + 40) = key s progId ∧ s.readU64 (config + 88) = configMagic ∧ s.readU8 (admin + 1) ≠ 0 ∧
-    akey s admin = fkey s config 8 ∧ s.readU8 (feeVault + 2) ≠ 0 ∧
-    (∀ x, x < config + 88 ∨ config + 88 + 224 ≤ x → s'.mem x = s.mem x) := by
-  have hw := (setConfig_writes (admin := admin) (newAdmin := newAdmin) (checker := checker) (feeVault := feeVault)
-    (progId := progId) (ixPtr := ixPtr) (now := now) hc).run h
-  unfold setConfig AccountView.dataPtr at h
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hco, -, hm, hs⟩ := checkConfig_ok h1; rw [hs] at h
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := requireWritable_ok h1; rw [hs] at h
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨has, hs⟩ := requireSigner_ok h1; rw [hs] at h
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨had, hs⟩ := requireKey_ok h1; rw [hs] at h
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h
-  simp only [AccountView.isWritable, bind_apply, rawLoadU8_apply, pure_apply, SvmStep.ok.injEq] at h1
-  obtain ⟨rfl, rfl⟩ := h1
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hfw, hs⟩ := require_ok h1
-  exact ⟨hco, hm, has, had, by simpa [ABI.accIsWritableOffset] using hfw, hw.1⟩
+    fv1, fv2, fv3, by simpa [ABI.accIsSignerOffset] using hbs, hsk, hpd, ?_, fun x x1 x2 => ?_⟩
+  · rw [read64_frame hm (Or.inl (by place)) (by place)]
+    exact readU64_writeU64_zero _ _ _
+  · rw [hw x x1, fr1 x x2]
 
 /-! ## Release and Refund of a SOL bounty -/
 
@@ -1428,22 +1829,6 @@ theorem refundContributionSol_ok {bounty receipt contributor : AccountView} {pro
 abbrev RKeyApart (acc receipt : AccountView) : Prop :=
   (acc.toNat + 40 ≤ receipt.toNat + 88 ∨ receipt.toNat + 88 + 80 ≤ acc.toNat + 8) ∧ acc.toNat + 40 < 2 ^ 64
 
-theorem read64_frame2 {s s' : SvmState} {lo1 hi1 lo2 hi2 p : UInt64}
-    (h : ∀ x, x < lo1 ∨ hi1 ≤ x → x < lo2 ∨ hi2 ≤ x → s'.mem x = s.mem x)
-    (h1 : p.toNat + 8 ≤ lo1.toNat ∨ hi1.toNat ≤ p.toNat) (h2 : p.toNat + 8 ≤ lo2.toNat ∨ hi2.toNat ≤ p.toNat)
-    (nw : p.toNat + 8 < 2 ^ 64) : s'.readU64 p = s.readU64 p :=
-  readU64_congr fun k hk => h _ (by rcases h1 with h1 | h1 <;> addr_omega) (by rcases h2 with h2 | h2 <;> addr_omega)
-
-theorem key_frame2 {s s' : SvmState} {lo1 hi1 lo2 hi2 p : UInt64}
-    (h : ∀ x, x < lo1 ∨ hi1 ≤ x → x < lo2 ∨ hi2 ≤ x → s'.mem x = s.mem x)
-    (h1 : p.toNat + 32 ≤ lo1.toNat ∨ hi1.toNat ≤ p.toNat) (h2 : p.toNat + 32 ≤ lo2.toNat ∨ hi2.toNat ≤ p.toNat)
-    (nw : p.toNat + 32 < 2 ^ 64) : key s' p = key s p := by
-  have w : ∀ o : UInt64, o.toNat ≤ 24 → s'.readU64 (p + o) = s.readU64 (p + o) := fun o ho =>
-    read64_frame2 h (by rcases h1 with h1 | h1 <;> addr_omega) (by rcases h2 with h2 | h2 <;> addr_omega)
-      (by addr_omega)
-  have w0 := w 0 (by decide); rw [UInt64.add_zero] at w0
-  unfold key; rw [w0, w 8 (by decide), w 16 (by decide), w 24 (by decide)]
-
 /-- The end of `contribute`, as its source has it: the amount added to the receipt's amount and to the bounty's
 `contributed`, each without overflow. -/
 def contribTail (bounty receipt : AccountView) (amount : UInt64) : SolanaM Unit := do
@@ -1666,46 +2051,72 @@ theorem checkOwnedLean_ok {acc : AccountView} {mint owner : Ptr} {s s' : SvmStat
   obtain ⟨ho, hs⟩ := require_ok h
   exact ⟨⟨a, b, c, d, by simpa using ho⟩, hs⟩
 
+/-- What `payOutLean` checked, in the state `s` it starts in, before any call: the vault is the recorded one, the
+token program Token-2022, the mint the vault's; the vault holds at least `contributed`; and if it holds more
+(so that a transfer is made), the account paid is a $LEAN account that the key at `owner` owns. With nothing to
+pay, the account passed as destination is not looked at. -/
+def PayOutChecks (s : SvmState) (bounty dest vault mint tokProg : AccountView) (owner : Ptr) : Prop :=
+  akey s vault = fkey s bounty 112 ∧ IsT22 s (tokProg + 8) ∧ akey s mint = key s (vault + 88) ∧
+  (f64 s bounty 456).toNat ≤ (f64 s vault 64).toNat ∧
+  ((f64 s bounty 456).toNat < (f64 s vault 64).toNat → OwnedLean s dest (mint + 8) owner)
+
+theorem payOutLean_checks {bounty sponsor dest vault vaultAuth mint tokProg : AccountView} {owner : Ptr}
+    {s s' : SvmState} {u : Unit}
+    (h : payOutLean bounty sponsor dest vault vaultAuth mint tokProg owner s = .ok u s') :
+    PayOutChecks s bounty dest vault mint tokProg owner := by
+  unfold payOutLean loadU64 AccountView.readDataU64 AccountView.dataPtr AccountView.keyPtr at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨kv, ht, km, hs⟩ := checkVaultCall_ok h1; rw [hs] at h
+  have h := load64_ok h
+  have h := load64_ok h
+  obtain ⟨t, s1, h1, h⟩ := bind_ok h; obtain ⟨hsub, hle, hs⟩ := checkedSub64_ok h1; rw [hs] at h
+  dsimp only at h
+  have e : s.readU64 (vault + (ABI.accDataOffset + 64)) = f64 s vault 64 := by
+    simp only [f64, ABI.accDataOffset, UInt64.add_assoc]
+  rw [e] at hsub hle
+  refine ⟨kv, ht, km, by simpa [f64, ABI.accDataOffset, bContributed] using hle, fun hlt => ?_⟩
+  split at h
+  · obtain ⟨_, s2, h2, h⟩ := bind_ok h; exact (checkOwnedLean_ok h2).1
+  · rename_i hz
+    have : ¬ (0 : UInt64) < t := hz
+    rw [UInt64.lt_iff_toNat_lt] at this
+    simp only [f64, ABI.accDataOffset, bContributed, UInt64.reduceToNat] at *
+    omega
+
 /-- Release of a $LEAN bounty: it was this program's, initialized, AWARDED, of kind 1, its veto window over; the
-account paid is a $LEAN account that the recorded winner (the key at 336, the wallet the award named) owns; the
-sponsor is the recorded one. It is then marked PAID with `contributed` 0 (the state `s2`), and before any call the
-vault is the recorded one, the token program Token-2022 and the mint the vault's. -/
+sponsor is the recorded one. It is then marked PAID with `contributed` 0 (the state `s2`), and there, before any
+call: the vault is the recorded one, the token program Token-2022 and the mint the vault's, and if the vault holds
+anything, the account paid is a $LEAN account that the recorded winner (the key at 336, the wallet the award
+named) owns (`PayOutChecks`). -/
 theorem releaseLean_checks {bounty dest sponsor vault vaultAuth mint tokProg : AccountView} {progId : Ptr}
     {now : UInt64} {s s' : SvmState} {u : Unit}
     (h : releaseLean bounty dest sponsor vault vaultAuth mint tokProg progId now s = .ok u s') :
     key s (bounty + 40) = key s progId ∧ s.readU64 (bounty + 88) = bountyMagic ∧ f8 s bounty 8 = stAwarded ∧
     f8 s bounty 9 = 1 ∧ (f64 s bounty 432).toNat + (f64 s bounty 200).toNat ≤ now.toNat ∧
-    OwnedLean s dest (mint + 8) (bounty + 88 + 336) ∧ akey s sponsor = fkey s bounty 48 ∧
+    akey s sponsor = fkey s bounty 48 ∧
     ∃ s2, s2 = (s.writeU8 (bounty + 88 + 8) stPaid).writeU64 (bounty + 88 + 456) 0 ∧
-      akey s2 vault = fkey s2 bounty 112 ∧ IsT22 s2 (tokProg + 8) ∧ akey s2 mint = key s2 (vault + 88) := by
-  unfold releaseLean storeU8 storeU64 AccountView.dataPtr AccountView.keyPtr at h
+      PayOutChecks s2 bounty dest vault mint tokProg (bounty + 88 + 336) := by
+  unfold releaseLean storeU8 storeU64 AccountView.dataPtr at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨ho, hm, hst, hk, hdue, hs⟩ := checkDue_ok h1; rw [hs] at h
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hd, hs⟩ := checkOwnedLean_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨ks, hs⟩ := requireKey_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; have e1 := store8_ok h1; subst e1
   obtain ⟨_, s2, h2, h⟩ := bind_ok h; have e2 := store64_ok h2; subst e2
-  unfold payOutLean at h
-  obtain ⟨_, s3, h3, h⟩ := bind_ok h; obtain ⟨kv, ht, km, -⟩ := checkVaultCall_ok h3
-  exact ⟨ho, hm, hst, hk, hdue, hd, ks, _, rfl, kv, ht, km⟩
+  exact ⟨ho, hm, hst, hk, hdue, ks, _, rfl, payOutLean_checks h⟩
 
 /-- The sponsor's refund of a $LEAN bounty: it was this program's, initialized, of kind 1, the sponsor is the
 recorded one and the refund was allowed (`MayRefund`). In the state `s1` after that check (the same, or with the
-bounty marked REFUNDING), before any call: the account paid is a $LEAN account that the bounty's refund owner (the
-key at 80) owns, the vault is the recorded one, the token program Token-2022 and the mint the vault's. -/
+bounty marked REFUNDING), before any call: the vault is the recorded one, the token program Token-2022 and the
+mint the vault's, and if the vault holds more than `contributed`, the account paid is a $LEAN account that the
+bounty's refund owner (the key at 80) owns (`PayOutChecks`). -/
 theorem refundLean_checks {bounty sponsor dest vault vaultAuth mint tokProg : AccountView} {progId : Ptr}
     {now : UInt64} {s s' : SvmState} {u : Unit}
     (h : refundLean bounty sponsor dest vault vaultAuth mint tokProg progId now s = .ok u s') :
     key s (bounty + 40) = key s progId ∧ s.readU64 (bounty + 88) = bountyMagic ∧ f8 s bounty 9 = 1 ∧
     akey s sponsor = fkey s bounty 48 ∧ MayRefund s bounty sponsor now ∧
     ∃ s1, ((f8 s bounty 8 ≠ stOpen ∧ s1 = s) ∨ (f8 s bounty 8 = stOpen ∧ s1 = s.writeU8 (bounty + 88 + 8) stRefunding)) ∧
-      OwnedLean s1 dest (mint + 8) (bounty + 88 + 80) ∧
-      akey s1 vault = fkey s1 bounty 112 ∧ IsT22 s1 (tokProg + 8) ∧ akey s1 mint = key s1 (vault + 88) := by
-  unfold refundLean AccountView.dataPtr AccountView.keyPtr at h
+      PayOutChecks s1 bounty dest vault mint tokProg (bounty + 88 + 80) := by
+  unfold refundLean AccountView.dataPtr at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨ho, hm, hk, hsp, hmay, hs1⟩ := checkRefund_ok h1
-  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨hd, hs⟩ := checkOwnedLean_ok h2; rw [hs] at h
-  unfold payOutLean at h
-  obtain ⟨_, s3, h3, h⟩ := bind_ok h; obtain ⟨kv, ht, km, -⟩ := checkVaultCall_ok h3
-  exact ⟨ho, hm, hk, hsp, hmay, s1, hs1, hd, kv, ht, km⟩
+  exact ⟨ho, hm, hk, hsp, hmay, s1, hs1, payOutLean_checks h⟩
 
 /-- RefundContribution of a $LEAN bounty: the receipt was settled (`settle`, from `s` to `s1`, answering `owed`:
 `settle_ok` says what that means); the bounty is of kind 1; and if something is owed then, before any call, the
@@ -1848,11 +2259,11 @@ theorem release_layout_example :
     ReleaseLayout 0x400000008 (0x400000008 + 10800) (0x400000008 + 10800 + 10336) (0x400000008 + 10800 + 20672) := by
   unfold ReleaseLayout Apart; decide
 
-/-- `award_ok`'s and the config theorems' layout hypotheses hold where the runtime puts a config (224 bytes of data),
+/-- `award_ok`'s and the config theorems' layout hypotheses hold where the runtime puts a config (296 bytes of data),
 then a bounty (464), then the payee: the input's second, third and fourth accounts. -/
 theorem award_layout_example :
-    ConfigFits (0x400000008 + 10336) ∧ BountyFits (0x400000008 + 10336 + 10560) ∧
-    KeyApart (0x400000008 + 10336 + 10560 + 10800) (0x400000008 + 10336 + 10560) := by
+    ConfigFits (0x400000008 + 10336) ∧ BountyFits (0x400000008 + 10336 + 10632) ∧
+    KeyApart (0x400000008 + 10336 + 10632 + 10800) (0x400000008 + 10336 + 10632) := by
   decide
 
 /-- The layouts of RefundContribution hold where the runtime puts its three accounts: a bounty (464 bytes), a
@@ -1872,6 +2283,14 @@ theorem refund_layout_example :
     BountyFits 0x400000008 ∧ Apart (0x400000008 + 72) (0x400000008 + 10800 + 72) ∧
     OutData (0x400000008 + 10800 + 72) 0x400000008 := by
   unfold Apart; decide
+
+/-- `setConfig_ok`'s layout hypotheses hold where the runtime puts SetConfig's accounts (the admin, the config of
+296 bytes, the new admin, the checker, the fee vault) and the instruction data after them. -/
+theorem setConfig_layout_example :
+    ConfigFits (0x400000008 + 10336) ∧ CKeyApart (0x400000008 + 10336 + 10632) (0x400000008 + 10336) ∧
+    CKeyApart (0x400000008 + 10336 + 10632 + 10336) (0x400000008 + 10336) ∧
+    IxApart (0x400000008 + 10336 + 10632 + 10336 + 10336 + 10336 + 8) (0x400000008 + 10336) := by
+  decide
 
 /-- Kit's stack hypotheses hold where the runtime puts the stack (below `0x300000000`) and the input (from
 `0x400000000`), e.g. lean-svm's first frame and accounts of the input. -/
