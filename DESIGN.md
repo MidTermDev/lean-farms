@@ -1996,3 +1996,124 @@ balance) is at least `contributed`, which is the sum of the amounts of its `rece
   `lean_acct (W)`, `lean_mint`, `token_2022`; data `[4]`): the whole balance of any Token-2022 account of the
   authority into the treasury's $LEAN account, so that a refund paid into another account of the authority is not
   stranded.
+
+### 10.4 The stalling fix (refused records)
+
+The program takes an Award of any index; that the earliest valid proof wins is the checker's rule (§1.5): the lowest
+accepted index is awarded once every lower index is resolved. Until now only `rejected` and `lapsed` resolved an
+index, so a revealed submission the checker never judged (on the devnet beta, any upload from a wallet that is not
+invited; in general, a proof on which the kernels never answer) held back every later accepted one until expiry
+(seen on devnet: bounty `BdLdkjyy…`). There is now a fourth final result, `refused`: the checker gives no verdict on
+this submission. It is a check record like the others (same keys and order, signed, `prev`-chained, published),
+with `reason` one of `not-invited` (the Submit's signer is not on the signer's allow-list; nothing is built),
+`no-verdict` or `over-budget` (the kernels gave no answer in three runs of the signer at least `LPM_REFUSE_GAP`
+apart; `over-budget` when each ran out of time). The signer signs it only on grounds it establishes itself (its own
+list file, the Submit read from the chain, its own count of runs in `state/attempts.jsonl`), only for a submission
+revealed in time whose archive matches its commitment, and never before `refuse_after` after the Submit's block
+time by the chain's finalized clock (devnet 10 min, mainnet 24 h, at least R; `/api/config` publishes it;
+`LPM_REFUSE_AFTER` for the signer, `REFUSE_AFTER` for the backend, which must agree). A refused index is final: no
+other record is signed for it and it is never awarded; its wallet may submit again under a new index. An index that
+has a verdict is never refused. The backend only asks (a job with `refuse: true` once the time has come; for a
+listed wallet the flag yields no record at all) and shows the result: the submission's status is `refused` with its
+reason from the moment the record is in.
+
+Passing an earlier prover over without judging the proof is the one power this gives the checker's operator, so it
+is never silent: the watchdog (`scripts/watch.mjs`) reports every Award that rests on a refused lower index as a
+WARNING with the reason, the record's hash and the Veto instruction while the veto window is open (`--once` exits
+3), and raises an ALERT for a refusal signed earlier than `refuse_after` after its Submit, signed after the Award
+it serves, with a reason outside the list, or beside another verdict on the same index; an Award over an unresolved
+index stays an ALERT. The refused prover has the whole veto window to object, and the archive is published when the
+bounty closes, so anyone can re-run the check.
+
+Not covered: a submission to a bounty whose statement no invited wallet signed still waits (nothing on that bounty
+can be accepted, so it blocks no payout); `no-verdict` rests on the export that reached the signer, as `rejected`
+already does (a backend that replaces a build host's export can cause a wrong `rejected` or `over-budget` for a
+listed wallet: the fix, the build host signing its export or the signer fetching it itself, is not built); the
+watchdog's time checks use the record's own `started` and `finished`. Nothing of this is on chain: a per-index
+timeout there would need an account per submission. Tests: `checker/test/refuse.mjs` (17), `server/test/run.mjs`.
+
+### 10.5 Keys that would exist on mainnet, and what each can do
+
+| Key | Where it lives | What it can do with other people's money | If stolen | If lost |
+|---|---|---|---|---|
+| **Upgrade authority** of the market and the treasury | a multisig (Squads) of the owner; or none once final | everything: new code can move any escrow | every vault, at once | no upgrades (the same as final) |
+| **Market admin** (`config.admin`) | a multisig | nothing directly. It names the checker (in force `delay` later), vetoes awards, sets `fee_vault`, `delay`, `grace`, `term` for bounties posted afterwards and the minimums, and hands itself over | it names its own checker, waits `delay`, commits a submission to every open bounty, awards itself and does not veto: every OPEN vault that is still OPEN `2 × delay` later can be drained. The only stop is the upgrade authority (new code) within that time, so the two should not be one key | no veto and no checker rotation any more: a later theft of the checker key cannot be stopped; awards, payouts and refunds go on |
+| **Checker key** | the signer host (not this box, not Railway) | signs Award: names the winner of any bounty that has a submission (it can submit itself) | awards to itself; nothing moves for `delay` (48 h): the watchdog alerts, the admin vetoes (again after each new award, at most once per `delay` and bounty) and rotates the key, which takes `delay` | no awards: every bounty expires and is refunded in full; the admin names a new key |
+| **Treasury admin** (`tconfig.admin`) | a multisig | never the vaults. Of the treasury's own funds: sets the buyback authority and its limits at once; sends treasury $LEAN into open $LEAN bounties whose refund owner is the treasury | makes itself buyback authority with no limit and swaps the fee SOL away against a pool it moved; funds a bounty about a statement it can prove and collects it through a normal award: the treasury's SOL and $LEAN, nothing else | the buyback limits freeze; treasury $LEAN can no longer be spent |
+| **Buyback authority** | the backend's crank (hot) | swaps at most `max_in` fee lamports per `interval` for $LEAN, with any `min_out > 0` | wastes at most `max_in` per `interval` to a sandwich | fees wait in the fee vault until the treasury admin names another |
+| Release crank, backend receipt key | the backend | none: the crank only pays transaction fees for permissionless instructions; the receipt key signs "uploaded at" | a forged receipt can make a late upload count as in time, or the reverse: a wrong `lapsed`; no funds | cranks stop (anyone can send the same instructions); uploads stop |
+| The Lean AMM's upgrade authority (`BpfwxNmc…`, the AMM's own) | the owner | of the market: nothing. A changed AMM could misprice a buyback down to its `min_out`, which the treasury checks itself | at most the buyback's tolerance per call | nothing |
+
+Nobody else has any power: a sponsor can cancel only an unfunded bounty with no submission and otherwise only
+receives its own part back; a contributor only its own receipt; `Release`, `Refund`, `RefundContribution` and
+`Sweep` are permissionless and pay only recorded parties. $LEAN has no mint or freeze authority.
+
+**The worst cases, bounded.** A stolen checker key cannot drain anything at once: every payout path is `Release`,
+which needs `now ≥ award_time + delay` with the bounty's own copy of `delay` (tests: "a stolen checker key"), and a
+contribution is in the vault before the Award or refused after it. From an unawarded vault funds leave only by
+`Refund` (to the sponsor: what is above the receipts' total) and `RefundContribution` (to a receipt's contributor:
+its amount), in either order, and only after `expiry + grace` or a cancel (the random run asserts it step by step).
+What is not bounded by the programs: the admin and the upgrade authority, which are trusted (multisigs), and a
+bounty's `delay`, which is whatever the config held when it was posted: the page shows it, and a contributor
+should not fund a vault whose window is short.
+
+### 10.6 What mainnet needs
+
+Program ids: two fresh program keypairs, deployed by the owner from a fresh wallet (about 0.18 SOL of rent for the
+market's 24.6 kB and 0.12 SOL for the treasury's 16 kB, plus fees), then `set-upgrade-authority` to the multisig.
+
+Market `InitConfig` (the config account: a fresh keypair, 224 bytes, 2,449,920 lamports):
+
+| Field | Mainnet value |
+|---|---|
+| `admin` | the admin multisig (it must sign InitConfig; or the deployer, followed at once by SetConfig naming the multisig) |
+| `checker` | a fresh key made on the signer host |
+| `fee_vault` | the treasury config account's address (its keypair is made first; the account itself may be initialized afterwards) |
+| `lean_mint` | `B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111` (Token-2022, 6 decimals, extensions 18 and 19, no authorities: InitConfig checks all of it) |
+| `delay` | 172,800 (48 h) |
+| `grace` | 604,800 (7 days) |
+| `min_sol` | 10,000,000 (0.01 SOL) |
+| `min_lean` | 1,000,000,000 (1,000 $LEAN, about 0.01 SOL at the pool's price on 2026-12-10) |
+| `term` | 7,776,000 (90 days: how long a canonical vault stays open) |
+
+Treasury `Init` (the config: a fresh keypair, 336 bytes; `auth = PDA(["trs1", tconfig])`):
+
+| Field | Mainnet value |
+|---|---|
+| `admin` | the treasury multisig |
+| `wsol` | the SPL Token associated account of `auth` for the native mint (made first; `SyncNative` once so that it is native) |
+| `lean_acct` | the Token-2022 associated account of `auth` for $LEAN |
+| `market_program`, `market_config` | the two above |
+| `amm_program` | `AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E` (upgradeable; authority `BpfwxNmcGJSehj8x1qG6yCZDeGi8Yzyc2L3PJrUPkeSw`) |
+| `pool` | `A9NyGSn7wUFMhH1SJpw2AwFepErrTGv1DkwWjBEKYoEn` (read at slot 479,605,510: native SOL / $LEAN, fee 1%, 2.026 SOL and 196,817.87 $LEAN) |
+| `buyback_authority` | a fresh hot key for the crank |
+| `max_in`, `interval` | 10,000,000 lamports (0.5% of the pool's SOL), 3,600 s |
+
+Buyback's other accounts (given by the crank, checked by the AMM against the pool): authority
+`3tA9Df6V6348dCBXAsXtR1MdLHwHmeP9idcxwAcRxrM4`, SOL vault `GEfnCjQERadwKALXDJmotA2x49LDCNttQ9oBemgybYEg`, $LEAN vault
+`HrST2LuBYAm5QKd3z2TqFkH1djzvGgLCTWu75CBRCTXy`.
+
+Nothing in either program is specific to devnet: every address above is a config value written at initialization;
+the only constants are the System program, the two token programs, the native mint, the bounds (`delay ≤ 30 days`,
+`grace ≤ 90 days`, `term`, `expiry ≤ 2 years`) and the bounty's rent (4,120,320 lamports, today's rent-exempt
+minimum of 464 bytes, required at Post: if the network lowers rent a sponsor deposits a little more than needed and
+gets it back at the close). Off chain, mainnet also needs what §7.7 and §3.10 list (the checker on its own hosts),
+`refuse_after` 24 h, and the app's mainnet market config, which stays empty until then.
+
+### 10.7 Limits, said plainly
+
+* **An award whose winner cannot be paid stays AWARDED.** `Release` pays the recorded payee and nothing else can
+  leave an AWARDED vault after the veto window. A SOL payee that cannot take lamports, or a $LEAN payee account
+  that its owner closed (an associated account can be made again at the same address; any other cannot), leaves
+  the vault locked: the winner's own loss, but also the sponsor's rent and the receipts' rent. The checker
+  refuses nothing about a payee beyond the program's checks.
+* **The longest lock of a contribution** is `expiry + grace`, plus `delay` if an award made in the last second is
+  vetoed in its last second.
+* **A plain transfer into an escrow is the sponsor's**, not the sender's: only `Contribute` makes a receipt. The
+  app never sends one except the sponsor's own stake.
+* **The treasury cannot add to a canonical vault somebody else posted** (`Fund` needs the bounty's refund owner to
+  be the treasury): it posts its own.
+* **A receipt whose contributor cannot be paid** (no such wallet is known: a contributor signed a transfer from
+  itself) would keep the bounty from closing: the sponsor's rent, 0.0041 SOL, and nothing else.
+* **Rent in LiteSVM** is lower than on today's clusters (5,080 lamports a byte against 6,960), so the tests' rent
+  figures for accounts the token programs make differ from devnet's; the bounty's required rent is the cluster's.
