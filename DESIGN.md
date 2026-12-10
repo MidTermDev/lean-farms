@@ -2120,8 +2120,10 @@ gets it back at the close). Off chain, mainnet also needs what §7.7 and §3.10 
   be the treasury): it posts its own.
 * **A receipt whose contributor cannot be paid** (no such wallet is known: a contributor signed a transfer from
   itself) would keep the bounty from closing: the sponsor's rent, 0.0041 SOL, and nothing else.
-* **Rent in LiteSVM** is lower than on today's clusters (5,080 lamports a byte against 6,960), so the tests' rent
-  figures for accounts the token programs make differ from devnet's; the bounty's required rent is the cluster's.
+* **Rent is being lowered** (LiteSVM's is 5,080 lamports a byte; devnet's token accounts cost 2,575 a byte on
+  2026-12-10; the figure everywhere in this document, 6,960, is mainnet's of the same day). The bounty's required
+  4,120,320 lamports is a constant at the old rate: more than devnet needs, returned at the close like all rent.
+  Receipts and other accounts are funded by the client, which may deposit less where the cluster allows it.
 
 ### 10.8 The app
 
