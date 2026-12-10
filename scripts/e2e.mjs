@@ -162,8 +162,10 @@ async function post(name, { sp, kind = M.SOL, reward, expiry, statement, refundO
   check(`Post ${name}: the escrow holds the reward`, held === (fund ? reward : 0n), `${held}`);
   return { name, address: b.publicKey, sp, kind, vault, vaultAuth, reward };
 }
+// B3 must take its contributions and its Submit before it expires: a minute on a local validator, seven on a public cluster
+const B3_LIFE = Number(E.B3_LIFE ?? (/127\.0\.0\.1|localhost/.test(E.RPC ?? '') ? 60 : 420));
 const now = await chainNow();
-const B3 = await post('B3 (SOL, toy; to be vetoed, then refunded at expiry)', { sp: A.sponsor, reward: REWARD / 2n, expiry: now + 60, statement: 'toy' });
+const B3 = await post('B3 (SOL, toy; to be vetoed, then refunded at expiry)', { sp: A.sponsor, reward: REWARD / 2n, expiry: now + B3_LIFE, statement: 'toy' });
 const B1 = await post('B1 (SOL, toy)', { sp: A.sponsor, reward: REWARD, expiry: now + 7200, statement: 'toy' });
 const B2 = await post('B2 ($LEAN, counter: bytecode)', { sp: A.sponsorL, kind: M.LEAN, reward: LEAN_REWARD, expiry: now + 7200, statement: 'counter' });
 const B5 = await post('B5 (SOL, toy; cancelled)', { sp: A.sponsor, reward: REWARD / 4n, expiry: now + 7200, statement: 'toy' });
