@@ -16,8 +16,12 @@ standard axioms only (`make proofs`).
   What the System program, SPL Token and the AMM do in between is tested (tests/, the real programs), not proven.
 * `fund_checks`: $LEAN leaves the treasury only by `Fund`, which first checks that the admin signed and that the
   destination is the recorded vault of an OPEN $LEAN bounty of the official market config (owned by the recorded
-  market program) whose refund account is the treasury's $LEAN account; the call it then makes is Token-2022
-  `TransferChecked` from `lean_acct` to that vault, signed for the treasury's authority.
+  market program) whose refund owner is the account passed as the treasury's authority (so the sponsor's refund
+  can go only to accounts that authority owns); the call it then makes is Token-2022 `TransferChecked` from
+  `lean_acct` to that vault, signed for the treasury's authority (which fails unless that account is the
+  authority: `init_pda`, and Agave's signer rule).
+* `sweep_checks`: Sweep (anyone) pays only the recorded `lean_acct`, with the recorded mint and Token-2022, from a
+  Token-2022 account; that the account emptied is one the authority owns is Token-2022's check, tested.
 * `set_ok`: only the recorded admin changes the admin, the buyback authority and the limits; nothing else written.
 * `init_pda`: under Agave's signer rule, the authority Init records is the address of `["trs1", tconfig, bump]`.
 
@@ -167,8 +171,9 @@ theorem buyback_ok {a : BuybackAccounts} {progId ixPtr : Ptr} {now : UInt64} {s 
 
 /-- Fund: before the transfer, the treasury config was this program's and initialized; the admin signed and is the
 recorded one; `lean_acct` and the mint are the recorded ones and the token program is Token-2022; the bounty is
-the recorded market program's, 448 bytes, initialized, of the recorded market config, OPEN, of kind $LEAN, its
-refund account is `lean_acct` and its vault is `vault`. The transfer then made is the one `fund` names:
+the recorded market program's, 464 bytes, initialized (the v2 magic), of the recorded market config, OPEN, of kind
+$LEAN, its refund owner (the key at 80: the owner of the accounts the sponsor's refund may go to) is the account
+passed as the treasury's authority, and its vault is `vault`. The transfer then made is the one `fund` names:
 `TransferChecked` of the instruction's amount from `lean_acct` to `vault`, signed for the treasury's authority. -/
 theorem fund_checks {admin tconfig auth leanAcct bounty vault leanMint token2022 : AccountView} {progId ixPtr : Ptr}
     {s s' : SvmState} {u : Unit}
@@ -176,9 +181,9 @@ theorem fund_checks {admin tconfig auth leanAcct bounty vault leanMint token2022
     key s (tconfig + 40) = key s progId ∧ s.readU64 (tconfig + 88) = Treasury.magic ∧ s.readU8 (admin + 1) ≠ 0 ∧
     akey s admin = fkey s tconfig 8 ∧ akey s leanAcct = fkey s tconfig 200 ∧ akey s leanMint = fkey s tconfig 232 ∧
     KeyIs s (token2022 + 8) TOKEN_2022_W0 TOKEN_2022_W1 TOKEN_2022_W2 TOKEN_2022_W3 ∧
-    key s (bounty + 40) = fkey s tconfig 72 ∧ s.readU64 (bounty + 80) = 448 ∧
+    key s (bounty + 40) = fkey s tconfig 72 ∧ s.readU64 (bounty + 80) = 464 ∧
     s.readU64 (bounty + 88 + 0) = Treasury.bountyMagic ∧ fkey s bounty 16 = fkey s tconfig 304 ∧
-    f8 s bounty 8 = 1 ∧ f8 s bounty 9 = 1 ∧ akey s leanAcct = fkey s bounty 80 ∧ akey s vault = fkey s bounty 112 := by
+    f8 s bounty 8 = 1 ∧ f8 s bounty 9 = 1 ∧ akey s auth = fkey s bounty 80 ∧ akey s vault = fkey s bounty 112 := by
   unfold fund at h
   obtain ⟨_, s1, h1, -⟩ := bind_ok h
   unfold fundChecks isToken2022 loadU64 loadU8 AccountView.dataLen AccountView.dataPtr AccountView.keyPtr at h1
@@ -202,8 +207,33 @@ theorem fund_checks {admin tconfig auth leanAcct bounty vault leanMint token2022
   obtain ⟨_, s2, h2, h1⟩ := bind_ok h1; obtain ⟨hk, hs⟩ := require_ok h2; rw [hs] at h1
   obtain ⟨_, s2, h2, h1⟩ := bind_ok h1; obtain ⟨kr, hs⟩ := requireKey_ok h2; rw [hs] at h1
   obtain ⟨kv, -⟩ := requireKey_ok h1
-  exact ⟨ho, hm, hsg, k1, k2, k3, keyIs_true ht, hbo, by simpa using hl, by simpa using hbm, by simpa using hcf,
+  exact ⟨ho, hm, hsg, k1, k2, k3, keyIs_true ht, hbo, by simpa [bountySize] using hl, by simpa using hbm, by simpa using hcf,
     by simpa using hst, by simpa using hk, kr, kv⟩
+
+/-! ## Sweep -/
+
+/-- Sweep (anyone): before the transfer, the treasury config was this program's and initialized; the account paid
+is the recorded `lean_acct`, the mint the recorded one, the token program Token-2022; and the account emptied is a
+Token-2022 account of at least 165 bytes. The transfer then made is the one `sweep` names: `TransferChecked` of that
+account's whole balance into `lean_acct`, signed for the treasury's authority with its seeds (so Token-2022 lets
+it through only for an account that authority owns: tested, not proven). -/
+theorem sweep_checks {tconfig auth src leanAcct leanMint token2022 : AccountView} {progId : Ptr}
+    {s s' : SvmState} {u : Unit} (h : sweep tconfig auth src leanAcct leanMint token2022 progId s = .ok u s') :
+    key s (tconfig + 40) = key s progId ∧ s.readU64 (tconfig + 88) = Treasury.magic ∧
+    akey s leanAcct = fkey s tconfig 200 ∧ akey s leanMint = fkey s tconfig 232 ∧
+    KeyIs s (token2022 + 8) TOKEN_2022_W0 TOKEN_2022_W1 TOKEN_2022_W2 TOKEN_2022_W3 ∧
+    KeyIs s (src + 40) TOKEN_2022_W0 TOKEN_2022_W1 TOKEN_2022_W2 TOKEN_2022_W3 ∧ 165 ≤ s.readU64 (src + 80) := by
+  unfold sweep isToken2022 AccountView.dataLen AccountView.dataPtr AccountView.keyPtr AccountView.ownerPtr at h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨ho, -, hm, hs⟩ := checkConfig_ok h2; rw [hs] at h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨k1, hs⟩ := requireKey_ok h2; rw [hs] at h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨k2, hs⟩ := requireKey_ok h2; rw [hs] at h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; rw [keyIs_eq] at h2; cases h2
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨ht, hs⟩ := require_ok h2; rw [hs] at h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; rw [keyIs_eq] at h2; cases h2
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨hso, hs⟩ := require_ok h2; rw [hs] at h
+  have h := load64_ok h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨hl, hs⟩ := require_ok h2
+  exact ⟨ho, hm, k1, k2, keyIs_true ht, keyIs_true hso, by simpa using hl⟩
 
 /-! ## Set -/
 
