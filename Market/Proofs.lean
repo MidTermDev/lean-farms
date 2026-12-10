@@ -12,31 +12,64 @@ three standard axioms alone (`make proofs` prints them).
 `f8 s a o`, `f32 s a o`, `f64 s a o` and `fkey s a o` are the byte, 32-bit word, 64-bit word and 32-byte key at
 offset `o` of account `a`'s data in state `s`; `akey s a` is account `a`'s address; `bal s a` its lamports.
 
-What is proven (DESIGN.md §2.8):
+What is proven (DESIGN.md §2.8, §10), of the open-vault program:
 
-* `submit_ok`, `award_ok`, `veto_ok`, `postCommon_ok`, `initConfig_ok`, `setConfig_ok`: what each checked, what
-  it wrote, and that it wrote nothing outside one account's data (`WritesIn`): no lamports move.
-* `releaseSol_ok`: a SOL payout happens only on an AWARDED bounty whose veto window is over, to the recorded winner,
-  fee vault and sponsor; `a = lamports − base`, `⌊a/20⌋` to the fee vault, `a − ⌊a/20⌋` to the winner, `base`
-  to the sponsor, the bounty left with 0, the four balances' total unchanged, and nothing else written but the
-  bounty's data.
-* `refundSol_ok`: a SOL refund happens only on an OPEN bounty, to its recorded sponsor, after `expiry + grace` or
-  with the sponsor's signature and no submission; all its lamports go to the sponsor.
-* `releaseLean_checks`, `refundLean_checks`: what a $LEAN payout or refund checked before it made any call
-  (the same conditions, and the recorded vault, Token-2022, the vault's mint).
+* `submit_ok`, `award_ok`, `veto_ok`, `initConfig_ok`, `setConfig_ok` (with `storeTerms_ok`), `postCommon_ok`: what
+  each checked, what it wrote, and that it wrote nothing outside one account's data (`WritesIn`): no lamports move.
+  `postCommon_ok` is of a keypair bounty (the bounty account signed): the branch that makes a canonical account
+  calls the System program twice and is not proven here.
+* `contribute_ok` (the common part of Contribute, before the amount is moved): the contributor signed; the bounty
+  is OPEN, of the kind, under the config, not expired; the amount is not 0 and at least the minimum; the receipt
+  is new (then counted, and written for this bounty and this contributor) or this bounty's and this contributor's;
+  `amount` is added to the receipt's amount and to `contributed`; nothing else is written.
+* `settle_ok` (`SettleFacts`): a receipt is settled only if it is this bounty's, and the account paid is its
+  recorded contributor; what is owed is the receipt's amount when the bounty is REFUNDING, or OPEN with
+  `now ≥ expiry + grace`, and 0 when it is PAID (in any other state it fails); `contributed` falls by exactly what
+  is owed and the count of receipts by one; the receipt's own lamports go to the contributor.
+* `refundContributionSol_ok`: the bounty then pays that contributor exactly what was owed, and nothing else
+  leaves it.
+* `refundSol_ok`: the sponsor's refund happens only when `MayRefund` (OPEN and expired; OPEN with the sponsor's
+  signature, no submission and no receipt; REFUNDING or PAID already), to the recorded sponsor; with receipts left
+  it pays exactly `lamports − base − contributed`, so the bounty keeps `base + contributed`; with none left,
+  everything.
+* `releaseSol_ok`: a SOL payout happens only on an AWARDED bounty whose veto window is over, to the recorded winner
+  and fee vault: `a − ⌊a/20⌋` and `⌊a/20⌋` with `a = lamports − base` (`fee_split`); with receipts left the
+  bounty keeps exactly `base` and becomes PAID with `contributed` 0, else `base` goes to the recorded sponsor and it
+  is left empty; the four balances' total is unchanged.
+* `releaseLean_checks`, `refundLean_checks`, `refundContributionLean_checks`, `contributeLean_checks`,
+  `contributeSol_checks`: what a $LEAN payment or a contribution checked before it made any call.
 * `postLean_pda`: under Agave's signer rule (`AgaveSigners`), the vault's owner is the address of the seeds
   `["vlt1", bounty, bump]` with the market's id, so the vault belongs to this bounty alone; `model_*` show a
-  model runtime that lets such calls succeed satisfies every hypothesis it takes.
-* No instruction but Award sets state AWARDED: Post writes OPEN, Veto writes OPEN, Submit keeps the state, Release
-  and Refund leave the account empty; InitConfig and SetConfig write only a 200-byte config.
+  model runtime that lets such calls succeed satisfies every hypothesis it takes. The `*_layout_example`s show the
+  layout hypotheses hold where the runtime puts the accounts.
 
-That funds reach a payee only through an Award is the conjunction of these, argued here, not a theorem about
-sequences of transactions: escrow leaves a bounty only in Release (to the `winner` that only Award writes, and
-only the checker signs Award) or in Refund (to the sponsor and `refund_to` that only Post writes).
+The two sentences these are for, argued from them (they are about sequences of transactions; the theorems are
+about one instruction each):
 
-Not proven here: what the token programs do in a $LEAN payout (tested in LiteSVM, tests/), the entrypoint's walk,
-and that the compiled bytes do what the source says: `make prove` (the kit's `lsk prove` steps) did NOT prove either
-build (DESIGN.md §2.8), so the bytecode is tested, not proven.
+*An unawarded vault pays out only to its recorded sponsor and its receipts' contributors, and to each at most what
+it put in.* Of a SOL bounty, lamports leave the bounty account only in Release, Refund and RefundContribution
+(every other handler writes inside account data only, or, in Contribute, calls the System program to move lamports
+in). Release needs the state AWARDED, which only Award writes. RefundContribution pays the receipt's recorded
+contributor the receipt's amount (`settle_ok`, `refundContributionSol_ok`), which is the sum of the amounts that
+contributor added through Contribute (`contribute_ok`: only Contribute writes a receipt's amount, the contributor
+signed each time, and each time the same amount was moved into the bounty by the System transfer that follows),
+and then deletes the receipt, so it pays once. Refund pays the recorded sponsor `lamports − base − contributed`
+(`refundSol_ok`), and `contributed` is the sum of the live receipts' amounts (Contribute adds the same amount to
+both, a settled receipt takes its amount from both, Release sets it to 0 when the escrow has gone to the winner):
+so what is owed to the receipts stays in the bounty until each is settled. The sponsor's part is what the sponsor
+and anyone else sent by plain transfers, which no receipt records.
+
+*A payout sends the vault less the fee to the winner of a checker-signed award after the window.* `releaseSol_ok`:
+the bounty is AWARDED, `now ≥ award_time + delay`, the account paid is the recorded `winner`, and it gets
+`a − ⌊a/20⌋` of `a = lamports − base`, the fee vault the rest. The state AWARDED, `winner` and `award_time` are
+written only by Award (`award_ok`: signed by the config's checker in force, on an OPEN bounty before
+`expiry + grace`), and Veto (`veto_ok`: the admin, within the window) clears them.
+
+Not proven here: what the System program and the token programs do in the calls (the transfer into a SOL bounty
+in Contribute, every $LEAN movement, the canonical account's allocation), which is tested in LiteSVM against the
+real programs (tests/); so the accounting above is a theorem for SOL escrow leaving a bounty and an argument, with
+tests, for $LEAN; what `mintExts` establishes of the mint; the entrypoint's walk; and that the compiled bytes do
+what the source says: the bytecode is tested, not proven (DESIGN.md §2.8).
 -/
 
 open LeanSVM Kit Market LeanSVM.CPI
