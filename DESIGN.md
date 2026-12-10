@@ -2117,3 +2117,39 @@ gets it back at the close). Off chain, mainnet also needs what §7.7 and §3.10 
   itself) would keep the bounty from closing: the sponsor's rent, 0.0041 SOL, and nothing else.
 * **Rent in LiteSVM** is lower than on today's clusters (5,080 lamports a byte against 6,960), so the tests' rent
   figures for accounts the token programs make differ from devnet's; the bounty's required rent is the cluster's.
+
+### 10.8 The app
+
+A bounty's page shows its vault: the total in escrow, the sponsor's part (what the escrow holds above the receipts'
+total, plain transfers included) and what was contributed, by how many receipts. "Fund this vault" sends one
+transaction: the receipt's account (a fresh keypair, 80 bytes, the market's) when the wallet has no receipt for the
+bounty yet, then Contribute; a later contribution tops the same receipt up (the page finds the wallet's receipt
+through the backend; two contributions within the indexer's lag make two receipts, both refundable). Under the
+amount the page says, with the bounty's own times, that the contribution cannot be withdrawn before the bounty
+ends, that a payout is decided by the checker's signed verdict and can be sent back by the admin during the veto
+window, and that with no award the refund is exact and open from expiry + grace. A wallet's own receipt is shown
+with "Take back" once the bounty is REFUNDING or OPEN past expiry + grace, and "Close your receipt" (its rent) on a
+PAID bounty. The post page offers the statement's canonical vault (its address shown; refused if it is already
+open, with a link to fund it) or a bounty of one's own; the poster's stake is a plain transfer in the same
+transaction. A program's page shows, for each slot not proven of the bytecode, the open vaults of that slot, the
+canonical one first; "open this vault" leads to the post page (deriving the address of a slot's vault that nobody
+has posted needs the descriptor of §3.12, on branch `export-proofs`: `web/src/standard.js` is carried here
+unchanged for it). Every page that moves funds names the cluster; on mainnet it says the funds are real. The
+market is configured per cluster (`/api/config` `markets`): mainnet's is null until the programs are deployed
+there, and the pages then say so and send nothing.
+
+### 10.9 The backend and the cranks
+
+The indexer reads the v2 bounties of the official config and every receipt of the program each pass; a bounty's
+view carries `chain_state`, `receipts`, `contributed`, `sponsor_part`, `refund_at`, `canonical` and its
+`receipt_list`; `GET /api/receipts?wallet=` lists a wallet's receipts. A bounty counts as closed from its first
+Release or Refund, while `chain_state` says refunding or paid until its account is gone. Earlier market programs
+(`MARKET_SUPERSEDED=program:config,…`) are read with the v1 layouts, listed last and marked superseded; the relay
+passes only Release and Refund to them. The crank (`scripts/crank.mjs`, or in the backend with `CRANK_KEY`) sends
+what anyone may send: Release after the veto window; and once a bounty is unawarded past expiry + grace, REFUNDING
+or PAID, RefundContribution for each receipt (making the contributor's associated $LEAN account first when a $LEAN
+amount is owed, about 0.002 SOL of the crank's), the sponsor's Refund, and the Refund that closes the bounty when
+no receipt is left. Each is a transaction of its own, retried after two minutes, at most 24 a pass; recipients are
+the recorded ones, so the crank chooses nothing. The treasury's Sweep is not cranked. The backend indexes one
+cluster's market: serving mainnet bounties needs a backend of its own with `CLUSTER=mainnet-beta` (or a
+two-cluster indexer), which is part of the mainnet work.

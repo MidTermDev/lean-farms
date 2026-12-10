@@ -19,6 +19,14 @@ program (about the deployed bytecode under lean-solana-kit's sBPF model, or abou
 automatic checker rebuilds every submitted proof in a sandbox, re-checks it with two kernels against exactly the
 frozen statement, and awards the first one that passes. The design, as built, is in [DESIGN.md](DESIGN.md).
 
+Every bounty is an **open vault**: any wallet can add to it (`Contribute`), and each contribution is recorded on
+chain in a receipt of its own. If a proof is accepted the whole vault is paid to its author after the veto window
+(SOL: 5% to the fee vault, which buys $LEAN; $LEAN: no fee). If none is, every contributor's refund is exact and
+anyone can send it once the bounty has ended; nothing can be withdrawn before that, and the end is fixed when the
+bounty is posted. A statement has one **canonical vault**, at an address derived from the statement itself, so that
+funding for a standard slot of a program gathers in one place. Payout is decided by the checker's signed verdict:
+the checker key is a trusted party, bounded by the veto window. [DESIGN.md §10](DESIGN.md).
+
 | Where | What |
 |---|---|
 | `Market/`, `Treasury/` | the two on-chain programs, written in Lean (`make`, `make test`, `make proofs`) |
