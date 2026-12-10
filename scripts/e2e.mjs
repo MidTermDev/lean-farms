@@ -272,6 +272,7 @@ check('B3 awarded to the committed payee, index 0, with a published verdict hash
 await send('Veto B3', [M.veto({ market, admin: admin.publicKey, config, bounty: B3.address })], [admin]);
 const v3 = await bounty(B3.address);
 check('Veto B3 inside the window: OPEN again, award fields cleared', v3.state === M.OPEN && v3.winner === null && v3.awardTime === 0 && v3.commitment === null);
+check('B3 after the veto: its two receipts and their total are as before; the vault holds the sponsor\'s reward and both contributions', v3.receipts === 2 && v3.contributed === 3n * G && (await lamports(B3.address)) === RENT + B3.reward + 3n * G);
 
 // verdicts, awards and releases of B1 and B2
 const verdict = async (B, i) => until(`the verdict of ${B.name.split(' ')[0]} #${i}`, async () => { const s = (await get(`/api/bounties/${B.address}`)).submission_list?.[i]; return s?.verdict && s; });
@@ -357,10 +358,9 @@ let bought;
 
 // B3: vetoed, so OPEN; refund by anyone once expiry + grace has passed
 {
-  const d = await bounty(B3.address);
-  log(`waiting for B3's expiry + grace (${d.expiry + d.grace - await chainNow()} s)`);
-  check('B3 before its end: OPEN, two receipts, the vault holds the sponsor\'s reward and both contributions', d.state === M.OPEN && d.receipts === 2 && d.contributed === 3n * G && (await lamports(B3.address)) === RENT + B3.reward + 3n * G);
-  await until('expiry + grace of B3', async () => (await chainNow()) >= d.expiry + d.grace + 2, 3600);
+  const left = v3.expiry + v3.grace - await chainNow();
+  if (left > 0) log(`waiting for B3's expiry + grace (${left} s)`);
+  await until('expiry + grace of B3', async () => (await chainNow()) >= v3.expiry + v3.grace + 2, 3600);
   // nobody but the crank acts: it sends the permissionless refunds of both receipts, the sponsor's part and the close
   await until('the refunds and the close of B3 (backend crank)', async () => !(await acct(B3.address)), 900);
   let ok = true, detail = '';
