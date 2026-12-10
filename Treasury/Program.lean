@@ -1,14 +1,15 @@
 import Kit
 
 /-!
-# Lean Proof Market: the treasury program
+# Lean Proofs: the treasury program
 
 The market's fee vault, and the project's $LEAN treasury (DESIGN.md §2.5, §4). Its config account is the fee vault:
 the market credits fees to it, and they are its lamports above `base`. They leave only through `Buyback`, which a
 buyback authority signs, capped at `max_in` lamports once per `interval`, with a `min_out` the program checks
 itself: the fees are wrapped and swapped for $LEAN through the Lean AMM's SOL/$LEAN pool, into the treasury's
 $LEAN account. That $LEAN leaves only through `Fund`, into the vault of an open $LEAN bounty of the official
-market config whose refund goes back to the treasury.
+market config whose sponsor's refund goes to an account of the treasury's authority; `Sweep` brings the balance of
+any such account back into the treasury's $LEAN account.
 
 ## Account
 
@@ -35,6 +36,8 @@ Treasury config (owned by this program, 336 bytes):
                 system_program
     3 Fund      [3, amount u64]
                 admin (S), tconfig, auth, lean_acct (W), bounty, vault (W), lean_mint, token_2022
+    4 Sweep     [4]             (anyone)
+                tconfig, auth, from (W), lean_acct (W), lean_mint, token_2022
 
 Every account is a distinct, full account, except Set's `new_admin`, which may repeat account 0.
 -/
@@ -45,8 +48,9 @@ namespace Treasury
 
 abbrev magic       : UInt64 := 0x31595352544d504c  -- "LPMTRSY1"
 abbrev tagAuth     : UInt32 := 0x31737274          -- "trs1"
-abbrev configMagic : UInt64 := 0x31464e4f434d504c  -- the market's "LPMCONF1"
-abbrev bountyMagic : UInt64 := 0x3159544e424d504c  -- the market's "LPMBNTY1"
+abbrev configMagic : UInt64 := 0x32464e4f434d504c  -- the market's "LPMCONF2"
+abbrev bountyMagic : UInt64 := 0x3259544e424d504c  -- the market's "LPMBNTY2"
+abbrev bountySize  : UInt64 := 464                 -- and its bounty's size
 abbrev ammMagic    : UInt64 := 0x314d4d414e41454c  -- the Lean AMM's "LEANAMM1"
 abbrev size        : UInt64 := 336
 
@@ -345,9 +349,9 @@ authority signing with its seeds. The AMM checks its pool, vaults, mints and aut
 /-! ## Fund -/
 
 /-- Everything Fund checks: the admin signed; the bounty is an open $LEAN bounty of the official market config
-(owned by the market program, initialized, 448 bytes) whose refund account is the treasury's $LEAN account and
-whose vault is `vault`; `lean_acct`, `lean_mint` and the token program are the recorded ones. -/
-@[noinline] def fundChecks (admin tconfig leanAcct bounty vault leanMint token2022 : AccountView) (progId : Ptr) :
+(owned by the market program, initialized, 464 bytes) whose sponsor's refund goes to accounts of the treasury's
+authority and whose vault is `vault`; `lean_acct`, `lean_mint` and the token program are the recorded ones. -/
+@[noinline] def fundChecks (admin tconfig auth leanAcct bounty vault leanMint token2022 : AccountView) (progId : Ptr) :
     SolanaM Unit := do
   checkConfig tconfig progId
   let d := tconfig.dataPtr
@@ -357,22 +361,38 @@ whose vault is `vault`; `lean_acct`, `lean_mint` and the token program are the r
   requireKey leanMint (d + tLeanMint) E.wrongAccount
   SolanaM.require (← isToken2022 token2022.keyPtr) Err.incorrectProgramId
   requireOwner bounty (d + tMarket) Err.illegalOwner
-  SolanaM.require ((← AccountView.dataLen bounty) == 448) Err.invalidAccountData
+  SolanaM.require ((← AccountView.dataLen bounty) == bountySize) Err.invalidAccountData
   let b := bounty.dataPtr
   SolanaM.require ((← loadU64 b 0) == bountyMagic) Err.uninitializedAccount
   SolanaM.require (← pubkeyEq (b + 16) (d + tMarketCfg)) E.wrongAccount
   SolanaM.require ((← loadU8 b 8) == 1) E.notOpen
   SolanaM.require ((← loadU8 b 9) == 1) E.badKind
-  requireKey leanAcct (b + 80) E.wrongAccount
+  requireKey auth (b + 80) E.wrongAccount
   requireKey vault (b + 112) E.wrongAccount
 
 @[noinline] def fund (admin tconfig auth leanAcct bounty vault leanMint token2022 : AccountView) (progId ixPtr : Ptr) :
     SolanaM Unit := do
-  fundChecks admin tconfig leanAcct bounty vault leanMint token2022 progId
+  fundChecks admin tconfig auth leanAcct bounty vault leanMint token2022 progId
   let d := tconfig.dataPtr
   let amount ← loadU64 ixPtr 1
   tokenTransferCheckedSigned token2022 leanAcct leanMint vault auth amount (← loadU8 d tDecimals) tagAuth
     tconfig.keyPtr (← loadU8 d tBump)
+
+/-! ## Sweep -/
+
+/-- Anyone: the whole balance of `from`, a Token-2022 account of the treasury's authority, into the treasury's
+$LEAN account (the authority signs with its seeds; Token-2022 checks that it owns `from` and that the mint is
+`from`'s). A refund of a treasury-funded bounty may arrive in any account of the authority: this brings it home. -/
+@[noinline] def sweep (tconfig auth src leanAcct leanMint token2022 : AccountView) (progId : Ptr) : SolanaM Unit := do
+  checkConfig tconfig progId
+  let d := tconfig.dataPtr
+  requireKey leanAcct (d + tLeanAcct) E.wrongAccount
+  requireKey leanMint (d + tLeanMint) E.wrongAccount
+  SolanaM.require (← isToken2022 token2022.keyPtr) Err.incorrectProgramId
+  SolanaM.require (← isToken2022 src.ownerPtr) E.badVault
+  SolanaM.require ((← AccountView.dataLen src) >= 165) E.badVault
+  tokenTransferCheckedSigned token2022 src leanMint leanAcct auth (← AccountView.readDataU64 src 64)
+    (← loadU8 d tDecimals) tagAuth tconfig.keyPtr (← loadU8 d tBump)
 
 /-! ## Entrypoint -/
 
@@ -439,6 +459,16 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
     let a6 ← nextDistinct a5
     let a7 ← nextDistinct a6
     fund a0 a1 a2 a3 a4 a5 a6 a7 progId ix.ptr
+  else if op == 4 then
+    SolanaM.require (n == 6) Err.notEnoughAccountKeys
+    SolanaM.require (ix.len == 1) Err.invalidInstructionData
+    AccountView.requireNonDup a0
+    let a1 ← nextDistinct a0
+    let a2 ← nextDistinct a1
+    let a3 ← nextDistinct a2
+    let a4 ← nextDistinct a3
+    let a5 ← nextDistinct a4
+    sweep a0 a1 a2 a3 a4 a5 progId
   else
     SolanaM.fail Err.invalidInstructionData
 

@@ -1894,3 +1894,105 @@ crafted one; `LIVE=1` asks the deployed hosts), `web/test/shots.mjs` (the same i
 * The official Lean 4.36.0 release ships `leanexport`, `leanchecker` (`--from-export` replays an export into an empty
   environment with Lean's kernel), `nanoda_bin`, `con-ron`, `con-leche`, `lean4lean`; the experiments of §3.1 used
   them, with `LeanExport.parseStream` for the comparison prototype.
+
+---
+
+## 10. Open vaults (v2 of the two programs, 2026-12-10)
+
+Every bounty is a vault anyone can fund, with per-contributor accounting on chain, and one canonical vault per
+statement. This section replaces what §1 to §2.6 say where they differ (new magics: the v1 accounts are not read
+by v2). `Market/Program.lean` and `Treasury/Program.lean` carry the same text in their headers.
+
+### 10.1 Rules
+
+* **Contribute.** Any wallet adds SOL to an OPEN SOL bounty, or $LEAN to an OPEN $LEAN bounty, before `expiry`,
+  any amount of at least the config's `min_sol` / `min_lean` (each call). The program moves the amount itself (a
+  System transfer; a Token-2022 `TransferChecked` from the contributor's own token account) and records it in a
+  **receipt**: an 80-byte account of the market program for (bounty, contributor), made by the contributor (a
+  fresh keypair's account, rent 1,447,680 lamports paid by the contributor) and topped up by later calls. A
+  contribution changes nothing else of the bounty: not its expiry, not its sponsor.
+* **No withdrawal before the end.** A contribution cannot be taken back while the bounty is OPEN and not expired:
+  a vault whose size can drop when a proof is near is no offer. In exchange the wait is bounded and fixed: `expiry`
+  is set at Post and **can never change** (there is no extension, by anyone; a later bounty is a new vault), and
+  the page shows it. The longest lock is `expiry + grace`, at most two years and ninety days after Post.
+* **Refunds are exact and permissionless.** Once a bounty is unawarded past `expiry + grace`, or cancelled,
+  `RefundContribution` (anyone may send it, for any receipt) pays the receipt's amount and the receipt's rent to
+  its contributor (SOL: the contributor's wallet; $LEAN: any $LEAN token account the contributor owns, so nothing
+  the contributor or anyone did to one account can block it) and deletes the receipt. `Refund` pays the sponsor
+  what the escrow holds above the receipts' total (the sponsor's own stake, and anything sent to the escrow by a
+  plain transfer) and, once no receipt is left, closes the bounty and returns its rent to the sponsor.
+* **Cancel**: the sponsor, only while the bounty has no submission **and no receipt**.
+* **Payout** is as before: the whole escrow, contributions included, to the winner of a checker-signed Award after
+  the veto window `delay`; SOL bounties pay `⌊escrow/20⌋` to the fee vault, $LEAN bounties no fee. If receipts are
+  outstanding the bounty stays as PAID until each is closed by `RefundContribution` (rent to its contributor),
+  then `Refund` closes it (rent to the sponsor). A bounty account therefore never disappears while a receipt
+  names it, so a receipt can never be replayed against a later bounty at the same address.
+* **Races.** A Contribute lands before the Award (it is in the payout) or after (it fails: state AWARDED; nothing
+  moved). A vetoed award reopens the bounty with every receipt intact. Award needs `now < expiry + grace`; refunds
+  need `now ≥ expiry + grace` or a cancel; an AWARDED bounty is either released or vetoed back to OPEN, and then
+  refundable: there is no state from which neither a payout nor the refunds can proceed, except an award whose
+  winner's own account cannot be paid (§10.6).
+* **Dust.** Each receipt costs its contributor rent (returned) and at least the minimum; a bounty has at most
+  2^64 − 1 receipts; settling them is permissionless (a crank does it), so many small receipts delay only the
+  return of the sponsor's 0.0041 SOL of rent.
+* **Canonical vaults.** A bounty account is either a keypair's (custom: the sponsor chooses `expiry`), or the
+  **canonical** account of its statement: `PDA(["cbt1", sha256(config ‖ kind ‖ program_id ‖ build_hash ‖
+  statement_hash ‖ env_hash)], market)`, which the program allocates in Post. Its `expiry` is `now + term` (config;
+  the poster has no say), so that whoever posts it first has no power over it that matters: no cancel once anyone
+  funded or submitted, no choice of terms. One canonical vault exists per (config, kind, statement) at a time; for
+  a standard slot the four fields are those of the canonical descriptor (§3.12: `adapter` "any"), so the address is
+  a function of (cluster, program, code, standard, slot, env). After it is closed it can be posted again.
+
+### 10.2 Accounts
+
+Config, 224 bytes, magic `"LPMCONF2"`: as §2.3 plus `min_sol` u64 at 200, `min_lean` u64 at 208, `term` u64 at 216
+(`0 < term ≤ 2 years`).
+
+Bounty, 464 bytes, magic `"LPMBNTY2"`: as §2.3, with `state` 1 OPEN, 2 AWARDED, 3 REFUNDING, 4 PAID; the key at
+80 is `refund_owner` (the owner of the $LEAN accounts the sponsor's refund may go to; SOL: the sponsor);
+`receipts` u64 at 448 (receipts not yet settled); `contributed` u64 at 456 (the sum of their amounts; 0 once PAID).
+
+Receipt, 80 bytes, magic `"LPMRCPT1"` (u64 `0x31545043524d504c`): `bounty` at 8, `contributor` at 40, `amount` u64
+at 72. Found with `getProgramAccounts` (dataSize 80, memcmp bounty at 8 and/or contributor at 40).
+
+Invariant: while a bounty is OPEN, AWARDED or REFUNDING, its escrow (SOL: lamports above `base`; $LEAN: the vault's
+balance) is at least `contributed`, which is the sum of the amounts of its `receipts` live receipts.
+
+### 10.3 Instructions (changed or new)
+
+* **0 InitConfig / 1 SetConfig**: data `[tag] ‖ delay ‖ grace ‖ min_sol ‖ min_lean ‖ term` (41 bytes). InitConfig
+  also requires of the $LEAN mint: no freeze authority, and every extension one of types 18..23 (the farm's
+  allow-list, `mintExts`), else `BadMint`.
+* **2 Post**: data `[2, kind, vault_bump] ‖ expiry u64 ‖ program_id ‖ build_hash ‖ statement_hash ‖ env_hash ‖
+  [bounty_bump]` (140 bytes). Accounts SOL `sponsor (S)`, `bounty (W)`, `config`, `system_program`; $LEAN adds
+  `refund_owner` (may be the sponsor again), `vault`, `vault_auth (W)`. If `bounty` signed it is a keypair bounty
+  (as before; `bounty_bump` unused). If it did not, it is canonical: `expiry` in the data must be 0, and the program
+  allocates 464 bytes and assigns the account to itself, signing with the seeds above (the lamports for rent are
+  sent to the address before, in the same transaction; `base` is what it holds at Post). The $LEAN vault must be
+  165 bytes, or 170 with the immutable-owner extension alone.
+* **4 Award**: unchanged (the payee is no longer compared with the key at 80).
+* **6 Release**: accounts unchanged. With `receipts > 0` the bounty is left PAID (`contributed` 0) and keeps its
+  rent; else closed as before.
+* **7 Refund**: accounts SOL `bounty (W)`, `sponsor (W)`; $LEAN `bounty (W)`, `sponsor (W)`, `to (W)`, `vault (W)`,
+  `vault_auth`, `mint`, `token_program`, `to` any $LEAN account whose owner is `refund_owner`. Allowed when the
+  bounty is OPEN and (`now ≥ expiry + grace`, or the sponsor signed and `submissions == 0` and `receipts == 0`):
+  it becomes REFUNDING; or when it is REFUNDING or PAID already. Pays the sponsor `escrow − contributed`; with
+  `receipts == 0` closes the vault and the bounty to the sponsor. So: once after expiry (the sponsor's part), and
+  once more after the last receipt is settled (the close); with no receipts one call does both.
+* **8 Contribute**: data `[8] ‖ amount u64`. SOL: `contributor (S, W)`, `bounty (W)`, `receipt (W)`, `config`,
+  `system_program`. $LEAN: `contributor (S)`, `bounty (W)`, `receipt (W)`, `config`, `from (W)`, `vault (W)`,
+  `mint`, `token_program`. Checks: bounty OPEN, of the kind, `bounty.config == config`, `now < expiry`,
+  `amount ≥ min` and `> 0`; receipt owned by the market, 80 bytes, with lamports; new (magic 0: written, counted) or
+  this bounty's and this contributor's; $LEAN: `from` is a $LEAN account owned by the contributor, `vault`, `mint`,
+  Token-2022 as recorded.
+* **9 RefundContribution**: data `[9]`. Three accounts `bounty (W)`, `receipt (W)`, `contributor (W)`: a SOL
+  bounty's receipt, or a PAID bounty's of either kind. Eight accounts `bounty (W)`, `receipt (W)`,
+  `contributor (W)`, `to (W)`, `vault (W)`, `vault_auth`, `mint`, `token_program`: a $LEAN bounty's, `to` any $LEAN
+  account the contributor owns. Allowed when the bounty is REFUNDING, or OPEN with `now ≥ expiry + grace` (pays the
+  amount), or PAID (pays nothing); always returns the receipt's lamports to the contributor and zeroes it.
+* Errors added: 18 BelowMin, 19 BadReceipt, 20 BadMint, 21 HasContributors.
+* **Treasury**: reads the v2 magics and the 464-byte bounty; `Fund` requires `bounty.refund_owner == auth` (the
+  treasury's authority) instead of a recorded account; new **4 Sweep** (anyone; `tconfig`, `auth`, `from (W)`,
+  `lean_acct (W)`, `lean_mint`, `token_2022`; data `[4]`): the whole balance of any Token-2022 account of the
+  authority into the treasury's $LEAN account, so that a refund paid into another account of the authority is not
+  stranded.
