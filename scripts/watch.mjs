@@ -9,10 +9,17 @@
 //   node scripts/watch.mjs --rpc URL --api URL --market PROGRAM --config CONFIG [--once] [--interval 60] [--webhook URL]
 //                          [--from UNIX_TIME]
 //   (or RPC_URL, API_URL, MARKET_PROGRAM, MARKET_CONFIG, WEBHOOK_URL, WATCH_FROM in the environment)
+//                          [--refuse-after SECONDS]
+// A lower index resolved by a `refused` record (the checker gave no verdict on it: the stalling fix) does not make an
+// Award wrong, but it is reported as a WARNING with the reason and the record, for review while the veto window is
+// open: it is the one way the checker passes an earlier prover over without judging the proof. A refused record
+// signed earlier than --refuse-after (REFUSE_AFTER; else the backend's /api/config refuse_after) after its Submit's
+// block time, or with a reason outside the fixed list, or followed by another verdict on its index, is an ALERT.
 // --from: Awards before that time are counted but not checked (a config whose first Awards were made by test runs
 // against another backend, whose record log is not the one published now).
 //
-// Exit code with --once: 0 when everything matches, 1 when there is an alert, 2 when it could not check.
+// Exit code with --once: 0 when everything matches, 1 when there is an alert, 2 when it could not check, 3 when
+// there is no alert but an Award over a refused index to review.
 
 import { rpcClient, eventsOf, checkRecord } from "../server/chain.mjs";
 import * as M from "../web/src/market.js";
@@ -21,6 +28,8 @@ const arg = (name, envName) => { const i = process.argv.indexOf(`--${name}`); re
 const RPC_URL = arg("rpc", "RPC_URL"), API = (arg("api", "API_URL") || "").replace(/\/$/, ""), MARKET = arg("market", "MARKET_PROGRAM"), CONFIG = arg("config", "MARKET_CONFIG");
 const ONCE = process.argv.includes("--once"), INTERVAL = Number(arg("interval", "WATCH_INTERVAL") || 60), WEBHOOK = arg("webhook", "WEBHOOK_URL");
 const FROM = Number(arg("from", "WATCH_FROM") || 0);
+const REFUSE_AFTER = arg("refuse-after", "REFUSE_AFTER");
+const REASONS = ["not-invited", "no-verdict", "over-budget"];
 if (!RPC_URL || !API || !MARKET || !CONFIG) { console.error("usage: node scripts/watch.mjs --rpc URL --api URL --market PROGRAM --config CONFIG [--once]"); process.exit(2); }
 const rpc = rpcClient(RPC_URL);
 const getJson = async (p) => { const r = await fetch(API + p, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw Object.assign(new Error(`${p}: ${r.status}`), { status: r.status }); return r.json(); };
@@ -74,6 +83,7 @@ async function readRecords(checkers) {
   return { records: out, problems };
 }
 
+const decodeAny = (data, addr) => { try { return M.decodeBounty(data, addr); } catch { return null; } };
 async function vetoIx(bounty, config) {
   return { programId: MARKET, keys: [{ pubkey: config.admin, isSigner: true, isWritable: true }, { pubkey: CONFIG, isSigner: false, isWritable: false }, { pubkey: bounty, isSigner: false, isWritable: true }], data: "BQ==" /* [5] */ };
 }
@@ -90,10 +100,23 @@ async function checkOnce() {
   seen.setConfigs = [];
   const now = Math.floor(Date.now() / 1000);
   let earlier = 0;
+  // every refused record, whether or not an Award rests on it
+  const refuseAfter = REFUSE_AFTER != null ? Number(REFUSE_AFTER) : Number((await getJson("/api/config").catch(() => ({}))).refuse_after);
+  const checks = records.filter((x) => x.parsed?.kind === "check");
+  for (const x of checks.filter((x) => x.parsed.result === "refused")) {
+    const r = x.parsed, s = seen.submits.get(`${r.bounty}:${r.index}`), bad = [];
+    if (!REASONS.includes(r.reason)) bad.push(`its reason ${JSON.stringify(r.reason)} is not one of ${REASONS.join(", ")}`);
+    if (!s) bad.push("no Submit with that index on chain");
+    else if (!Number.isFinite(refuseAfter)) bad.push("the time a refusal must wait is not known (--refuse-after)");
+    else if (s.time == null || r.started < s.time + refuseAfter) bad.push(`signed ${s.time == null ? "at an unknown time" : `${r.started - s.time} s`} after the Submit, before the ${refuseAfter} s a refusal must wait`);
+    const others = checks.filter((y) => y !== x && y.parsed.bounty === r.bounty && y.parsed.index === r.index);
+    if (others.length) bad.push(`the index has ${others.length} other verdict record${others.length > 1 ? "s" : ""} (${others.map((y) => y.parsed.result).join(", ")})`);
+    if (bad.length) alerts.push({ what: `refused record ${x.hash} (bounty ${r.bounty} index ${r.index}): ${bad.join("; ")}` });
+  }
   for (const a of seen.awards) {
     if (FROM && a.time != null && a.time < FROM) { earlier++; continue; }
     const where = `Award of bounty ${a.accounts.bounty} index ${a.index} (${a.sig})`;
-    const wrong = [];
+    const wrong = [], over = [];
     const s = seen.submits.get(`${a.accounts.bounty}:${a.index}`);
     if (!s) wrong.push("no Submit with that index on chain");
     else {
@@ -111,18 +134,32 @@ async function checkOnce() {
       const r = v.parsed || {};
       const want = { kind: "check", result: "accepted", market: MARKET, config: CONFIG, bounty: a.accounts.bounty, index: a.index, commitment: a.commitment, payee: a.accounts.payee };
       for (const [k, x] of Object.entries(want)) if (r[k] !== x) wrong.push(`verdict ${k} is ${JSON.stringify(r[k])}, not ${JSON.stringify(x)}`);
-      // the lowest accepted index wins: every lower index must be resolved (rejected or lapsed) by a published record,
-      // or have been awarded before and vetoed (the checker never awards it again)
+      // the lowest accepted index wins: every lower index must be resolved (rejected, lapsed or refused) by a published
+      // record, or have been awarded before and vetoed (the checker never awards it again); a refused one is told
       const vetoedIdx = (i) => seen.awards.some((x) => x !== a && x.accounts.bounty === a.accounts.bounty && x.index === i && x.slot < a.slot)
         && seen.vetoes.some((x) => x.accounts.bounty === a.accounts.bounty && x.slot < a.slot);
       for (let i = 0; i < a.index; i++) {
         if (vetoedIdx(i)) continue;
         const last = records.filter((x) => x.parsed?.kind === "check" && x.parsed.bounty === a.accounts.bounty && x.parsed.index === i).at(-1)?.parsed;
-        if (!last || !["rejected", "lapsed"].includes(last.result)) wrong.push(`lower index ${i} is ${last ? last.result : "unresolved"}`);
+        const lastRec = records.filter((x) => x.parsed?.kind === "check" && x.parsed.bounty === a.accounts.bounty && x.parsed.index === i).at(-1);
+        if (last?.result === "refused" && a.time != null && last.finished > a.time) wrong.push(`lower index ${i} was refused only after the Award (record ${lastRec.hash})`);
+        else if (last?.result === "refused") over.push(`lower index ${i} was refused (${last.reason}; record ${lastRec.hash})`);
+        else if (!last || !["rejected", "lapsed"].includes(last.result)) wrong.push(`lower index ${i} is ${last ? last.result : "unresolved"}`);
       }
     }
-    if (!wrong.length) continue;
-    if (seen.vetoes.some((x) => x.accounts.bounty === a.accounts.bounty && x.slot > a.slot)) { alerts.push({ what: `${where} (vetoed since): ${wrong.join("; ")}`, notice: true }); continue; }
+    if (!wrong.length && !over.length) continue;
+    const vetoedSince = seen.vetoes.some((x) => x.accounts.bounty === a.accounts.bounty && x.slot > a.slot);
+    if (!wrong.length) {
+      // passed over without a verdict: not a mismatch, a matter for review while the veto window is open
+      const b = vetoedSince ? null : await rpc.call("getAccountInfo", [a.accounts.bounty, { encoding: "base64", commitment: "confirmed" }]);
+      const d = b?.value ? decodeAny(Buffer.from(b.value.data[0], "base64"), a.accounts.bounty) : null;
+      const open = d && d.state === M.AWARDED && d.awardIndex === a.index && now < d.awardTime + d.delay;
+      alerts.push({ what: `${where}${vetoedSince ? " (vetoed since)" : ""}: ${over.join("; ")}${open ? ": review the refused submission before the veto window closes" : ""}`, warn: !!open, notice: !open,
+        veto: open ? { until: d.awardTime + d.delay, instruction: await vetoIx(a.accounts.bounty, config) } : null });
+      continue;
+    }
+    wrong.push(...over);
+    if (vetoedSince) { alerts.push({ what: `${where} (vetoed since): ${wrong.join("; ")}`, notice: true }); continue; }
     const b = await rpc.call("getAccountInfo", [a.accounts.bounty, { encoding: "base64", commitment: "confirmed" }]);
     const d = b?.value ? M.decodeBounty(Buffer.from(b.value.data[0], "base64"), a.accounts.bounty) : null;
     const open = d && d.state === M.AWARDED && d.awardIndex === a.index && now < d.awardTime + d.delay;
@@ -135,14 +172,14 @@ async function report(r) {
   const t = new Date().toISOString();
   console.log(`${t}  ${r.awards} awards${r.earlier ? ` (and ${r.earlier} before ${new Date(FROM * 1000).toISOString()}, not checked)` : ""}, ${r.records} records checked against checker ${r.checker}: ${r.alerts.length ? `${r.alerts.length} ALERTS` : "all match"}`);
   for (const a of r.alerts) {
-    console.log(`${a.notice ? "NOTICE" : "ALERT "}  ${a.what}`);
+    console.log(`${a.warn ? "WARNING" : a.notice ? "NOTICE" : "ALERT "}  ${a.what}`);
     if (a.veto) console.log(`        veto window open until ${new Date(a.veto.until * 1000).toISOString()}; the admin can sign:\n        ${JSON.stringify(a.veto.instruction)}`);
   }
   if (WEBHOOK && r.alerts.length) await fetch(WEBHOOK, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ at: t, alerts: r.alerts }), signal: AbortSignal.timeout(10000) }).catch((e) => console.log("webhook:", e.message));
 }
 
 if (ONCE) {
-  try { const r = await checkOnce(); await report(r); process.exit(r.alerts.some((a) => !a.notice) ? 1 : 0); }
+  try { const r = await checkOnce(); await report(r); process.exit(r.alerts.some((a) => !a.notice && !a.warn) ? 1 : r.alerts.some((a) => a.warn) ? 3 : 0); }
   catch (e) { console.error("could not check:", e.message); process.exit(2); }
 }
 for (;;) {

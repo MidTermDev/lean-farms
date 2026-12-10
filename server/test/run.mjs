@@ -16,8 +16,9 @@ import { encodeBounty, encodeConfig, encodeTreasury } from "./encode.mjs";
 import { readTar, checkPackage, checkArchive } from "../../web/src/pkg.js";
 import { buildTransaction, checkRecord, signedBytes, verify58, sha256 } from "../chain.mjs";
 import { dueReleases, buybackPlan } from "../crank.mjs";
-import { boot, seed, api, gz, auth } from "./harness.mjs";
-import { addr, keyOf, addTx, submitLogs, archiveOf, buildWorld, checker } from "./world.mjs";
+import { boot, seed, api, gz, auth, TOKEN } from "./harness.mjs";
+import { api as checkerApi } from "../../checker/common.mjs";
+import { addr, keyOf, addTx, submitLogs, archiveOf, buildWorld, checker, ENV_HASH } from "./world.mjs";
 import { tar, pkgTar, toyStatement } from "./tar.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -679,6 +680,100 @@ try {
       check("mainnet statements: when the code on mainnet is another build, the proofs are stale and the row unproven", stale?.build_match === "stale" && stale.tier === "listed", JSON.stringify([stale?.tier, stale?.build_match]));
     } finally { x.child.kill(); x.rpc.server.close(); mrpc2.server.close(); }
   }
+}
+
+// ------------------------------------------------------------------ the stalling fix: refused records
+{
+  // a revealed submission from a wallet that is not listed is refused REFUSE_AFTER after its Submit (a signed record
+  // that resolves its index), so the accepted one after it can be awarded; the watchdog tells of it
+  const a = await boot({ port: 18420, reveal: 2, env: { ALLOW_LIST: "", REFUSE_AFTER: "2" } });
+  try {
+    const listed = keyOf("listed-wallet"), other = keyOf("unlisted-wallet"), ck = checker(), A = checkerApi(a.base, TOKEN), counter = a.pk.counter, bounty = a.B.counter;
+    const hdr = { ...auth, "Content-Type": "application/json" };
+    await api(a, "/internal/allow", { method: "PUT", headers: hdr, body: JSON.stringify({ wallets: [listed.publicKey] }) });
+    await api(a, "/api/statements", { method: "POST", headers: { "Content-Type": "application/gzip", "X-Wallet": listed.publicKey, "X-Signature": M.b58encode(listed.sign(M.uploadMessage("devnet", counter.statementHash))) }, body: counter.gz });
+    const T = Math.floor(Date.now() / 1000);
+    const subsOf = { 0: a.subs["counter:0"], 1: a.subs["counter:1"], 2: a.subs["counter:2"] };
+    const commit = (prover, payee, archive, index) => { subsOf[index] = { payee, commitment: M.hex(M.commitment(bounty, payee, H(archive))), archive };
+      addTx(a.w, { ixs: [M.submit({ market: a.market, prover, bounty, payee, commitment: subsOf[index].commitment })], payer: prover, time: T, logs: submitLogs(a.market, index) }); };
+    const arcA = archiveOf("refuse-a"), arcB = archiveOf("refuse-b");
+    commit(other.publicKey, addr("payee-o"), arcA, 3);
+    commit(listed.publicKey, addr("payee-l"), arcB, 4);
+    const up3 = await api(a, `/api/submissions/${bounty}/3/archive`, gz(arcA)), up4 = await api(a, `/api/submissions/${bounty}/4/archive`, gz(arcB));
+    const sub = async (index) => (await api(a, `/api/bounties/${bounty}`)).json.submission_list[index];
+    const s3 = await sub(3);
+    check("refusals: /api/config publishes refuse_after; the waiting submission says when it will be refused", (await api(a, "/api/config")).json.refuse_after === 2 && up3.status === 200 && up4.status === 200
+      && s3.status === "waiting" && s3.refuse_at === T + 2 && (await sub(4)).refuse_at === null, JSON.stringify(s3));
+    // the checker's side: every job the backend hands out, kept by (kind, index)
+    const held = new Map();
+    const take = async () => { for (const role of ["sign", "build"]) for (const j of await A.jobs(role, 20)) if (j.type === "check" && j.bounty === bounty) held.set(`${role}:${j.index}`, j); };
+    await take();
+    check("refusals: before refuse_after the backend asks for none", ![...held.values()].some((j) => j.refuse));
+    const rec = (index, result, reason, t, archive = "") => ck.signRec({ v: 1, kind: "check", cluster: "devnet", market: a.market, config: a.config, bounty, index, commitment: subsOf[index].commitment, payee: subsOf[index].payee,
+      archive_sha256: archive, statement_hash: counter.statementHash, env_hash: ENV_HASH, build_hash: counter.buildHash ?? "", result, reason, tools: {}, export_sha256: "", log_sha256: "", started: t, finished: t + 4, checker_commit: "c0ffee1" });
+    const post = (job, r) => A.postResult(job.id, { record: JSON.parse(r.text), verdict_hash: r.hash, signature: r.signature, checker: ck.key.publicKey });
+    for (let i = 0; i < 40 && !(held.has("sign:3") && [0, 1, 2].every((k) => held.has(`sign:${k}`))); i++) { await sleep(250); await take(); }
+    const j3 = held.get("sign:3");
+    check("refusals: after refuse_after a job asks the signer for the refusal of the unlisted wallet's submission (its archive and receipt with it), and of no other", !!j3 && j3.refuse === true && j3.archive_sha256 === H(arcA) && !!j3.upload_receipt
+      && [...held.values()].filter((j) => j.refuse).length === 1, JSON.stringify(j3));
+    for (const k of [0, 1, 2]) await post(held.get(`sign:${k}`), rec(k, "lapsed", "not uploaded within R", T));
+    await A.postExport(held.get("build:4").id, { exitCode: 0, log: Buffer.from("built"), exp: Buffer.from("export refuse-b") });
+    for (let i = 0; i < 20 && !held.has("sign:4"); i++) { await sleep(200); await take(); }
+    const acc = rec(4, "accepted", "", T + 1, H(arcB));
+    await post(held.get("sign:4"), acc);
+    check("refusals: the listed wallet's submission is accepted; the one before it still waits", (await sub(4)).status === "accepted" && (await sub(3)).status === "waiting");
+    const watch = (...more) => new Promise((resolve) => {
+      const c = spawn(process.execPath, [path.join(here, "../../scripts/watch.mjs"), "--rpc", a.rpc.url, "--api", a.base, "--market", a.market, "--config", a.config, "--once", "--from", String(T), ...more]); // (the fixture's earlier awards have no records in this backend)
+      let stdout = ""; c.stdout.on("data", (x) => (stdout += x)); c.stderr.on("data", (x) => (stdout += x));
+      c.on("close", (status) => resolve({ status, stdout }));
+    });
+    const awardAt = (time) => {
+      addTx(a.w, { ixs: [M.award({ market: a.market, checker: ck.key.publicKey, config: a.config, bounty, payee: subsOf[4].payee, index: 4, commitment: subsOf[4].commitment, verdictHash: acc.hash })], payer: ck.key.publicKey, time });
+      const x = a.w.accounts.get(bounty); x.data = Buffer.from(encodeBounty({ ...M.decodeBounty(x.data), state: M.AWARDED, winner: subsOf[4].payee, commitment: subsOf[4].commitment, verdictHash: acc.hash, awardTime: Math.floor(Date.now() / 1000), awardIndex: 4 }));
+    };
+    // an Award made while the lower index is unresolved (what the signer never does)
+    awardAt(T + 3);
+    const w1 = await watch();
+    check("watchdog: an Award over an unresolved lower index: ALERT, Veto instruction, exit 1", w1.status === 1 && /ALERT .*index 4 .*lower index 3 is unresolved/.test(w1.stdout) && /veto window open/.test(w1.stdout), w1.stdout);
+    const refused = rec(3, "refused", "not-invited", T + 4, H(arcA));
+    await post(j3, refused);
+    const v3 = await sub(3);
+    check("refusals: the refused submission shows as refused, with its reason and its record, from the moment the record is in", v3.status === "refused" && v3.verdict.reason === "not-invited" && v3.verdict.hash === refused.hash && v3.waiting === null && v3.refuse_at === null
+      && (await api(a, `/api/verdicts/${refused.hash}`)).json.record === refused.text, JSON.stringify(v3));
+    const w2 = await watch();
+    check("watchdog: a refusal signed only after the Award does not mend it: ALERT, exit 1", w2.status === 1 && /lower index 3 was refused only after the Award/.test(w2.stdout), w2.stdout);
+    // vetoed, and awarded again now that the refusal is published
+    addTx(a.w, { ixs: [M.veto({ market: a.market, admin: M.decodeConfig(a.w.accounts.get(a.config).data).admin, config: a.config, bounty })], payer: addr("admin"), time: T + 10 });
+    awardAt(T + 20);
+    const w3 = await watch();
+    check("watchdog: an Award over a refused lower index: WARNING with the reason and the record, the Veto instruction while the window is open, exit 3; the vetoed one a NOTICE",
+      w3.status === 3 && new RegExp(`WARNING +Award of bounty ${bounty} index 4 .*lower index 3 was refused \\(not-invited; record ${refused.hash}\\): review`).test(w3.stdout) && /veto window open/.test(w3.stdout)
+      && /NOTICE .*vetoed since/.test(w3.stdout) && !/ALERT /.test(w3.stdout), w3.stdout);
+    const w4 = await watch("--refuse-after", "100000");
+    check("watchdog: a refused record signed before a refusal may be: ALERT, exit 1", w4.status === 1 && new RegExp(`ALERT +refused record ${refused.hash} .*before the 100000 s a refusal must wait`).test(w4.stdout), w4.stdout);
+    // a restart keeps the refusal's job from being made twice; a wallet invited meanwhile gets no refusal
+    a.child.kill(); await sleep(300);
+    const a2 = await boot({ port: 18421, world: a, dataDir: a.data, reveal: 2, env: { ALLOW_LIST: "", REFUSE_AFTER: "2" } });
+    try {
+      const again = (await api(a2, "/internal/jobs?role=sign&limit=50", { headers: auth })).json.jobs;
+      check("refusals: after a restart no second refusal job, and the status stays", !again.some((j) => j.refuse) && (await api(a2, `/api/bounties/${bounty}`)).json.submission_list[3].status === "refused");
+    } finally { a2.stop(); }
+  } finally { a.stop(); }
+  // a wallet invited before the signer took the refusal job: the job is not handed out, its check job is made
+  const b = await boot({ port: 18422, reveal: 2, env: { ALLOW_LIST: "", REFUSE_AFTER: "2" } });
+  try {
+    const listed = keyOf("listed-wallet"), late = keyOf("listed-later"), counter = b.pk.counter, bounty = b.B.counter, hdr = { ...auth, "Content-Type": "application/json" };
+    const put = (wallets) => api(b, "/internal/allow", { method: "PUT", headers: hdr, body: JSON.stringify({ wallets }) });
+    await put([listed.publicKey]);
+    await api(b, "/api/statements", { method: "POST", headers: { "Content-Type": "application/gzip", "X-Wallet": listed.publicKey, "X-Signature": M.b58encode(listed.sign(M.uploadMessage("devnet", counter.statementHash))) }, body: counter.gz });
+    const arc = archiveOf("refuse-c"), payee = addr("payee-n");
+    addTx(b.w, { ixs: [M.submit({ market: b.market, prover: late.publicKey, bounty, payee, commitment: M.hex(M.commitment(bounty, payee, H(arc))) })], payer: late.publicKey, time: Math.floor(Date.now() / 1000), logs: submitLogs(b.market, 3) });
+    await api(b, `/api/submissions/${bounty}/3/archive`, gz(arc));
+    await sleep(3200);
+    await put([listed.publicKey, late.publicKey]);
+    const sign = (await api(b, "/internal/jobs?role=sign&limit=50", { headers: auth })).json.jobs, build = (await api(b, "/internal/jobs?role=build&limit=50", { headers: auth })).json.jobs;
+    check("refusals: a wallet listed before the signer took its refusal job is checked instead", !sign.some((j) => j.refuse) && build.some((j) => j.index === 3 && j.bounty === bounty), JSON.stringify([sign.length, build.map((j) => j.index)]));
+  } finally { b.stop(); }
 }
 
 // ------------------------------------------------------------------ the watchdog

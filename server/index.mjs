@@ -59,6 +59,9 @@ const OTHER_RPC = rpcClient(OTHER_RPC_URL, { timeout: 30000 });
 const MARKET = env.MARKET_PROGRAM || "", CONFIG = env.MARKET_CONFIG || "";
 const TREASURY = env.TREASURY_PROGRAM || "", TCONFIG = env.TREASURY_CONFIG || "";
 const R = Number(env.REVEAL_WINDOW || (CLUSTER === "devnet" ? 600 : 7200));
+// the stalling fix: a revealed submission the checker will not judge is refused (a signed record that resolves its
+// index) this long after its Submit, never earlier; the signer keeps the same bound by the chain's clock
+const REFUSE_AFTER = Math.max(R, Number(env.REFUSE_AFTER || (CLUSTER === "devnet" ? 600 : 86400)));
 const DATA = env.DATA_DIR || "./data";
 const ORIGINS = (env.ALLOWED_ORIGINS || "https://farms.leanclient.app,https://proofs.leanclient.app,https://lean-proof-market.vercel.app").split(",").map((o) => o.trim()).filter(Boolean);
 const LISTING = { sol: BigInt(env.LISTING_MIN_SOL || 100_000_000), lean: BigInt(env.LISTING_MIN_LEAN || 10_000_000_000) };
@@ -109,6 +112,7 @@ function apply(x) {
       if (x.upload !== undefined) s.upload = x.upload;
       if (x.job) s.upload = { ...s.upload, job: x.job };
       if (x.lapseJob) s.lapseJob = x.lapseJob;
+      if (x.refuseJob) s.refuseJob = x.refuseJob;
       return;
     }
     case "job": S.jobs.set(x.job.id, x.job); return;
@@ -225,6 +229,7 @@ async function indexOnce() {
   S.indexedAt = now();
   queueLapses();
   queueAllowed();
+  queueRefusals();
 }
 
 async function indexTreasury() {
@@ -303,6 +308,7 @@ function subView(s, b) {
   const status = subStatus(s, b);
   return { index: s.index, prover: s.prover, payee: s.payee, commitment: s.commitment, sig: s.sig, slot: s.slot, time: s.time,
     reveal_by: s.time != null ? s.time + R : null, status, waiting: status === "waiting" ? WAITING : null,
+    refuse_at: status === "waiting" && s.time != null && !allowed(s.prover) ? s.time + REFUSE_AFTER : null,
     archive_sha256: s.upload?.archive_sha256 ?? null, uploaded: s.upload?.uploaded ?? null, files: s.upload?.files ?? null,
     verdict: v ? { hash: v.hash, result: v.result, reason: v.reason, log_sha256: v.log_sha256 } : null };
 }
@@ -348,7 +354,7 @@ function configView() {
   const c = S.config;
   return { cluster: CLUSTER, market_program: MARKET, config: CONFIG, treasury_program: TREASURY || null, treasury_config: TCONFIG || null,
     admin: c?.admin ?? null, checker: c ? M.checkerAt(c, now()) : null, next_checker: c?.nextChecker ?? null, next_from: c?.nextFrom || null, fee_vault: c?.feeVault ?? null, lean_mint: c?.leanMint ?? null, lean_decimals: c?.leanDecimals ?? 6,
-    delay: c?.delay ?? null, grace: c?.grace ?? null, reveal_window: R, environments: ENVS, listing_min: { sol: LISTING.sol.toString(), lean: LISTING.lean.toString() },
+    delay: c?.delay ?? null, grace: c?.grace ?? null, reveal_window: R, refuse_after: REFUSE_AFTER, environments: ENVS, listing_min: { sol: LISTING.sol.toString(), lean: LISTING.lean.toString() },
     checking: S.allow === null ? "open" : "allow-list", waiting_note: S.allow === null ? null : WAITING,
     farm: FARMS.config(), receipt_key: receiptKey.publicKey, checker_commit: S.records.at(-1)?.checker_commit ?? null, indexed_through: S.indexedAt, records: S.records.length };
 }
@@ -421,6 +427,7 @@ function statementOf(addr) { const b = S.bounties.get(addr); return b?.account?.
 /** May this job be handed to the checker now? (The list can shrink after a job was made.) A lapse job builds nothing. */
 function jobAllowed(j) {
   if (j.lapsed) return true;
+  if (j.refuse) { const s = S.subs.get(`${j.bounty}:${j.index}`); return !!s && !allowed(s.prover); } // (builds nothing; pointless once the wallet is listed)
   if (j.type === "preflight") return statementAllowed(S.statements.get(j.statement_hash));
   const s = S.subs.get(`${j.bounty}:${j.index}`);
   return !!s && submissionAllowed(s);
@@ -531,6 +538,22 @@ function queueLapses() {
   }
 }
 
+/** A revealed submission whose Submit signer is not on the allow-list gets, REFUSE_AFTER after its Submit, a job for
+ * the signer, which records it as refused (reason not-invited) if its own list and the chain's clock agree: the
+ * index is then resolved and no longer holds back the ones after it. Nothing of it is built. */
+function queueRefusals() {
+  if (S.allow === null) return;
+  const t = now();
+  for (const s of S.subs.values()) {
+    if (!s.upload || s.upload.job || s.refuseJob || s.time == null || t < s.time + REFUSE_AFTER || allowed(s.prover)) continue;
+    const b = S.bounties.get(s.bounty), a = b?.account || {}, p = b?.post || {};
+    if (!b || b.closed) continue;
+    const job = newJob({ type: "check", role: "sign", refuse: true, bounty: s.bounty, index: s.index, statement_hash: a.statementHash ?? p.statementHash, env_hash: a.envHash ?? p.envHash,
+      archive_sha256: s.upload.archive_sha256, upload_receipt: s.upload.receipt });
+    record({ t: "up", key: `${s.bounty}:${s.index}`, sub: s, refuseJob: job.id });
+  }
+}
+
 const LEASE = { build: 70 * 60, sign: 20 * 60 };
 function takeJobs(role, limit) {
   const t = now(), out = [];
@@ -546,7 +569,7 @@ function takeJobs(role, limit) {
   }
   return out.map((j) => ({ id: j.id, type: j.type, bounty: j.bounty, index: j.index, statement_hash: j.statement_hash, env_hash: j.env_hash, env: j.env ?? null,
     archive_sha256: j.archive_sha256, upload_receipt: j.upload_receipt, statement_file: j.package_sha256 ?? S.statements.get(j.statement_hash)?.packageSha256 ?? null,
-    export_sha256: j.export_sha256 ?? null, log_sha256: j.log_sha256 ?? null, exit_code: j.exit_code ?? null, lapsed: !!j.lapsed,
+    export_sha256: j.export_sha256 ?? null, log_sha256: j.log_sha256 ?? null, exit_code: j.exit_code ?? null, lapsed: !!j.lapsed, refuse: !!j.refuse,
     statement_auth: vouchers(S.statements.get(j.statement_hash)) }));
 }
 
