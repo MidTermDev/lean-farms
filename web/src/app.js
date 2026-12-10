@@ -10,6 +10,7 @@ import * as M from "./market.js";
 import * as V from "./verify.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "./pkg.js";
 import { farmPage } from "./farmpage.js";
+import * as FV from "./farmverify.js";
 import { pathOfHash, viewOfPath, TITLES } from "./routes.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
@@ -830,9 +831,9 @@ function buildFact(p) {
 }
 const slotStrip = (p) => `<span class="slots">${Object.entries(p.slots || {}).map(([n, v]) => `<span class="slot ${v ? esc(v.level) : ""}" title="${esc(n)}: ${esc(dir.standard?.slots?.[n]?.title || "")}${v ? ` · proven (${v.level === "bytecode" ? "of the bytecode" : v.level === "source" ? "of the Lean source, not of the deployed bytes" : "model-level"})` : " · not proven"}">${esc(n)}</span>`).join("")}</span>`;
 /** Is this row the reference farm's program (the one whose app is a page of this site)? A label, not evidence. */
-const isRefFarm = (p) => !!p.address && (C.farm?.clusters?.[p.cluster]?.program === p.address || (p.cluster === C.cluster && C.farm?.program === p.address));
+const isRefFarm = (p) => !!p.address && cfg.farms?.[p.cluster]?.program === p.address; // (config.js's pin, not the backend's word)
 /** …or an earlier program of the reference farm, which the one in force superseded? */
-const isOldFarm = (p) => !!p.address && (C.farm?.clusters?.[p.cluster]?.superseded || []).includes(p.address);
+const isOldFarm = (p) => !!p.address && (cfg.farms?.[p.cluster]?.superseded || []).includes(p.address);
 const escrowText = (p) => [BigInt(p.escrow?.sol || 0) ? `${fmt(p.escrow.sol, "sol", 2)} SOL` : "", BigInt(p.escrow?.lean || 0) ? `${fmt(p.escrow.lean, "lean", 0)} $LEAN` : ""].filter(Boolean).join(" · ");
 
 async function loadDir(force = false) {
@@ -1035,7 +1036,13 @@ async function nameMint(p) {
 }
 
 /** The reference farm's own app (farmpage.js): the farms on the reference program, one farm, opening a farm. */
-const FARM = farmPage({ $, esc, getJson, rawRpc, send, toast, askWallet, runButton, short, date, span, sleep, api: API, config: () => C, user: () => user, route: () => viewOf(), go: (href) => go(href) });
+// the farm page's anchors are config.js's too: the farm programs (`farms`) and, per cluster, the nodes it asks directly
+const readers = new Map(), clocks = new Map();
+const minOn = (c) => (c === "mainnet-beta" ? 2 : Math.max(1, Number(cfg.verifyMin?.[c] ?? 2) || 2));
+const readerOn = (c) => { if (!readers.has(c)) readers.set(c, V.rpcReader(cfg.verify?.[c] || [], fetch, { min: minOn(c) })); return readers.get(c); };
+const clockOn = (c) => { if (!clocks.has(c)) clocks.set(c, FV.rpcClock(cfg.verify?.[c] || [], fetch, { min: minOn(c) })); return clocks.get(c); };
+const FARM = farmPage({ $, esc, getJson, rawRpc, send, toast, askWallet, runButton, short, date, span, sleep, api: API, config: () => C, user: () => user, route: () => viewOf(), go: (href) => go(href),
+  farmPins: cfg.farms || {}, readerOn, clockOn });
 
 // ------------------------------------------------------------------ records
 
@@ -1129,7 +1136,7 @@ $("tExpiry").value = new Date(Date.now() + 30 * 86400000 - new Date().getTimezon
   }
   $("cluster").textContent = C.cluster;
   // with the reference farm on mainnet, "only read" would be untrue of its page: say what is so
-  if (C.farm?.clusters?.["mainnet-beta"]?.program) $("betaNote").textContent = "Mainnet programs are only read by the directory; the reference farm's mainnet page moves real funds.";
+  if (cfg.farms?.["mainnet-beta"]?.program) $("betaNote").textContent = "Mainnet programs are only read by the directory; the reference farm's mainnet page moves real funds.";
   loadInvited();
   route();
   setTimeout(async () => {

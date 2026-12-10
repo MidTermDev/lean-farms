@@ -1,5 +1,5 @@
-// Where the page reads from: the backend (server/, on Railway once deployed). Everything else (program ids, the
-// official config, the checker key, the environments) comes from its /api/config.
+// Where the page reads from: the backend (server/, on Railway once deployed), an index. What a wallet signs is built
+// from the anchors pinned below (the market, the farm programs) and the nodes the page asks directly, not from it.
 window.LPM = {
   site: "https://proofs.leanclient.app",
   api: "https://lpm-api-production.up.railway.app", // the devnet deployment (Railway); empty: the same origin
@@ -15,6 +15,13 @@ window.LPM = {
   markets: {
     devnet: { program: "88nS37ZUkjn15uGo7RoxTW3rPj56nJ11nBApmNMAfEPo", config: "Bx9fFP1ZTUjhjDeT5W9xvfjV8mGvehAn8mbDGtQRjKy", mint: "ErxbqYFSZU4iUvUvXMEmfhdvKB7RLeEwkfEZ2jz3UgzP" },
     "mainnet-beta": null,
+  },
+  // The reference farm's programs, by cluster: the one in force and the superseded ones whose positions still claim
+  // and exit; `token2022`: the program takes Token-2022 mints. Pinned here like the market: the farm page builds
+  // Open, Stake, Claim and Exit for these programs only, from accounts it reads from the `verify` nodes below.
+  farms: {
+    "mainnet-beta": { program: "3njEVuKyErGktSvog5Z8UAa9ivCaCStKPmSRPx9oVw4x", superseded: [], token2022: true },
+    devnet: { program: "39VjbTbcV2BHxkvPRyJJDcTSADiZ2ehhgVqy8Ruc9vKM", superseded: ["8nsfjAc2C9Ar7joqwqrSMvoXPMsr1McuxucbNfXHq8w2", "GYHtKD4fzYYdVFyHjSFApeF9zFa9zuiJsAdHoJNoZXWb"], token2022: true },
   },
   // Nodes the page asks directly (not through the backend's relay) before it builds a transaction or calls a vault
   // canonical. All are asked; at least `verifyMin` must answer and all that answer must give the same bytes. On

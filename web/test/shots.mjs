@@ -39,7 +39,7 @@ async function open(vp, theme, withWallet) {
       chains: ["solana:devnet"], accounts: [account], features: {
         "standard:connect": { version: "1.0.0", connect: async () => ({ accounts: [account] }) },
         "standard:events": { version: "1.0.0", on: () => () => {} },
-        "solana:signTransaction": { version: "1.0.0", supportedTransactionVersions: ["legacy"], signTransaction: async (...inputs) => inputs.map((i) => ({ signedTransaction: i.transaction })) } } };
+        "solana:signTransaction": { version: "1.0.0", supportedTransactionVersions: ["legacy"], signTransaction: async (...inputs) => inputs.map((i) => ((window.__signed ||= []).push(Array.from(i.transaction)), { signedTransaction: i.transaction })) } } };
     const cb = ({ register }) => register(wallet);
     addEventListener("wallet-standard:app-ready", (e) => cb(e.detail));
     dispatchEvent(new CustomEvent("wallet-standard:register-wallet", { detail: cb }));
@@ -182,7 +182,7 @@ for (const vp of ["desktop", "mobile"]) {
 // (real funds, verified names, a Token-2022 mint's extensions, no test wording), a devnet farm's page (test), and
 // the open form on mainnet. The fixture's wallet has a position in a farm of each cluster.
 {
-  const mainProgram = addr("mainnet-farm-program"), mainFarm = addr("farm:lsol-lean"), riskyFarm = addr("farm:risky"), devFarm = addr("farm:dev"), oldFarm = addr("farm:old");
+  const FARMS_MAIN = addr("mainnet-farm-program"), mainProgram = FARMS_MAIN, mainFarm = addr("farm:lsol-lean"), riskyFarm = addr("farm:risky"), devFarm = addr("farm:dev"), oldFarm = addr("farm:old");
   const FORBIDDEN = /\baudited\b|risk[ -]free|\bguaranteed?\b|\bsafe\b|\bsecure\b/i, clean = (t) => t.replace(/Farm Safety Standard v1(\.\d)?/g, "").replace(/not an audit/gi, "");
   for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["mobile", "night"]]) {
     const { ctx, tab } = await open(vp, theme, true);
@@ -211,6 +211,17 @@ for (const vp of ["desktop", "mobile"]) {
     const pend = Number((await tab.textContent("#fPending")).replace(/,/g, "").match(/[\d.]+/)[0]);
     check(`${tag}: mainnet farm: the wallet's position is found on mainnet (7 lSOL staked), with pending $LEAN computed for mainnet's slot (${pend})`, /^7 lSOL/.test(await fact("Staked")) && pend > 0 && pend <= 5000 && /\$LEAN/.test(await tab.textContent("#fPending")));
     check(`${tag}: mainnet farm: nothing past the screen's edge, no forbidden word`, (await wide()).length === 0 && !FORBIDDEN.test(clean(t)));
+    // what the wallet is asked to sign: built for the farm program pinned in config.js, from the nodes asked directly
+    if (vp === "desktop") {
+      await tab.evaluate(() => { window.__signed = []; });
+      await tab.click("#fClaim"); await tab.waitForFunction(() => (window.__signed || []).length > 0, null, { timeout: 20000 });
+      const { Transaction } = (await import("../node_modules/@solana/web3.js/lib/index.cjs.js")).default;
+      const tx = Transaction.from(Buffer.from((await tab.evaluate(() => window.__signed[0]))));
+      const progs = tx.instructions.map((i) => i.programId.toBase58());
+      check(`${tag}: mainnet farm: Claim asks the wallet to sign the wallet's own reward account and a Claim of the pinned farm program, of this farm`, progs.join() === ["ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", FARMS_MAIN].join()
+        && tx.instructions[1].keys[0].pubkey.toBase58() === mainFarm, progs.join());
+      await tab.waitForTimeout(3000);
+    }
     await shot(tab, `farm-mainnet-${vp}${theme === "night" ? "-night" : ""}`);
     // a mainnet farm whose reward token is an unknown Token-2022 mint with a transfer fee and a freeze authority
     await tab.goto(`${page0}/farms/${riskyFarm}`); await tab.waitForSelector("#fStake", { timeout: 20000 }); await tab.waitForTimeout(800);

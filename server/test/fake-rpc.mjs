@@ -105,6 +105,9 @@ export function startFakeRpc(w, port = 0, { refuse = [] } = {}) {
   };
   w.calls = 0;
   const server = http.createServer((req, res) => {
+    // (a browser page may ask it directly, as the site asks the nodes in its config.js)
+    const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "content-type" };
+    if (req.method === "OPTIONS") { res.writeHead(204, cors).end(); return; }
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
@@ -114,7 +117,7 @@ export function startFakeRpc(w, port = 0, { refuse = [] } = {}) {
       let out;
       try { out = f ? { jsonrpc: "2.0", id: j.id, result: f(j.params || []) } : { jsonrpc: "2.0", id: j.id, error: { code: -32601, message: `fake: no ${j.method}` } }; }
       catch (e) { out = { jsonrpc: "2.0", id: j.id, error: { code: -32000, message: `fake: ${e.message}` } }; }
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(out));
+      res.writeHead(200, { "Content-Type": "application/json", ...cors }).end(JSON.stringify(out));
     });
   });
   return new Promise((r) => server.listen(port, "127.0.0.1", () => r({ server, url: `http://127.0.0.1:${server.address().port}` })));

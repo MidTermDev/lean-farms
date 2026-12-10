@@ -2283,6 +2283,20 @@ not through the backend's relay (`verify`, `verifyMin`). With them (`web/src/ver
   serves packages, not descriptors: the function is for the page of branch `export-proofs`).
 * **A payee is checked before Submit** as the program checks it: a $LEAN payee must be a wallet (an account the
   System program owns, or none yet), a SOL payee not the bounty, its sponsor or its fee vault (L4).
+* **The farm page builds for pinned programs only** (the third red team's H1: it took the farm program from the
+  backend's `/api/config` and read farms, vaults, mints and positions through the relay, so a hostile backend could
+  name a program of its own and have a visitor sign a Stake handing it a writable token account). The reference
+  farm's programs are pinned per cluster in `config.js` (`farms`: mainnet `3njEVuKy…`; devnet `39VjbTbc…` and the
+  superseded `8nsfjAc2…` and `GYHtKD4f…`, whose positions still claim and exit). `web/src/farmverify.js` builds
+  Open, Stake (a new or an existing position), Claim, Exit, Claim and exit, and the wallet's own token account, each
+  from a read of the `verify` nodes: the farm account must belong to a pinned program (Stake and Open: the one in
+  force), its vaults be token accounts of the authority its record derives, the mints those vaults' mints under the
+  same token program, a position the farm program's, this farm's and this wallet's; the wallet's token accounts
+  are its associated ones. What the page showed (program, schedule, vaults, mints) is compared, and Open's start
+  is the slot the nodes give, its length checked against their pace. Of the backend the farm page takes only
+  addresses to look at (its scan of the program's accounts) and, on devnet, hints (the demo farm, the test mints,
+  the faucet) when it names the pinned program. If the nodes do not answer, what is shown is read through the
+  relay and labelled as not checked, and nothing is built. Tests: `web/test/farm-verify.mjs`.
 
 Not covered: titles in the lists (the bounty's own page labels them); the environment hash at Post, which the
 sponsor's page takes from the backend's list (a lie there makes the sponsor's own bounty unusable and
