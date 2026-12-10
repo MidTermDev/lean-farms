@@ -1,31 +1,85 @@
 // The two cranks, each on only when its key is given (a keypair file; never logged). They run inside the backend
 // (startCranks) or apart from it, on a machine that holds the keys (scripts/crank.mjs: the public deployment):
-//   CRANK_KEY    pays for Release once a bounty's veto window has passed (anyone may; payouts go to recorded keys);
-//                looks every RELEASE_EVERY seconds (60)
+//   CRANK_KEY    pays for what anyone may send: Release once a bounty's veto window has passed, and, once a bounty
+//                is unawarded past expiry + grace (or cancelled, or paid), RefundContribution for each receipt,
+//                the sponsor's Refund and the close (payouts and refunds go to recorded keys; the crank chooses
+//                nothing); looks every RELEASE_EVERY seconds (60)
 //   BUYBACK_KEY  the treasury's buyback authority: every BUYBACK_EVERY seconds (3600), swaps fee SOL for $LEAN with a min_out taken from the pool
 //                read just before and (on mainnet) Jupiter's price, the lower of the two less 1% (DESIGN.md §4.3)
 
 import { signer, buildTransaction } from "./chain.mjs";
 
 const now = () => Math.floor(Date.now() / 1000);
+const at = { encoding: "base64", commitment: "confirmed" };
 
-export async function sendIx(RPC, ix, key) {
+export async function sendIxs(RPC, ixs, key) {
   const { value } = await RPC.call("getLatestBlockhash", [{ commitment: "confirmed" }]);
-  const tx = buildTransaction([ix], key.publicKey, value.blockhash, [key]);
+  const tx = buildTransaction(ixs, key.publicKey, value.blockhash, [key]);
   return RPC.call("sendTransaction", [tx.bytes.toString("base64"), { encoding: "base64", preflightCommitment: "confirmed" }]);
 }
+export const sendIx = (RPC, ix, key) => sendIxs(RPC, [ix], key);
 
-/** The Release instructions due now (awarded, veto window over, not tried in the last two minutes). */
-export async function dueReleases({ S, M, MARKET }, tried = new Map()) {
-  const out = [];
+/** Every receipt of a market program, by bounty: Map(bounty → [{ address, bounty, contributor, amount (string) }]). */
+export async function readReceipts(RPC, M, program) {
+  const list = await RPC.call("getProgramAccounts", [program, { ...at, filters: M.receiptFilters() }]);
+  const by = new Map();
+  for (const a of list) {
+    const r = M.decodeReceipt(Buffer.from(a.account.data[0], "base64"), a.pubkey);
+    if (!r) continue;
+    if (!by.has(r.bounty)) by.set(r.bounty, []);
+    by.get(r.bounty).push({ ...r, amount: r.amount.toString() });
+  }
+  for (const l of by.values()) l.sort((x, y) => (x.address < y.address ? -1 : 1));
+  return by;
+}
+/** The bounties of one config of a market program (a superseded program's with `v1`), decoded, with their lamports. */
+export async function readBounties(RPC, M, { program, config, v1 = false }) {
+  const list = await RPC.call("getProgramAccounts", [program, { ...at, filters: [{ dataSize: v1 ? M.V1.BOUNTY_SIZE : M.BOUNTY_SIZE },
+    { memcmp: { offset: 0, bytes: M.b58encode(Buffer.from(v1 ? M.V1.BOUNTY_MAGIC : M.BOUNTY_MAGIC)) } }, { memcmp: { offset: 16, bytes: config } }] }]);
+  return list.map((a) => ({ address: a.pubkey, lamports: BigInt(a.account.lamports), account: M.decodeBounty(Buffer.from(a.account.data[0], "base64"), a.pubkey) })).filter((b) => b.account && b.account.config === config);
+}
+
+/** Everything anyone may send now for the live bounties, each a transaction of its own:
+ *   release   an AWARDED bounty whose veto window has passed: the escrow to the recorded winner
+ *   receipt   a receipt of a bounty that is REFUNDING, PAID, or OPEN past expiry + grace: its amount (PAID: its rent
+ *             alone) back to its contributor; a $LEAN amount into the contributor's associated token account, made
+ *             first if it is not there (the crank pays that account's rent)
+ *   refund    the sponsor's part of an OPEN bounty past expiry + grace; and, once no receipt is left, the close
+ * Recipients are the recorded ones in every case: the crank chooses nothing. `payer` is the crank's address (it pays
+ * for token accounts it makes); `tried`: what was sent in the last two minutes is left out. At most `most` items. */
+export function dueWork({ S, M, MARKET }, tried = new Map(), payer = null, { t = now(), most = 24 } = {}) {
+  const out = [], fresh = (id) => Date.now() - (tried.get(id) || 0) >= 120000;
+  const add = (what, address, id, ixs) => { if (out.length < most && fresh(id)) out.push({ what, address, id, ixs }); };
   for (const b of S.bounties.values()) {
     const a = b.account;
-    if (!b.live || !a || a.state !== M.AWARDED || now() < a.awardTime + a.delay || Date.now() - (tried.get(b.address) || 0) < 120000) continue;
-    const lean = a.kind === M.LEAN;
-    if (lean && !S.config) continue;
-    out.push({ address: b.address, ix: M.release(MARKET, b.address, a, S.config?.leanMint) });
+    if (!b.live || !a) continue;
+    const market = b.market || MARKET, mint = (S.configs?.[a.config] ?? S.config)?.leanMint, lean = a.kind === M.LEAN;
+    if (lean && !mint) continue;
+    if (a.state === M.AWARDED) { if (t >= a.awardTime + a.delay) add("release", b.address, b.address, [M.release(market, b.address, a, mint)]); continue; }
+    if (!M.refundDue(a, t)) continue;
+    for (const r of b.receipts || []) {
+      const x = M.refundContribution({ market, bounty: b.address, b: a, r, mint, payer });
+      add("receipt", b.address, r.address, [...x.pre, x.ix]);
+    }
+    if (a.state === M.OPEN || Number(a.receipts) === 0) {
+      // v1 (a superseded program): the refund goes to the recorded account itself
+      const ix = M.refund(market, b.address, a, mint, false, a.v1 ? a.refundOwner : null);
+      // (the sponsor's part and the later close are two sendings: each has its own two minutes)
+      add("refund", b.address, a.state === M.OPEN ? b.address : `${b.address}:close`, [...(lean && !a.v1 && payer ? [M.createAta({ payer, owner: a.refundOwner, mint })] : []), ix]);
+    }
   }
   return out;
+}
+/** The Release instructions due now (awarded, veto window over, not tried in the last two minutes). */
+export async function dueReleases(ctx, tried = new Map()) {
+  return dueWork(ctx, tried, null, { most: Infinity }).filter((w) => w.what === "release").map((w) => ({ address: w.address, ix: w.ixs[0] }));
+}
+/** One pass of the release crank: sends what is due, one transaction each. */
+export async function crankPass(ctx, key, tried, log = console.log) {
+  for (const w of dueWork(ctx, tried, key.publicKey)) {
+    tried.set(w.id, Date.now());
+    try { log(`${w.what} ${w.address}${w.what === "receipt" ? ` (receipt ${w.id})` : ""}: ${await sendIxs(ctx.RPC, w.ixs, key)}`); } catch (e) { log(`${w.what} ${w.address}:`, e.message); }
+  }
 }
 
 /** The Buyback to send now, or null: fees ≥ 0.005 SOL, the interval passed; amount = min(max_in, fees). */
@@ -62,14 +116,7 @@ export function startCranks(ctx) {
   if (env.CRANK_KEY) {
     const key = signer(env.CRANK_KEY), tried = new Map();
     console.log(`release crank on, fee payer ${key.publicKey}`);
-    setInterval(async () => {
-      try {
-        for (const r of await dueReleases(ctx, tried)) {
-          tried.set(r.address, Date.now());
-          try { console.log(`release ${r.address}: ${await sendIx(ctx.RPC, r.ix, key)}`); } catch (e) { console.log(`release ${r.address}:`, e.message); }
-        }
-      } catch (e) { console.log("release crank:", e.message); }
-    }, 1000 * Number(env.RELEASE_EVERY || 60));
+    setInterval(() => crankPass(ctx, key, tried).catch((e) => console.log("release crank:", e.message)), 1000 * Number(env.RELEASE_EVERY || 60));
   }
   if (env.BUYBACK_KEY && ctx.TREASURY && ctx.TCONFIG) {
     const key = signer(env.BUYBACK_KEY);

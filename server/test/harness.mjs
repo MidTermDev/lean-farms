@@ -17,6 +17,7 @@ export const TOKEN = "test-token-" + "x".repeat(20);
 export async function boot({ port = 18000 + Math.floor(Math.random() * 900), reveal = 7200, env = {}, world = null, quiet = true, dataDir = null, farm = false, hostile = null } = {}) {
   const W = world || (await buildWorld(undefined, { farm, hostile }));
   const rpc = await startFakeRpc(W.w);
+  port += Number(process.env.PORT_SHIFT || 0); // (two runs on one machine: give one a shift)
   const data = dataDir || mkdtempSync(path.join(process.env.SCRATCH || tmpdir(), "lpm-data-"));
   const envs = path.join(data, "envs.json");
   writeFileSync(envs, JSON.stringify([{ name: "lean-4.36.0-kit-0.2.0", digest: `sha256:${ENV_HASH}`, contents: "Lean 4.36.0; lean-solana-kit v0.2.0 (Kit, Spec); lean-svm 0b534f9" }]));
@@ -27,7 +28,7 @@ export async function boot({ port = 18000 + Math.floor(Math.random() * 900), rev
   });
   const out = [];
   child.stdout.on("data", (c) => { out.push(String(c)); if (!quiet) process.stdout.write(c); });
-  child.stderr.on("data", (c) => { out.push(String(c)); if (!quiet) process.stderr.write(c); });
+  child.stderr.on("data", (c) => { out.push(String(c)); if (!quiet || process.env.SERVER_ERR) process.stderr.write(c); });
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 100; i++) {
     try { const h = await (await fetch(base + "/health")).json(); if (h.indexed_through > 0) break; } catch {}

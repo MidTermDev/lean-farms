@@ -12,10 +12,10 @@ import { tmpdir } from "node:os";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import * as M from "../../web/src/market.js";
-import { encodeBounty, encodeConfig, encodeTreasury } from "./encode.mjs";
+import { encodeBounty, encodeConfig, encodeReceipt, encodeTreasury } from "./encode.mjs";
 import { readTar, checkPackage, checkArchive } from "../../web/src/pkg.js";
 import { buildTransaction, checkRecord, signedBytes, verify58, sha256 } from "../chain.mjs";
-import { dueReleases, buybackPlan } from "../crank.mjs";
+import { dueReleases, dueWork, buybackPlan } from "../crank.mjs";
 import { boot, seed, api, gz, auth } from "./harness.mjs";
 import { addr, keyOf, addTx, submitLogs, archiveOf, buildWorld, checker } from "./world.mjs";
 import { tar, pkgTar, toyStatement } from "./tar.mjs";
@@ -32,29 +32,75 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ------------------------------------------------------------------ market.js: the frozen formats (§2.3, §2.4)
 {
   const k = (n) => addr(n), h = H("x");
-  const lens = [M.initConfig({ market: k("p"), admin: k("a"), config: k("c"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 1, grace: 2 }),
-    M.setConfig({ market: k("p"), admin: k("a"), config: k("c"), newAdmin: k("n"), checker: k("k"), feeVault: k("f"), delay: 1, grace: 2 }),
+  const T5 = { delay: 1, grace: 2, minSol: 3, minLean: 4, term: 5 };
+  const lens = [M.initConfig({ market: k("p"), admin: k("a"), config: k("c"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), ...T5 }),
+    M.setConfig({ market: k("p"), admin: k("a"), config: k("c"), newAdmin: k("n"), checker: k("k"), feeVault: k("f"), ...T5 }),
     M.post({ market: k("p"), kind: 0, sponsor: k("s"), bounty: k("b"), config: k("c"), expiry: 5, programId: null, buildHash: null, statementHash: h, envHash: h }),
     M.submit({ market: k("p"), prover: k("s"), bounty: k("b"), payee: k("y"), commitment: h }),
     M.award({ market: k("p"), checker: k("k"), config: k("c"), bounty: k("b"), payee: k("y"), index: 7, commitment: h, verdictHash: h }),
     M.veto({ market: k("p"), admin: k("a"), config: k("c"), bounty: k("b") }),
     M.release(k("p"), k("b"), { kind: 0, winner: k("w"), feeVault: k("f"), sponsor: k("s") }),
-    M.refund(k("p"), k("b"), { kind: 0, sponsor: k("s") })].map((x) => [x.data[0], x.data.length, x.keys.length]);
-  check("instruction tags, data lengths and account counts (§2.4)", JSON.stringify(lens) === JSON.stringify([[0, 17, 5], [1, 17, 5], [2, 139, 3], [3, 33, 3], [4, 69, 4], [5, 1, 3], [6, 1, 4], [7, 1, 2]]), JSON.stringify(lens));
-  const lp = M.post({ market: k("p"), kind: 1, sponsor: k("s"), bounty: k("b"), config: k("c"), refundTo: k("r"), vault: k("v"), vaultAuth: k("va"), bump: 250, expiry: 99, programId: k("prog"), buildHash: h, statementHash: h, envHash: H("e") });
+    M.refund(k("p"), k("b"), { kind: 0, sponsor: k("s") }),
+    M.contributeSol({ market: k("p"), contributor: k("u"), bounty: k("b"), receipt: k("r"), config: k("c"), amount: 9 }),
+    M.refundContributionSol({ market: k("p"), bounty: k("b"), receipt: k("r"), contributor: k("u") }),
+    M.contributeLean({ market: k("p"), contributor: k("u"), bounty: k("b"), receipt: k("r"), config: k("c"), from: k("ut"), vault: k("v"), mint: k("m"), amount: 9 }),
+    M.refundContributionLean({ market: k("p"), bounty: k("b"), receipt: k("r"), contributor: k("u"), to: k("ut"), vault: k("v"), vaultAuth: k("va"), mint: k("m") })].map((x) => [x.data[0], x.data.length, x.keys.length]);
+  check("instruction tags, data lengths and account counts (§10.3)", JSON.stringify(lens) === JSON.stringify([[0, 41, 5], [1, 41, 5], [2, 140, 4], [3, 33, 3], [4, 69, 4], [5, 1, 3], [6, 1, 4], [7, 1, 2], [8, 9, 5], [9, 1, 3], [8, 9, 8], [9, 1, 8]]), JSON.stringify(lens));
+  const ic = M.decodeIx(M.initConfig({ market: k("p"), admin: k("a"), config: k("c"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), ...T5 }).data, []);
+  check("InitConfig data: delay, grace, min_sol, min_lean, term", ic.delay === 1 && ic.grace === 2 && ic.minSol === 3n && ic.minLean === 4n && ic.term === 5);
+  const lp = M.post({ market: k("p"), kind: 1, sponsor: k("s"), bounty: k("b"), config: k("c"), refundOwner: k("r"), vault: k("v"), vaultAuth: k("va"), bump: 250, expiry: 99, programId: k("prog"), buildHash: h, statementHash: h, envHash: H("e") });
   const d = M.decodeIx(lp.data, lp.keys.map((x) => x.pubkey));
-  check("Post ($LEAN) encodes and decodes: 7 accounts, vault_auth writable, the four hashes", lp.keys.length === 7 && lp.keys[5].isWritable && d.kind === 1 && d.bump === 250 && d.expiry === 99 && d.programId === k("prog") && d.buildHash === h && d.envHash === H("e") && d.accounts.vault === k("v"));
+  check("Post ($LEAN) encodes and decodes: 7 accounts, the system program fourth, vault_auth writable, the four hashes", lp.keys.length === 7 && lp.keys[3].pubkey === M.SYSTEM && lp.keys[6].isWritable && lp.keys[1].isSigner && d.kind === 1 && d.bump === 250 && d.expiry === 99 && d.programId === k("prog") && d.buildHash === h && d.envHash === H("e") && d.accounts.vault === k("v") && d.accounts.refundOwner === k("r"));
+  check("Post ($LEAN): the refund owner is the sponsor unless given", M.post({ market: k("p"), kind: 1, sponsor: k("s"), bounty: k("b"), config: k("c"), vault: k("v"), vaultAuth: k("va"), statementHash: h, envHash: h }).keys[4].pubkey === k("s"));
+  // the canonical bounty of a statement: its address from the config, the kind and the four hashes; it does not sign
+  const st4 = { programId: k("prog"), buildHash: h, statementHash: H("s"), envHash: H("e") };
+  const can = M.canonicalBounty({ market: k("p"), config: k("c"), kind: 0, ...st4 });
+  const seed = createHash("sha256").update(Buffer.concat([Buffer.from(M.b58decode(k("c"))), Buffer.from([0]), Buffer.from(M.b58decode(k("prog"))), Buffer.from(h, "hex"), Buffer.from(H("s"), "hex"), Buffer.from(H("e"), "hex")])).digest();
+  check("canonicalBounty: the address of [\"cbt1\", sha256(config ‖ kind ‖ four hashes), bump]", can.address === M.createProgramAddress([Buffer.from("cbt1"), seed, [can.bump]], k("p"))
+    && M.canonicalBounty({ market: k("p"), config: k("c"), kind: 1, ...st4 }).address !== can.address && M.canonicalBounty({ market: k("p"), config: k("c2"), kind: 0, ...st4 }).address !== can.address
+    && M.canonicalBounty({ market: k("p"), config: k("c"), kind: 0, ...st4, envHash: H("e2") }).address !== can.address);
+  const pc = M.postCanonical({ market: k("p"), sponsor: k("s"), config: k("c"), kind: 0, ...st4 }), pcd = M.decodeIx(pc.ixs[1].data, pc.ixs[1].keys.map((x) => x.pubkey));
+  check("postCanonical: the rent sent to the address, then a Post it does not sign, expiry 0, its bump last", pc.bounty === can.address && pc.ixs.length === 2 && pc.ixs[0].programId === M.SYSTEM && pc.ixs[0].keys[1].pubkey === can.address
+    && Buffer.from(pc.ixs[0].data).readBigUInt64LE(4) === BigInt(M.BOUNTY_RENT) && !pc.ixs[1].keys[1].isSigner && pc.ixs[1].keys[1].isWritable && pcd.expiry === 0 && pcd.bountyBump === can.bump && pc.ixs[1].data.length === 140);
+  const pcl = M.postCanonical({ market: k("p"), sponsor: k("s"), config: k("c"), kind: 1, ...st4, mint: k("m") });
+  check("postCanonical ($LEAN): the vault is the associated token account of the canonical bounty's authority", pcl.ixs.length === 3 && pcl.ixs[1].programId === M.ATA && pcl.vault === M.ataAddress(M.vaultAuth(pcl.bounty, k("p"))[0], k("m")) && pcl.ixs[2].keys[5].pubkey === pcl.vault && pcl.ixs[2].keys[4].pubkey === k("s"));
   const aw = M.decodeIx(M.award({ market: k("p"), checker: k("k"), config: k("c"), bounty: k("b"), payee: k("y"), index: 7, commitment: h, verdictHash: H("v") }).data, [k("k"), k("c"), k("b"), k("y")]);
   check("Award data: index u32 at 1, commitment at 5, verdict hash at 37", aw.index === 7 && aw.commitment === h && aw.verdictHash === H("v"));
-  const bytes = encodeBounty({ state: 2, kind: 1, vaultBump: 3, submissions: 9, config: k("c"), sponsor: k("s"), refundTo: k("r"), vault: k("v"), base: 4_008_960, expiry: 1000, grace: 20, delay: 30,
-    programId: k("prog"), buildHash: h, statementHash: H("s"), envHash: H("e"), winner: k("w"), commitment: H("c"), verdictHash: H("v"), awardTime: 77, awardIndex: 4 });
+  const bytes = encodeBounty({ state: 2, kind: 1, vaultBump: 3, submissions: 9, config: k("c"), sponsor: k("s"), refundOwner: k("r"), vault: k("v"), base: 4_120_320, expiry: 1000, grace: 20, delay: 30,
+    programId: k("prog"), buildHash: h, statementHash: H("s"), envHash: H("e"), winner: k("w"), commitment: H("c"), verdictHash: H("v"), awardTime: 77, awardIndex: 4, receipts: 3, contributed: 12345n });
   const b = M.decodeBounty(bytes, k("b"));
-  check("bounty layout: 448 bytes, magic u64 0x3159544e424d504c, fields at the design's offsets", bytes.length === 448 && Buffer.from(bytes).readBigUInt64LE(0) === 0x3159544e424d504cn && bytes[8] === 2 && Buffer.from(bytes).readUInt32LE(12) === 9
-    && H(Buffer.from(bytes.subarray(272, 304))) === H(Buffer.from(H("s"), "hex")) && Buffer.from(bytes).readBigUInt64LE(432) === 77n && Buffer.from(bytes).readUInt32LE(440) === 4);
-  check("bounty decodes back", b.state === 2 && b.kind === 1 && b.vaultBump === 3 && b.vault === k("v") && b.feeVault === null && b.base === 4_008_960n && b.statementHash === H("s") && b.winner === k("w") && b.awardIndex === 4);
-  const cfg = encodeConfig({ admin: k("a"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 60, grace: 3600 });
-  check("config layout: 200 bytes, magic u64 0x31464e4f434d504c", cfg.length === 200 && Buffer.from(cfg).readBigUInt64LE(0) === 0x31464e4f434d504cn && M.decodeConfig(cfg).checker === k("k") && M.decodeConfig(cfg).grace === 3600);
-  check("rent: bounty 4,008,960, config 2,282,880, treasury 3,229,440", M.BOUNTY_RENT === 4_008_960 && M.rent(448) === 4_008_960n && M.rent(200) === 2_282_880n && M.rent(336) === 3_229_440n);
+  check("bounty layout: 464 bytes, magic \"LPMBNTY2\", fields at the design's offsets, receipts at 448, contributed at 456", bytes.length === 464 && Buffer.from(bytes).subarray(0, 8).toString() === "LPMBNTY2" && Buffer.from(bytes).readBigUInt64LE(0) === 0x3259544e424d504cn && bytes[8] === 2 && Buffer.from(bytes).readUInt32LE(12) === 9
+    && H(Buffer.from(bytes.subarray(272, 304))) === H(Buffer.from(H("s"), "hex")) && Buffer.from(bytes).readBigUInt64LE(432) === 77n && Buffer.from(bytes).readUInt32LE(440) === 4 && Buffer.from(bytes).readBigUInt64LE(448) === 3n && Buffer.from(bytes).readBigUInt64LE(456) === 12345n);
+  check("bounty decodes back", b.state === 2 && b.kind === 1 && b.vaultBump === 3 && b.vault === k("v") && b.feeVault === null && b.base === 4_120_320n && b.statementHash === H("s") && b.winner === k("w") && b.awardIndex === 4
+    && b.refundOwner === k("r") && b.receipts === 3 && b.contributed === 12345n && !b.v1);
+  const old = M.decodeBounty(encodeBounty({ v1: true, state: 1, config: k("c"), sponsor: k("s"), expiry: 5, statementHash: H("s"), envHash: H("e") }));
+  check("a superseded program's bounty (448 bytes, \"LPMBNTY1\") still decodes, marked v1, with no receipts", old?.v1 === true && old.receipts === 0 && old.contributed === 0n && old.sponsor === k("s"));
+  const rc = encodeReceipt({ bounty: k("b"), contributor: k("u"), amount: 777n }), rd = M.decodeReceipt(rc, k("r"));
+  check("receipt layout: 80 bytes, magic \"LPMRCPT1\" (u64 0x31545043524d504c), bounty at 8, contributor at 40, amount at 72", rc.length === 80 && Buffer.from(rc).readBigUInt64LE(0) === 0x31545043524d504cn
+    && rd.bounty === k("b") && rd.contributor === k("u") && rd.amount === 777n && rd.address === k("r") && M.decodeReceipt(bytes) === null);
+  check("receiptFilters: by size, bounty at 8, contributor at 40", JSON.stringify(M.receiptFilters({ bounty: k("b"), contributor: k("u") })) === JSON.stringify([{ dataSize: 80 }, { memcmp: { offset: 8, bytes: k("b") } }, { memcmp: { offset: 40, bytes: k("u") } }]));
+  // the fund and refund builders, from a bounty's record
+  const ob = { ...b, state: M.OPEN, kind: M.SOL, config: k("c") };
+  const f1 = M.contribute({ market: k("p"), bounty: k("b"), b: ob, contributor: k("u"), receipt: k("r"), amount: 5n });
+  const f2 = M.contribute({ market: k("p"), bounty: k("b"), b: ob, contributor: k("u"), receipt: k("r"), existing: true, amount: 5n });
+  check("contribute(): a first contribution makes the receipt's account (80 bytes, the market's), a later one reuses it", f1.pre.length === 1 && f1.pre[0].programId === M.SYSTEM && Buffer.from(f1.pre[0].data).readBigUInt64LE(12) === 80n
+    && Buffer.from(f1.pre[0].data).readBigUInt64LE(4) === BigInt(M.RECEIPT_RENT) && M.b58encode(f1.pre[0].data.subarray(20, 52)) === k("p") && f2.pre.length === 0 && f1.ix.keys[2].pubkey === k("r") && f1.ix.keys[0].isSigner && f1.ix.keys[0].isWritable);
+  const fl = M.contribute({ market: k("p"), bounty: k("b"), b: { ...b, state: M.OPEN }, contributor: k("u"), receipt: k("r"), existing: true, amount: 5n, mint: k("m") });
+  check("contribute() ($LEAN): from the contributor's associated token account into the recorded vault", fl.ix.keys.length === 8 && fl.ix.keys[4].pubkey === M.ataAddress(k("u"), k("m")) && fl.ix.keys[5].pubkey === k("v") && !fl.ix.keys[0].isWritable);
+  const r1 = M.refundContribution({ market: k("p"), bounty: k("b"), b: { ...b, state: M.REFUNDING }, r: rd, mint: k("m"), payer: k("crank") });
+  check("refundContribution() ($LEAN): the contributor's associated token account is made first, then eight accounts", r1.pre.length === 1 && r1.pre[0].programId === M.ATA && r1.pre[0].data[0] === 1 && r1.ix.keys.length === 8
+    && r1.ix.keys[3].pubkey === M.ataAddress(k("u"), k("m")) && r1.ix.keys[5].pubkey === M.createProgramAddress([Buffer.from("vlt1"), M.key(k("b")), [3]], k("p")));
+  const r2 = M.refundContribution({ market: k("p"), bounty: k("b"), b: { ...b, state: M.PAID }, r: rd, mint: k("m"), payer: k("crank") });
+  check("refundContribution(): a paid bounty's receipt is closed with three accounts whatever the kind", r2.pre.length === 0 && r2.ix.keys.length === 3 && r2.ix.keys.every((x) => x.isWritable && !x.isSigner));
+  check("refund() ($LEAN): into the associated token account of the refund owner", M.refund(k("p"), k("b"), b, k("m")).keys[2].pubkey === M.ataAddress(k("r"), k("m")));
+  check("refundDue: REFUNDING and PAID at once, OPEN from expiry + grace, AWARDED never", M.refundDue({ state: 3 }, 0) && M.refundDue({ state: 4 }, 0) && !M.refundDue({ state: 1, expiry: 10, grace: 5 }, 14) && M.refundDue({ state: 1, expiry: 10, grace: 5 }, 15) && !M.refundDue({ state: 2, expiry: 10, grace: 5 }, 99));
+  check("vaultParts: the sponsor's part is what the escrow holds above the receipts' total", (({ total, contributed, sponsor }) => total === 100n && contributed === 30n && sponsor === 70n)(M.vaultParts(100n, { contributed: 30n })) && M.vaultParts(10n, { contributed: 30n }).sponsor === 0n);
+  const sw = M.sweep({ treasury: k("t"), tconfig: k("tc"), auth: k("au"), from: k("x"), leanAcct: k("la"), leanMint: k("m") });
+  check("treasury Sweep: tag 4, six accounts, from and the treasury's $LEAN account writable", sw.data.length === 1 && sw.data[0] === 4 && sw.keys.length === 6 && sw.keys[2].isWritable && sw.keys[3].isWritable && M.decodeTreasuryIx(sw.data, sw.keys.map((x) => x.pubkey)).name === "Sweep");
+  const cfg = encodeConfig({ admin: k("a"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 60, grace: 3600, minSol: 10_000_000, minLean: 5, term: 86400 });
+  check("config layout: 224 bytes, magic \"LPMCONF2\", min_sol at 200, min_lean at 208, term at 216", cfg.length === 224 && Buffer.from(cfg).readBigUInt64LE(0) === 0x32464e4f434d504cn && M.decodeConfig(cfg).checker === k("k") && M.decodeConfig(cfg).grace === 3600
+    && M.decodeConfig(cfg).minSol === 10_000_000n && M.decodeConfig(cfg).minLean === 5n && M.decodeConfig(cfg).term === 86400 && M.decodeConfig(encodeConfig({ v1: true, admin: k("a"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 60, grace: 3600 })).v1 === true);
+  check("rent: bounty 4,120,320, receipt 1,447,680, config 2,449,920, treasury 3,229,440", M.BOUNTY_RENT === 4_120_320 && M.rent(464) === 4_120_320n && M.RECEIPT_RENT === 1_447_680 && M.rent(80) === 1_447_680n && M.rent(224) === 2_449_920n && M.rent(336) === 3_229_440n);
   const pend = encodeConfig({ admin: k("a"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 60, grace: 3600, nextChecker: k("k2"), nextFrom: 1000 });
   check("checkerAt: a pending checker takes over at next_from", M.checkerAt(M.decodeConfig(pend), 999) === k("k") && M.checkerAt(M.decodeConfig(pend), 1000) === k("k2"));
   const arch = Buffer.from("archive bytes"), c = M.hex(M.commitment(k("b"), k("y"), H(arch)));
@@ -364,11 +410,92 @@ try {
   } finally { f.stop(); }
 }
 
+// ------------------------------------------------------------------ open vaults (§10): the indexer's view, the crank end to end
+{
+  const { setAccount, addTx } = await import("./world.mjs");
+  const W = await buildWorld(), T = W.T, SOLN = 1_000_000_000n, grace = 604800;
+  const st = { programId: W.pk.zero.meta.program ?? null, buildHash: W.pk.zero.buildHash ?? null, statementHash: W.pk.zero.statementHash, envHash: "e".repeat(64) };
+  // a canonical vault of the "zero" statement, past expiry + grace, with the sponsor's 1 SOL and two receipts (1 and 2 SOL)
+  const can = M.canonicalBounty({ market: W.market, config: W.config, kind: 0, ...st }), u1 = addr("contributor-1"), u2 = addr("contributor-2"), r1 = addr("receipt-1"), r2 = addr("receipt-2");
+  const tconfig = M.decodeConfig(W.w.accounts.get(W.config).data).feeVault;
+  const vaultImage = (f) => encodeBounty({ config: W.config, sponsor: W.sponsor, feeVault: tconfig, expiry: T - grace - 100, grace, delay: 172800, ...st, receipts: 2, contributed: 3n * SOLN, ...f });
+  addTx(W.w, { ixs: M.postCanonical({ market: W.market, sponsor: W.sponsor, config: W.config, kind: 0, ...st }).ixs, payer: W.sponsor, time: T - grace - 100 - 86400 });
+  for (const [u, r, n] of [[u1, r1, 1n], [u2, r2, 2n]]) {
+    addTx(W.w, { ixs: [M.contributeSol({ market: W.market, contributor: u, bounty: can.address, receipt: r, config: W.config, amount: n * SOLN })], payer: u, time: T - grace - 100 - 3600 });
+    setAccount(W.w, r, { owner: W.market, lamports: M.RECEIPT_RENT, data: encodeReceipt({ bounty: can.address, contributor: u, amount: n * SOLN }) });
+  }
+  setAccount(W.w, can.address, { owner: W.market, lamports: BigInt(M.BOUNTY_RENT) + 4n * SOLN, data: vaultImage({}) });
+  // an open vault with one receipt, and a paid one whose receipt is still to be closed
+  const live = addr("vault-live"), paid = addr("vault-paid"), r3 = addr("receipt-3"), r4 = addr("receipt-4");
+  setAccount(W.w, live, { owner: W.market, lamports: BigInt(M.BOUNTY_RENT) + 7n * SOLN, data: vaultImage({ expiry: T + 86400, receipts: 1, contributed: 2n * SOLN, statementHash: H("live") }) });
+  setAccount(W.w, r3, { owner: W.market, lamports: M.RECEIPT_RENT, data: encodeReceipt({ bounty: live, contributor: u1, amount: 2n * SOLN }) });
+  setAccount(W.w, paid, { owner: W.market, lamports: BigInt(M.BOUNTY_RENT), data: vaultImage({ state: M.PAID, receipts: 1, contributed: 0n, statementHash: H("paid"), winner: addr("w") }) });
+  setAccount(W.w, r4, { owner: W.market, lamports: M.RECEIPT_RENT, data: encodeReceipt({ bounty: paid, contributor: u2, amount: 9n * SOLN }) });
+  // a superseded market program with one open bounty of its own config
+  const oldM = addr("market-v1"), oldC = addr("config-v1"), oldB = addr("bounty-v1");
+  setAccount(W.w, oldC, { owner: oldM, lamports: 2_282_880, data: encodeConfig({ v1: true, admin: W.admin, checker: W.ck.key.publicKey, feeVault: tconfig, leanMint: W.leanMint, delay: 60, grace: 900 }) });
+  setAccount(W.w, oldB, { owner: oldM, lamports: 4_008_960 + 5e8, data: encodeBounty({ v1: true, config: oldC, sponsor: W.sponsor, feeVault: tconfig, base: 4_008_960, expiry: T + 86400, grace: 900, delay: 60, statementHash: H("old"), envHash: "e".repeat(64) }) });
+  const env = { MARKET_SUPERSEDED: `${oldM}:${oldC}` };
+  const a = await boot({ port: 18470, world: W, env });
+  try {
+    const v = (await api(a, `/api/bounties/${can.address}`)).json;
+    check("vault: total, the receipts' total and the sponsor's part; canonical; its receipts listed", v.reward === "4000000000" && v.contributed === "3000000000" && v.sponsor_part === "1000000000" && v.receipts === 2 && v.canonical === true
+      && v.receipt_list.length === 2 && v.receipt_list.some((r) => r.address === r1 && r.contributor === u1 && r.amount === "1000000000") && v.refund_at === T - 100 && v.chain_state === "open" && v.market === W.market && !v.superseded, JSON.stringify({ ...v, statement: 0, events: 0 }).slice(0, 600));
+    check("vault: its Contribute events carry contributor, receipt and amount", v.events.filter((e) => e.name === "Contribute").length === 2 && v.events.some((e) => e.name === "Contribute" && e.contributor === u2 && e.receipt === r2 && e.amount === "2000000000"));
+    const lv = (await api(a, `/api/bounties/${live}`)).json, pv = (await api(a, `/api/bounties/${paid}`)).json;
+    check("vault: a keypair's bounty is not canonical; a paid one is closed, chain state paid, its receipt still listed", lv.canonical === false && lv.state === "open" && lv.sponsor_part === "5000000000" && pv.state === "closed" && pv.chain_state === "paid" && pv.receipts === 1 && pv.sponsor_part === null);
+    const mine = (await api(a, `/api/receipts?wallet=${u1}`)).json.receipts;
+    check("receipts of a wallet: each with its bounty, amount and whether it can be refunded now", mine.length === 2 && mine.find((r) => r.address === r1).refundable === true && mine.find((r) => r.address === r3).refundable === false && mine.find((r) => r.address === r3).refund_at === T + 86400 + grace
+      && (await api(a, "/api/receipts?wallet=nope")).status === 400);
+    const wl = (await api(a, `/api/bounties?wallet=${u2}`)).json.bounties;
+    check("bounties of a wallet include those it funded, with its receipts", wl.length === 2 && wl.every((b) => b.mine.receipts.length === 1 && !b.mine.sponsor));
+    const cfg = (await api(a, "/api/config")).json;
+    check("config: the minimums and the term; the market by cluster (none on mainnet until it is deployed there); the superseded program", cfg.min_sol === "0" && cfg.term === 7776000 && cfg.markets.devnet.market_program === W.market
+      && cfg.markets["mainnet-beta"] === null && cfg.superseded.length === 1 && cfg.superseded[0].market_program === oldM);
+    const all = (await api(a, "/api/bounties")).json.bounties, ob = all.find((b) => b.address === oldB);
+    check("a superseded program's bounty is read, marked, and listed last", ob?.superseded === true && ob.market === oldM && ob.state === "open" && ob.reward === "500000000" && ob.receipts === 0 && all.at(-1).address === oldB);
+    const rpc = (body) => api(a, "/api/rpc", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const user = keyOf("user"), sendTx = async (ixs) => (await rpc({ jsonrpc: "2.0", id: 1, method: "sendTransaction", params: [buildTransaction(ixs, user.publicKey, addr("blockhash"), [user]).bytes.toString("base64"), { encoding: "base64" }] })).json;
+    check("relay: nothing but Release and Refund goes to a superseded program", !!(await sendTx([M.submit({ market: oldM, prover: user.publicKey, bounty: oldB, payee: user.publicKey, commitment: "a".repeat(64) })])).error
+      && !!(await sendTx([M.refundSol({ market: oldM, bounty: oldB, sponsor: W.sponsor })])).result);
+    const sendTx2 = async (ixs, signers = [user]) => (await rpc({ jsonrpc: "2.0", id: 1, method: "sendTransaction", params: [buildTransaction(ixs, user.publicKey, addr("blockhash"), [user, ...signers.filter((x) => x !== user)]).bytes.toString("base64"), { encoding: "base64" }] })).json;
+    const transfer = (to, n) => M.transfer({ from: user.publicKey, to, lamports: n });
+  // open vaults (§10): a contribution with its receipt's account, a canonical vault's Post, a receipt's refund
+    const rcp = keyOf("new-receipt"), fundIx = M.contribute({ market: W.market, bounty: live, b: { kind: M.SOL, config: W.config }, contributor: user.publicKey, receipt: rcp.publicKey, amount: 5 });
+    check("relay: a Contribute with its receipt's account (80 bytes, the market's) is sent", !!(await sendTx2([...fundIx.pre, fundIx.ix], [user, rcp])).result);
+    check("relay: an 80-byte account of the market's with no Contribute that fills it is refused", !!(await sendTx2([...fundIx.pre, M.submit({ market: W.market, prover: user.publicKey, bounty: live, payee: user.publicKey, commitment: "a".repeat(64) })], [user, rcp])).error);
+    const big = { ...fundIx.pre[0], data: (() => { const d = Buffer.from(fundIx.pre[0].data); d.writeBigUInt64LE(81n, 12); return d; })() };
+    check("relay: a receipt's account of another size is refused", !!(await sendTx2([big, fundIx.ix], [user, rcp])).error);
+    const pc = M.postCanonical({ market: W.market, sponsor: user.publicKey, config: W.config, kind: 0, statementHash: "d".repeat(64), envHash: "c".repeat(64) });
+    check("relay: a canonical vault's Post (rent to its address, Post, the poster's stake) is sent", !!(await sendTx2([...pc.ixs, transfer(pc.bounty, 1e8)])).result);
+    check("relay: a RefundContribution is sent", !!(await sendTx2([M.refundContributionSol({ market: W.market, bounty: live, receipt: rcp.publicKey, contributor: user.publicKey })])).result);
+    const pd = (await api(a, `/api/programs`)).json;
+    check("the directory still answers with the vault fields in its bounties", Array.isArray(pd.programs));
+  } finally { a.stop(); }
+  // the crank, end to end on the fixture chain: receipts first, the sponsor's part, then the close
+  const { writeFileSync, mkdtempSync } = await import("node:fs"), os = await import("node:os"), pathM = await import("node:path");
+  const kf = pathM.join(mkdtempSync(pathM.join(process.env.SCRATCH || os.tmpdir(), "lpm-key-")), "crank.json");
+  writeFileSync(kf, JSON.stringify([...createHash("sha256").update("crank-seed").digest(), ...Buffer.alloc(32)]), { mode: 0o600 });
+  Object.assign(W.w, { apply: true, market: W.market, configAddr: W.config, sent: [] });
+  const b = await boot({ port: 18472, world: W, env: { ...env, CRANK_KEY: kf, RELEASE_EVERY: "1" } });
+  try {
+    for (let i = 0; i < 100 && (W.w.accounts.has(can.address) || W.w.accounts.has(paid)); i++) await sleep(200);
+    const sentNames = W.w.txs.slice(-W.w.sent.length).flatMap((t) => t.tx.transaction.message.instructions.map((ix) => ({ p: t.keys[ix.programIdIndex], d: M.decodeIx(M.b58decode(ix.data), ix.accounts.map((k) => t.keys[k])) })).filter((x) => x.p === W.market).map((x) => `${x.d.name}:${x.d.accounts.bounty === can.address ? "can" : x.d.accounts.bounty === paid ? "paid" : "other"}`));
+    check("crank: the expired vault's two receipts are refunded, then the sponsor's Refund, which closes it with no receipt left: the account is gone", !W.w.accounts.has(can.address) && !W.w.accounts.has(r1) && !W.w.accounts.has(r2)
+      && sentNames.filter((n) => n === "RefundContribution:can").length === 2 && sentNames.filter((n) => n === "Refund:can").length >= 1 && sentNames.indexOf("Refund:can") > sentNames.lastIndexOf("RefundContribution:can"), sentNames.join(" "));
+    check("crank: the paid vault's receipt is closed and then the vault", !W.w.accounts.has(r4) && !W.w.accounts.has(paid) && sentNames.includes("RefundContribution:paid") && sentNames.indexOf("Refund:paid") > sentNames.indexOf("RefundContribution:paid"), sentNames.join(" "));
+    check("crank: the open vault and its receipt are left alone", W.w.accounts.has(live) && W.w.accounts.has(r3) && !sentNames.includes("RefundContribution:other") && !sentNames.includes("Refund:other"));
+    await sleep(1500);
+    const gone = (await api(b, `/api/bounties/${can.address}`)).json;
+    check("indexer: the refunded vault is closed (refunded), no receipts left", gone.state === "closed" && gone.closed?.how === "refunded" && gone.chain_state === null && gone.receipts === 0 && gone.receipt_list.length === 0, JSON.stringify(gone.closed));
+  } finally { b.stop(); }
+}
+
 // ------------------------------------------------------------------ the cranks
 {
   const W = await buildWorld();
   const S = { bounties: new Map(), config: M.decodeConfig(W.w.accounts.get(W.config).data), treasury: null };
-  for (const [a, x] of W.w.accounts) if (x.owner === W.market && x.data.length === 448) S.bounties.set(a, { address: a, live: true, account: JSON.parse(JSON.stringify(M.decodeBounty(x.data, a), (_, v) => (typeof v === "bigint" ? v.toString() : v))) });
+  for (const [a, x] of W.w.accounts) if (x.owner === W.market && x.data.length === M.BOUNTY_SIZE) S.bounties.set(a, { address: a, live: true, account: JSON.parse(JSON.stringify(M.decodeBounty(x.data, a), (_, v) => (typeof v === "bigint" ? v.toString() : v))) });
   const amm = S.bounties.get(W.B.amm).account;
   check("release crank: nothing due inside the veto window", (await dueReleases({ S, M, MARKET: W.market })).length === 0);
   amm.awardTime -= amm.delay;
@@ -376,6 +503,39 @@ try {
   const key = keyOf("cranker"), tx = buildTransaction([due[0].ix], key.publicKey, addr("bh"), [key]);
   check("release crank: the due Release names bounty, winner, fee vault, sponsor; its transaction is signed", due.length === 1 && due[0].ix.keys.map((k) => k.pubkey).join() === [W.B.amm, amm.winner, amm.feeVault, amm.sponsor].join()
     && verify58(key.publicKey, tx.message, tx.bytes.subarray(1, 65)));
+  // ---- what anyone may send once a bounty ends (§10): receipts, the sponsor's refund, the close ----
+  {
+    const T = Math.floor(Date.now() / 1000), mint = S.config.leanMint, plain = (x) => JSON.parse(JSON.stringify(x, (_, v) => (typeof v === "bigint" ? v.toString() : v)));
+    const mk = (name, f, receipts = []) => ({ address: addr(name), live: true, market: W.market, receipts: receipts.map(([who, amount]) => ({ address: addr(`${name}-receipt-${who}`), bounty: addr(name), contributor: addr(who), amount: String(amount) })),
+      account: plain(M.decodeBounty(encodeBounty({ config: W.config, sponsor: addr("sp"), expiry: T - 1000, grace: 100, delay: 50, statementHash: H("s"), envHash: H("e"), receipts: receipts.length,
+        contributed: receipts.reduce((n, r) => n + BigInt(r[1]), 0n), ...f }), addr(name))) });
+    const world = (...bs) => ({ S: { bounties: new Map(bs.map((b) => [b.address, b])), config: S.config }, M, MARKET: W.market });
+    const names = (l) => l.map((w) => `${w.what}:${w.ixs.map((i) => (i.programId === M.ATA ? "ata" : i.data[0])).join("+")}:${w.ixs.at(-1).keys.length}`).join(" ");
+    const crank = addr("crank");
+    const open = mk("v-open", { expiry: T + 1000 }, [["u1", 5]]);
+    check("crank: an open, unexpired vault with receipts: nothing to send", dueWork(world(open), new Map(), crank).length === 0);
+    const expired = mk("v-expired", {}, [["u1", 5], ["u2", 7]]), ew = dueWork(world(expired), new Map(), crank);
+    check("crank: past expiry + grace, each receipt's RefundContribution (bounty, receipt, contributor) and the sponsor's Refund", names(ew) === "receipt:9:3 receipt:9:3 refund:7:2"
+      && ew[0].ixs[0].keys.map((k) => k.pubkey).join() === [addr("v-expired"), addr("v-expired-receipt-u1"), addr("u1")].join() && ew[2].ixs[0].keys[1].pubkey === addr("sp") && !ew[2].ixs[0].keys[1].isSigner);
+    check("crank: inside the grace period nothing is refunded", dueWork(world(mk("v-grace", { expiry: T - 50, grace: 100 }, [["u1", 5]])), new Map(), crank).length === 0);
+    const refunding = mk("v-refunding", { state: M.REFUNDING }, [["u1", 5]]);
+    check("crank: a refunding vault with a receipt left: the receipt, not yet the close", names(dueWork(world(refunding), new Map(), crank)) === "receipt:9:3");
+    check("crank: a refunding vault with no receipt left: the Refund that closes it", names(dueWork(world(mk("v-done", { state: M.REFUNDING })), new Map(), crank)) === "refund:7:2");
+    const paid = mk("v-paid", { state: M.PAID, kind: M.LEAN, vault: addr("vault-x"), vaultBump: 250 }, [["u1", 5]]); paid.account.contributed = "0";
+    check("crank: a paid $LEAN vault's receipt is closed with three accounts (its rent back), no token account made", names(dueWork(world(paid), new Map(), crank)) === "receipt:9:3");
+    const lean = mk("v-lean", { kind: M.LEAN, vault: addr("vault-y"), vaultBump: 251, refundOwner: addr("ro") }, [["u1", 5]]), lw = dueWork(world(lean), new Map(), crank);
+    check("crank: an expired $LEAN vault: the contributor's and the refund owner's associated token accounts are made first, by the crank", names(lw) === "receipt:ata+9:8 refund:ata+7:7"
+      && lw[0].ixs[0].keys[0].pubkey === crank && lw[0].ixs[0].keys[2].pubkey === addr("u1") && lw[0].ixs[1].keys[3].pubkey === M.ataAddress(addr("u1"), mint)
+      && lw[1].ixs[0].keys[2].pubkey === addr("ro") && lw[1].ixs[1].keys[2].pubkey === M.ataAddress(addr("ro"), mint) && lw[1].ixs[1].keys[3].pubkey === addr("vault-y"));
+    const awarded = mk("v-awarded", { state: M.AWARDED, winner: addr("w"), feeVault: addr("fv"), awardTime: T - 10, delay: 50 }, [["u1", 5]]);
+    check("crank: an awarded vault inside its veto window: nothing, whatever its expiry; after it: the Release, never a refund", dueWork(world(awarded), new Map(), crank).length === 0
+      && names(dueWork(world(awarded), new Map(), crank, { t: T + 41 })) === "release:6:4");
+    const tried = new Map([[addr("v-expired-receipt-u1"), Date.now()]]);
+    check("crank: what was sent in the last two minutes is left out; at most `most` a pass", names(dueWork(world(expired), tried, crank)) === "receipt:9:3 refund:7:2" && dueWork(world(expired), new Map(), crank, { most: 1 }).length === 1);
+    const v1 = mk("v-old", { v1: true, kind: M.LEAN, vault: addr("vault-o"), refundOwner: addr("the-refund-account") }); v1.market = addr("old-market");
+    const ow = dueWork({ ...world(v1), MARKET: W.market }, new Map(), crank);
+    check("crank: a superseded program's expired bounty is refunded by its own program, into its recorded refund account", ow.length === 1 && ow[0].ixs.length === 1 && ow[0].ixs[0].programId === addr("old-market") && ow[0].ixs[0].keys[2].pubkey === addr("the-refund-account"));
+  }
   const { startFakeRpc } = await import("./fake-rpc.mjs");
   const rpcS = await startFakeRpc(W.w), { rpcClient } = await import("../chain.mjs");
   const t = M.decodeTreasury(W.w.accounts.get(W.tconfig).data);

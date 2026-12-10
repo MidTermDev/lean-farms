@@ -205,9 +205,9 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000), { farm = fal
       ...(hostile === "adapter" && name === "farmP5" && { adapter: "b".repeat(64) }), ...(hostile === "source" && { level: "source" }), ...(hostile === "nolevel" && name === "farmP1" && { level: null }), ...(hostile === "superseded" && { standard: "farm-safety-v0", level: "source" }) }),
     ...(hostile === "trivial" && name === "farmP4" && { flags: ["TRIVIAL"] }), ...(hostile === "model" && name === "farmP2" && { flags: ["MODEL_LEVEL"] }), t: preflightT }) });
 
-  const post = (name, { kind = M.SOL, sp = sponsor, time, reward, refundTo, vault, bump = 0, expiry }) => {
+  const post = (name, { kind = M.SOL, sp = sponsor, time, reward, refundOwner, vault, bump = 0, expiry }) => {
     const b = B[name], p = pk[name];
-    const ixs = [createAccount(sp, b, rentB, M.BOUNTY_SIZE, market), M.post({ market: market, kind, sponsor: sp, bounty: b, config, refundTo, vault, vaultAuth: kind === M.LEAN ? addr("vault-auth") : undefined,
+    const ixs = [createAccount(sp, b, rentB, M.BOUNTY_SIZE, market), M.post({ market: market, kind, sponsor: sp, bounty: b, config, refundOwner, vault, vaultAuth: kind === M.LEAN ? addr("vault-auth") : undefined,
       bump, expiry, programId: p.meta.program, buildHash: p.buildHash, statementHash: p.statementHash, envHash: ENV_HASH })];
     if (kind === M.SOL) ixs.push(transfer(sp, b, reward));
     return addTx(w, { ixs, payer: sp, time });
@@ -235,7 +235,7 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000), { farm = fal
   post("deposit", { time: T - 6 * 86400, reward: 1n * SOL, expiry: T + 5 * 86400 });
   post("amm", { sp: sponsor2, time: T - 5 * 86400, reward: 10n * SOL, expiry: T + 10 * 86400 });
   post("counter", { time: T - 2 * 86400, reward: 25n * SOL / 10n, expiry: T + 20 * 86400 });
-  post("vault", { kind: M.LEAN, sp: tadmin, time: T - 86400, refundTo: leanAcct, vault: addr("vault-2"), bump: 254, expiry: T + 60 * 86400 });
+  post("vault", { kind: M.LEAN, sp: tadmin, time: T - 86400, refundOwner: M.treasuryAuth(tconfig, treasury)[0], vault: addr("vault-2"), bump: 254, expiry: T + 60 * 86400 });
   addTx(w, { ixs: [M.fund({ treasury, admin: tadmin, tconfig, auth: addr("treasury-auth"), leanAcct, bounty: B.vault, vault: addr("vault-2"), leanMint, amount: 250_000n * LEANU })],
     payer: tadmin, time: T - 86400 + 30, tokens: { [leanAcct]: [1_400_000n * LEANU, 1_150_000n * LEANU], [addr("vault-2")]: [0, 250_000n * LEANU] } });
   addTx(w, { ixs: [transfer(addr("fan"), B.counter, SOL / 2n)], payer: addr("fan"), time: T - 86400 + 600 });
@@ -266,7 +266,7 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000), { farm = fal
   const acct = (name, f, lamports) => setAccount(w, B[name], { owner: market, lamports, data: encodeBounty({ config, sponsor, base: rentB, grace, delay, envHash: ENV_HASH,
     statementHash: pk[name].statementHash, buildHash: pk[name].buildHash, programId: pk[name].meta.program, ...f }) });
   acct("counter", { expiry: T + 20 * 86400, submissions: 3 }, BigInt(rentB) + 3n * SOL);
-  acct("vault", { kind: M.LEAN, sponsor: tadmin, refundTo: leanAcct, vault: addr("vault-2"), vaultBump: 254, feeVault: null, expiry: T + 60 * 86400 }, rentB);
+  acct("vault", { kind: M.LEAN, sponsor: tadmin, refundOwner: M.treasuryAuth(tconfig, treasury)[0], vault: addr("vault-2"), vaultBump: 254, feeVault: null, expiry: T + 60 * 86400 }, rentB);
   setAccount(w, addr("vault-2"), { owner: M.TOKEN_2022, lamports: 2_074_080, data: tokenAccount(leanMint, addr("vault-auth"), 250_000n * LEANU) });
   const a0 = subs["amm:0"];
   acct("amm", { sponsor: sponsor2, expiry: T + 10 * 86400, submissions: 2, state: M.AWARDED, winner: a0.payee, commitment: a0.commitment, verdictHash: ammRec.hash, awardTime: T - 30 * 60, awardIndex: 0, feeVault: tconfig }, BigInt(rentB) + 10n * SOL);

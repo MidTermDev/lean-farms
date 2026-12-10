@@ -261,6 +261,17 @@ export function createDirectory(ctx) {
     if (calls.some((c) => c.frozen === "unknown" || c.frozen === "closed")) warnings.push("names_program_of_unknown_state");
     if (t.adapters_differ) warnings.push("slots_with_different_adapters");
     const open = bounties.filter((b) => b.state === "open");
+    // the vaults of each slot of the standard in force (§10): this program's open bounties whose statement the
+    // checker's preflight tagged with the slot, the canonical one first, then the larger; a superseded market
+    // program's bounties are left out (nothing new is funded there)
+    const slot_vaults = Object.fromEntries(slotNames.map((n) => [n, []]));
+    if (ctx.standard) for (const b of open) {
+      if (b.superseded) continue;
+      const st = ctx.statements.get(b.statement_hash), pfr = st?.preflight ? ctx.recordBy.get(st.preflight) : null, pf = pfr ? textOf(pfr) : null;
+      if (!pf || pf.result !== "ok" || pf.standard !== ctx.standard.id || !slot_vaults[pf.slot]) continue;
+      slot_vaults[pf.slot].push({ address: b.address, kind: b.kind, reward: b.reward, canonical: !!b.canonical, receipts: b.receipts ?? 0, expiry: b.expiry, refund_at: b.refund_at ?? null, statement_hash: b.statement_hash, level: pf.level ?? null });
+    }
+    for (const l of Object.values(slot_vaults)) l.sort((x, y) => (x.canonical !== y.canonical ? (x.canonical ? -1 : 1) : BigInt(y.reward || 0) > BigInt(x.reward || 0) ? 1 : -1));
     const sum = (kind) => open.filter((b) => b.kind === kind).reduce((n, b) => n + BigInt(b.reward || 0), 0n).toString();
     const s = sets.get(key) || {};
     return {
@@ -272,7 +283,8 @@ export function createDirectory(ctx) {
       depends: f ? { cpi: f.scan ? f.scan.cpi : null, calls, mints: named } : null, warnings, adapter: t.adapter, adapters_differ: t.adapters_differ,
       tier: t.tier, tier_rank: t.rank, slots: Object.fromEntries(slotNames.map((n) => [n, t.slots[n] ? { level: t.slots[n], ...(({ statement_hash, record, bounty }) => ({ statement_hash, record, bounty }))(properties.find((x) => x.counts && x.slot === n && x.subject === t.slots[n])) } : null])),
       counts: { ...t.counts, properties: properties.filter((x) => !x.superseded).length, superseded: properties.filter((x) => x.superseded).length }, open_bounties: open.length, escrow: { sol: sum("sol"), lean: sum("lean") },
-      properties, bounties: bounties.map((b) => ({ address: b.address, state: b.state, kind: b.kind, reward: b.reward, title: b.statement?.title ?? null, subject: b.statement?.subject ?? null, expiry: b.expiry })),
+      properties, slot_vaults, bounties: bounties.map((b) => ({ address: b.address, state: b.state, kind: b.kind, reward: b.reward, title: b.statement?.title ?? null, subject: b.statement?.subject ?? null, expiry: b.expiry,
+        canonical: !!b.canonical, receipts: b.receipts ?? 0, superseded: !!b.superseded })),
     };
   }
 
@@ -290,7 +302,7 @@ export function createDirectory(ctx) {
   const meta = () => ({ cluster: ctx.cluster, clusters: CLUSTERS.filter((c) => ctx.rpcs[c]), standard: ctx.standard, read_every: Math.round(refreshMs / 1000) });
   function list() {
     const all = ctx.bounties();
-    const rows = shown().map((p) => derive(p, all)).sort(compareRows).map(({ properties, bounties, builds: _b, depends: _d, ...row }) => row);
+    const rows = shown().map((p) => derive(p, all)).sort(compareRows).map(({ properties, bounties, slot_vaults: _v, builds: _b, depends: _d, ...row }) => row);
     return { programs: rows, ...meta() };
   }
   /** One program by address (and cluster, when it is listed on both). */

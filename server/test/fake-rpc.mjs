@@ -3,10 +3,11 @@
 import http from "node:http";
 import { createHash } from "node:crypto";
 import * as M from "../../web/src/market.js";
-import { encodeBounty, encodeConfig, encodeTreasury } from "./encode.mjs";
+import { encodeBounty, encodeConfig, encodeTreasury, encodeReceipt } from "./encode.mjs";
 
-/** With w.apply (the demo), a sent transaction's market Post and Submit take effect: the bounty account is made or its
- * counter moves, and the transaction (with Submit's log) is kept for getTransaction. Signatures are not checked. */
+/** With w.apply (the demo, the crank's test), a sent transaction's market Post, Submit, Contribute, Release, Refund and
+ * RefundContribution take effect as the program's rules have it (DESIGN.md §10): the bounty account is made or its
+ * counter moves, receipts come and go, and the transaction (with Submit's log) is kept for getTransaction. Signatures are not checked. */
 function applySent(w, b64, sig) {
   const b = Buffer.from(b64, "base64");
   let o = 0;
@@ -28,8 +29,40 @@ function applySent(w, b64, sig) {
     if (d?.name === "Post") {
       const c = M.decodeConfig(cfg.data);
       w.accounts.set(ak[1], { owner: w.market, lamports: BigInt(M.BOUNTY_RENT), data: Buffer.from(encodeBounty({ kind: d.kind, vaultBump: d.bump, config: ak[2], sponsor: ak[0],
-        refundTo: d.kind === M.LEAN ? ak[3] : ak[0], vault: d.kind === M.LEAN ? ak[4] : null, feeVault: d.kind === M.LEAN ? null : c.feeVault, expiry: d.expiry, grace: c.grace, delay: c.delay,
+        refundOwner: d.kind === M.LEAN ? ak[4] : ak[0], vault: d.kind === M.LEAN ? ak[5] : null, feeVault: d.kind === M.LEAN ? null : c.feeVault, expiry: d.expiry, grace: c.grace, delay: c.delay,
         programId: d.programId, buildHash: d.buildHash, statementHash: d.statementHash, envHash: d.envHash })) });
+    }
+    if (d?.name === "Contribute") {
+      // the receipt is made or topped up, the bounty counts it (a SOL bounty's lamports rise by the amount)
+      const a = w.accounts.get(ak[1]), bb = M.decodeBounty(a.data), old = w.accounts.get(ak[2]), r = old && M.decodeReceipt(old.data);
+      w.accounts.set(ak[2], { owner: w.market, lamports: BigInt(M.RECEIPT_RENT), data: Buffer.from(encodeReceipt({ bounty: ak[1], contributor: ak[0], amount: (r?.amount ?? 0n) + d.amount })) });
+      a.data = Buffer.from(encodeBounty({ ...bb, receipts: bb.receipts + (r ? 0 : 1), contributed: bb.contributed + d.amount }));
+      if (bb.kind === M.SOL) a.lamports += d.amount;
+    }
+    if (d?.name === "RefundContribution") {
+      // the receipt is gone and no longer counted; its amount leaves the escrow unless the bounty was paid out
+      const a = w.accounts.get(ak[0]), bb = M.decodeBounty(a.data), r = M.decodeReceipt(w.accounts.get(ak[1])?.data ?? []);
+      if (!r || !M.receiptDue(bb, t)) throw new Error("custom program error: 0x4");
+      const owed = bb.state === M.PAID ? 0n : r.amount;
+      w.accounts.delete(ak[1]);
+      a.data = Buffer.from(encodeBounty({ ...bb, receipts: bb.receipts - 1, contributed: bb.contributed - owed }));
+      if (bb.kind === M.SOL) a.lamports -= owed; else if (owed) { const v = w.accounts.get(bb.vault); v.data.writeBigUInt64LE(v.data.readBigUInt64LE(64) - owed, 64); }
+    }
+    if (d?.name === "Refund") {
+      // the sponsor's part leaves; an OPEN bounty becomes REFUNDING; with no receipt left the account is gone
+      const a = w.accounts.get(ak[0]), bb = M.decodeBounty(a.data);
+      if (!M.refundDue(bb, t)) throw new Error("custom program error: 0x4");
+      if (bb.receipts === 0) w.accounts.delete(ak[0]);
+      else {
+        a.data = Buffer.from(encodeBounty({ ...bb, state: bb.state === M.OPEN ? M.REFUNDING : bb.state }));
+        if (bb.kind === M.SOL) a.lamports = bb.base + bb.contributed; else { const v = w.accounts.get(bb.vault); v.data.writeBigUInt64LE(bb.contributed, 64); }
+      }
+    }
+    if (d?.name === "Release") {
+      const a = w.accounts.get(ak[0]), bb = M.decodeBounty(a.data);
+      if (bb.state !== M.AWARDED || t < bb.awardTime + bb.delay) throw new Error("custom program error: 0x4");
+      if (bb.receipts === 0) w.accounts.delete(ak[0]);
+      else { a.data = Buffer.from(encodeBounty({ ...bb, state: M.PAID, contributed: 0n })); a.lamports = bb.base; }
     }
     if (d?.name === "Submit") {
       const a = w.accounts.get(ak[1]), bb = M.decodeBounty(a.data);
