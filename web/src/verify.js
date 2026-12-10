@@ -34,7 +34,7 @@ const agree = (x, y) => x.every((a, i) => (a === null) === (y[i] === null) && (a
 
 /** A chain reader over nodes asked directly: read(addresses) → for each, { owner, lamports, data } or null. Every
  * node is asked; at least `min` (default 2) must answer, and all that answer must give the same owner, lamports and bytes for
- * every account (asked once more after `retryMs` if they differ: an account may have changed between two reads).
+ * every account (asked again after `retryMs`, then twice and three times that, if too few answer or they differ: public nodes limit bursts, and an account may have changed between two reads).
  * Otherwise it throws, and nothing is built: the check fails closed. `read.last`: { asked, answered } of the last read. */
 export function rpcReader(urls, fetchFn = fetch, { min = 2, retryMs = 1500 } = {}) {
   const list = [...new Set(urls || [])];
@@ -42,8 +42,8 @@ export function rpcReader(urls, fetchFn = fetch, { min = 2, retryMs = 1500 } = {
   const read = async (addresses) => {
     if (!list.length) fail('no node is configured for this page\'s own check of the chain');
     let why = '';
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (attempt) await sleep(retryMs);
+    for (let attempt = 0; attempt < 4; attempt++) { // public nodes limit bursts (429): wait longer each time
+      if (attempt) await sleep(retryMs * attempt);
       const got = await Promise.allSettled(list.map((u) => ask(u, addresses, fetchFn)));
       const ok = got.map((g, i) => ({ g, u: list[i] })).filter((x) => x.g.status === 'fulfilled');
       read.last = { asked: list.length, answered: ok.map((x) => x.u) };

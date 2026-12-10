@@ -321,7 +321,7 @@ put(fake, { sponsor: attacker, ...T });
   const lyingNode = (ks) => answer(ks.map((k) => (k === a ? fakeImage : chain.has(k) ? image(k) : null)));
   const two = V.rpcReader(["lying", "honest"], nodes((u, ks) => (u === "lying" ? lyingNode(ks) : honestNode(ks))), { retryMs: 1 });
   await refused("D1 one node shows a bounty that the other does not have: both are asked, they differ, nothing is built", V.fundTx({ read: two, pin, address: a, claim: { kind: "sol", statement_hash: X2.statementHash }, contributor: me, receipt: addr("r3"), amount: 10n ** 9n, now: NOW }), /different answers/);
-  check("D1 …every configured node was asked (twice: once more in case the account changed between the reads)", asked.filter((u) => u === "lying").length === 2 && asked.filter((u) => u === "honest").length === 2);
+  check("D1 …every configured node was asked (four times: again after growing waits in case the account changed or a node limited the burst)", asked.filter((u) => u === "lying").length === 4 && asked.filter((u) => u === "honest").length === 4);
   const agree = V.rpcReader(["n1", "n2"], nodes((u, ks) => honestNode(ks)));
   const f = await V.fundTx({ read: agree, pin, address: canonX, claim: apiView(canonX, X), contributor: me, receipt, amount: 10n ** 9n, now: NOW });
   check("two nodes that agree: built; the reader says who answered", f.ixs.length === 2 && agree.last.asked === 2 && agree.last.answered.length === 2);
