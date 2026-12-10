@@ -7,7 +7,7 @@
 // (default https://api.devnet.solana.com). The same steps set up a local validator (scripts/e2e.sh local).
 // Terms (environment): DELAY (60 s), GRACE (900 s), MAX_IN (lamports, 10,000,000), INTERVAL (60 s), POOL_SOL
 // (lamports, 500,000,000), POOL_LEAN (base units, 57,500,000,000: the mainnet pool's price), MIN_SOL (lamports,
-// 10,000,000) and MIN_LEAN (base units, 1,000,000): the least contribution, TERM (604,800 s): a canonical vault's life.
+// 10,000,000) and MIN_LEAN (base units, 1,000,000): the least contribution, VAULT_TERM (604,800 s): a canonical vault's life.
 // No dependencies: web/src/market.js builds the instructions; transactions are serialized here (legacy format).
 import { readFileSync, existsSync } from 'fs';
 import { createPrivateKey, sign } from 'crypto';
@@ -23,7 +23,7 @@ const ROLES = ['market', 'treasury', 'amm', 'mint', 'admin', 'checker', 'treasur
   'treasury-config', 'pool', 'lp-mint'];
 // devnet terms: veto window 60 s, grace 15 min; buyback at most 0.01 SOL a minute; a pool at mainnet's price
 const E = process.env, DELAY = Number(E.DELAY ?? 60), GRACE = Number(E.GRACE ?? 900), MAX_IN = Number(E.MAX_IN ?? 10_000_000);
-const MIN_SOL = BigInt(E.MIN_SOL ?? 10_000_000), MIN_LEAN = BigInt(E.MIN_LEAN ?? 1_000_000), TERM = Number(E.TERM ?? 604_800);
+const MIN_SOL = BigInt(E.MIN_SOL ?? 10_000_000), MIN_LEAN = BigInt(E.MIN_LEAN ?? 1_000_000), TERM = Number(E.VAULT_TERM ?? 604_800);
 const INTERVAL = Number(E.INTERVAL ?? 60), POOL_SOL = BigInt(E.POOL_SOL ?? 500_000_000), POOL_LEAN = BigInt(E.POOL_LEAN ?? 57_500_000_000), FEE = 100;
 
 // ---------------------------------------------------------------- keys, transactions, RPC

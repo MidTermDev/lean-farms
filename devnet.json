@@ -2,8 +2,10 @@
  "cluster": "devnet",
  "rpc": "https://api.devnet.solana.com",
  "programs": {
-  "market": "DV2gez4b5g35QkViJkAH4yju9rQJAAqWUC5rZ97oAhzJ",
-  "treasury": "7VcVnbq8XDxeaEZAUr9Hd8NWPsQMPcpRCzMcw4FizXVH",
+  "market": "88nS37ZUkjn15uGo7RoxTW3rPj56nJ11nBApmNMAfEPo",
+  "market_v1": "DV2gez4b5g35QkViJkAH4yju9rQJAAqWUC5rZ97oAhzJ",
+  "treasury": "CBGzvsv8Ya7DC9jgJKQFY7ShSVSsJQA1trVPQNGYgMNy",
+  "treasury_v1": "7VcVnbq8XDxeaEZAUr9Hd8NWPsQMPcpRCzMcw4FizXVH",
   "lean_amm": "4ooTCuy8ygnzPAVTFxidZBpsKYixRq5FKERb3Yp7PheD",
   "lean_farms": "39VjbTbcV2BHxkvPRyJJDcTSADiZ2ehhgVqy8Ruc9vKM",
   "lean_farms_v1": "GYHtKD4fzYYdVFyHjSFApeF9zFa9zuiJsAdHoJNoZXWb",
@@ -15,14 +17,24 @@
   "treasury": "build/treasury.so",
   "lean_amm": "tests/programs/lean_amm.so",
   "lean_farms": "farm/build/lean_farms.so",
-  "lean_farms_v1": "(sha256 47271d70\u2026: farm/build/lean_farms.so at commit 0f5a001)",
-  "lean_farms_v2": "(sha256 50b7f31c\u2026: farm/build/lean_farms.so at commit 908488e)"
+  "lean_farms_v1": "(sha256 47271d70…: farm/build/lean_farms.so at commit 0f5a001)",
+  "lean_farms_v2": "(sha256 50b7f31c…: farm/build/lean_farms.so at commit 908488e)",
+  "market_v1": "(sha256 of build/market.so at commit f2458f6: the first market, 448-byte bounties; superseded)",
+  "treasury_v1": "(build/treasury.so at commit f2458f6; superseded)"
  },
- "market_config": "GWdY798feiFuXCmGT4YUQffEoNjvZzrHtPEyRdtYw4qs",
- "treasury_config": "G58N9r1aAZ1AWPPFdGGL85aAaqmAgWLazMHnrGwEG65",
- "treasury_authority_pda": "8aAhqKyfBSSQPjJ1cGDetsVbXaab7qAe5aj3rRm7SCf",
- "treasury_wsol": "HFVndM8NfqFeE277Q8fTHXsBHYQgsYUFQZkpavURhs8G",
- "treasury_lean": "HXNViJrvQXikRHetSB6MaQqMyVPhQzED5tW1S3LTnQkY",
+ "market_config": "Bx9fFP1ZTUjhjDeT5W9xvfjV8mGvehAn8mbDGtQRjKy",
+ "treasury_config": "Gj2uVn22iZsiAUf5iB9LFg98xn8UWcyJ9VBeAZJit1QG",
+ "treasury_authority_pda": "Fx5djnXxfGUJ5AjFsnVdJtTPENosFXevH4FmkB8bnH9",
+ "treasury_wsol": "8VHLgGRoPkdRTc3ppTiSgVAiHboDkhk72r3tUxa5Qy8F",
+ "treasury_lean": "B7fr5YPpiKyt6mZfF6cAq2ays7ar1KW7WDnMJUh8Nttr",
+ "superseded": {
+  "note": "the first market and treasury (v1 accounts): their bounties are still read, released and refunded; nothing new is posted there",
+  "market_config_v1": "GWdY798feiFuXCmGT4YUQffEoNjvZzrHtPEyRdtYw4qs",
+  "treasury_config_v1": "G58N9r1aAZ1AWPPFdGGL85aAaqmAgWLazMHnrGwEG65",
+  "treasury_authority_pda_v1": "8aAhqKyfBSSQPjJ1cGDetsVbXaab7qAe5aj3rRm7SCf",
+  "treasury_wsol_v1": "HFVndM8NfqFeE277Q8fTHXsBHYQgsYUFQZkpavURhs8G",
+  "treasury_lean_v1": "HXNViJrvQXikRHetSB6MaQqMyVPhQzED5tW1S3LTnQkY"
+ },
  "test_lean_mint": "ErxbqYFSZU4iUvUvXMEmfhdvKB7RLeEwkfEZ2jz3UgzP",
  "pool": "Es94ExoqWEkFnW6FfAiDVspifucfs9hre5BaSJ2AGSoP",
  "pool_authority": "5jAxqY2tE8hwJ9eN4rMr4i7Xi5v6nbxFQxzTuUEYmtQn",
@@ -43,7 +55,11 @@
   "reveal_window": 300,
   "buyback_max_in": 10000000,
   "buyback_interval": 60,
-  "pool": "0.5 SOL / 57,500 test LEAN, 1% fee"
+  "pool": "0.5 SOL / 57,500 test LEAN, 1% fee",
+  "min_sol": 10000000,
+  "min_lean": 1000000,
+  "term": 604800,
+  "refuse_after": 600
  },
  "farm_v1": {
   "stake_mint": "HBfnwMRaP7WNK1gvRN5uU3rnRP1yk9C6P29Ctk8N4xSp",

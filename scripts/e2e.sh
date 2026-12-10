@@ -34,7 +34,7 @@ if [ "$cluster" = local ]; then
   export DEPLOYER=$KEYS/deployer.json DELAY=${DELAY:-30} GRACE=${GRACE:-420} INTERVAL=${INTERVAL:-30}
   export POOL_SOL=${POOL_SOL:-2000000000} POOL_LEAN=${POOL_LEAN:-230000000000}
   REVEAL=${REVEAL:-180} REFUSE=${REFUSE:-240}
-  export TERM_SECONDS=${TERM_SECONDS:-3600}
+  export VAULT_TERM=${VAULT_TERM:-3600}
   rm -rf "$WORK/ledger" "$WORK/data" "$WORK/checker-state" "$KEYS"
   mkdir -p "$KEYS" && chmod 700 "$KEYS"
   for k in deployer market treasury amm mint admin checker treasury-admin buyback market-config treasury-config pool lp-mint receipt cranker; do
@@ -65,7 +65,7 @@ if [ "$cluster" = local ]; then
   spl-token "${u[@]}" create-account "$mint" --owner "$admin" --fee-payer "$DEPLOYER" > /dev/null
   spl-token "${u[@]}" mint "$mint" 10000000 --recipient-owner "$admin" --mint-authority "$KEYS/admin.json" --fee-payer "$DEPLOYER" > /dev/null
   log "pool, market config, treasury config"
-  (cd "$repo" && node scripts/devnet-setup.mjs pool && TERM=$TERM_SECONDS node scripts/devnet-setup.mjs market && node scripts/devnet-setup.mjs treasury) > "$WORK/logs/setup.log"
+  (cd "$repo" && node scripts/devnet-setup.mjs pool && VAULT_TERM=$VAULT_TERM node scripts/devnet-setup.mjs market && node scripts/devnet-setup.mjs treasury) > "$WORK/logs/setup.log"
 else
   export KEYS=${KEYS:-$HOME/.config/lean-proof-market/devnet} RPC=${RPC:-https://api.devnet.solana.com}
   export DEPLOYER=${DEPLOYER:-$HOME/.config/lean-proof-market/devnet-deployer.json}
