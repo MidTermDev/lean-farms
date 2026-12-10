@@ -70,7 +70,7 @@ setInterval(async () => {
 
 http.createServer((req, res) => {
   const u = new URL(req.url, "http://x");
-  if (u.pathname === "/config.js") return res.writeHead(200, { "Content-Type": "text/javascript" }).end(`window.LPM = { api: "${h.base}", cluster: "devnet" };`);
+  if (u.pathname === "/config.js") return res.writeHead(200, { "Content-Type": "text/javascript" }).end(`window.LPM = { api: "${h.base}", cluster: "devnet", markets: { devnet: { program: "${h.market}", config: "${h.config}" } }, verify: { devnet: ["${h.base}/api/rpc"] } };`); // (the demo's one node stands in for the directly asked one)
   const r = site.resolve("localhost", u.pathname); // the build's files, and vercel.json's rewrites of the pages' paths
   if (!r?.file) return res.writeHead(404).end("not found");
   res.writeHead(200, { "Content-Type": r.type }).end(readFileSync(r.file));

@@ -168,9 +168,16 @@ async function checkOnce() {
   return { alerts, awards: seen.awards.length - earlier, earlier, records: records.length, checker: M.checkerAt(config, now) + (config.nextChecker && now < config.nextFrom ? ` (pending: ${config.nextChecker} from ${new Date(config.nextFrom * 1000).toISOString()})` : "") };
 }
 
+/** The summary of one pass: alerts, warnings and notices are counted apart ("all match" when there is no alert and
+ * no warning; a notice is not a mismatch). */
+function summary(list) {
+  const n = (f) => list.filter(f).length, alerts = n((a) => !a.warn && !a.notice), warns = n((a) => a.warn), notices = n((a) => a.notice);
+  const parts = [alerts ? `${alerts} ALERT${alerts === 1 ? "" : "S"}` : "", warns ? `${warns} WARNING${warns === 1 ? "" : "S"}` : "", notices ? `${notices} notice${notices === 1 ? "" : "s"}` : ""].filter(Boolean);
+  return alerts || warns ? parts.join(", ") : `all match${notices ? ` (${parts.join(", ")})` : ""}`;
+}
 async function report(r) {
   const t = new Date().toISOString();
-  console.log(`${t}  ${r.awards} awards${r.earlier ? ` (and ${r.earlier} before ${new Date(FROM * 1000).toISOString()}, not checked)` : ""}, ${r.records} records checked against checker ${r.checker}: ${r.alerts.length ? `${r.alerts.length} ALERTS` : "all match"}`);
+  console.log(`${t}  ${r.awards} awards${r.earlier ? ` (and ${r.earlier} before ${new Date(FROM * 1000).toISOString()}, not checked)` : ""}, ${r.records} records checked against checker ${r.checker}: ${summary(r.alerts)}`);
   for (const a of r.alerts) {
     console.log(`${a.warn ? "WARNING" : a.notice ? "NOTICE" : "ALERT "}  ${a.what}`);
     if (a.veto) console.log(`        veto window open until ${new Date(a.veto.until * 1000).toISOString()}; the admin can sign:\n        ${JSON.stringify(a.veto.instruction)}`);

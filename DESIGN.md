@@ -1930,8 +1930,8 @@ by v2). `Market/Program.lean` and `Treasury/Program.lean` carry the same text in
 * **Races.** A Contribute lands before the Award (it is in the payout) or after (it fails: state AWARDED; nothing
   moved). A vetoed award reopens the bounty with every receipt intact. Award needs `now < expiry + grace`; refunds
   need `now ≥ expiry + grace` or a cancel; an AWARDED bounty is either released or vetoed back to OPEN, and then
-  refundable: there is no state from which neither a payout nor the refunds can proceed, except an award whose
-  winner's own account cannot be paid (§10.6).
+  refundable: there is no state from which neither a payout nor the refunds can proceed (§10.7 says why no
+  destination can be made unpayable).
 * **Dust.** Each receipt costs its contributor rent (returned) and at least the minimum; a bounty has at most
   2^64 − 1 receipts; settling them is permissionless (a crank does it), so many small receipts delay only the
   return of the sponsor's 0.0041 SOL of rent.
@@ -1960,7 +1960,8 @@ balance) is at least `contributed`, which is the sum of the amounts of its `rece
 
 ### 10.3 Instructions (changed or new)
 
-* **0 InitConfig / 1 SetConfig**: data `[tag] ‖ delay ‖ grace ‖ min_sol ‖ min_lean ‖ term` (41 bytes). InitConfig
+* **0 InitConfig / 1 SetConfig**: data `[tag] ‖ delay ‖ grace ‖ min_sol ‖ min_lean ‖ term` (41 bytes); the fee vault is passed
+  writable in both (else `BadConfig`: an address the runtime would not let be credited cannot be the fee vault). InitConfig
   also requires of the $LEAN mint: no freeze authority, and every extension one of types 18..23 (the farm's
   allow-list, `mintExts`), else `BadMint`.
 * **2 Post**: data `[2, kind, vault_bump] ‖ expiry u64 ‖ program_id ‖ build_hash ‖ statement_hash ‖ env_hash ‖
@@ -1975,9 +1976,18 @@ balance) is at least `contributed`, which is the sum of the amounts of its `rece
   is posted again without a new allocation; and Post refuses a sponsor that is the config's fee vault or the $LEAN
   mint, and a bounty at the fee vault's address (`WrongAccount`): Release and Refund name them side by side, and
   an account given twice is refused, so such a bounty could never be paid.
-* **4 Award**: unchanged (the payee is no longer compared with the key at 80).
-* **6 Release**: accounts unchanged. With `receipts > 0` the bounty is left PAID (`contributed` 0) and keeps its
-  rent; else closed as before.
+* **4 Award**: accounts `checker (S)`, `config`, `bounty (W)`, `payee` (a SOL bounty's: `W`). What the payee is
+  depends on the kind. SOL: the account Release will credit; it must not be the bounty, the sponsor or the fee
+  vault, and it must be passed writable (else `BadPayee`): the runtime lets no reserved address (a sysvar, a
+  built-in program) be passed writable, so an account that could never be credited cannot be recorded. $LEAN: a
+  wallet's key and nothing more (no check): Release pays any $LEAN account that key owns. The commitment binds the
+  payee as before; for a $LEAN bounty the prover now names its wallet, not a token account.
+* **6 Release**: SOL accounts unchanged. $LEAN: `bounty (W)`, `to (W)`, `sponsor (W)`, `vault (W)`, `vault_auth`,
+  `mint`, `token_program`, with `to` any $LEAN account whose owner is the recorded winner (the check
+  RefundContribution makes for a contributor). Whoever sends Release chooses `to`, but only among the winner's own
+  accounts; if the winner has none, anyone makes one (the crank makes the associated one in the same
+  transaction). With `receipts > 0` the bounty is left PAID (`contributed` 0) and keeps its rent; else closed as
+  before.
 * **7 Refund**: accounts SOL `bounty (W)`, `sponsor (W)`; $LEAN `bounty (W)`, `sponsor (W)`, `to (W)`, `vault (W)`,
   `vault_auth`, `mint`, `token_program`, `to` any $LEAN account whose owner is `refund_owner`. Allowed when the
   bounty is OPEN and (`now ≥ expiry + grace`, or the sponsor signed and `submissions == 0` and `receipts == 0`):
@@ -2042,7 +2052,7 @@ timeout there would need an account per submission. Tests: `checker/test/refuse.
 | Key | Where it lives | What it can do with other people's money | If stolen | If lost |
 |---|---|---|---|---|
 | **Upgrade authority** of the market and the treasury | a multisig (Squads) of the owner; or none once final | everything: new code can move any escrow | every vault, at once | no upgrades (the same as final) |
-| **Market admin** (`config.admin`) | a multisig | nothing directly. It names the checker (in force `delay` later), vetoes awards, sets `fee_vault`, `delay`, `grace`, `term` for bounties posted afterwards and the minimums, and hands itself over | it names its own checker, waits `delay`, commits a submission to every open bounty, awards itself and does not veto: every OPEN vault that is still OPEN `2 × delay` later can be drained. The only stop is the upgrade authority (new code) within that time, so the two should not be one key | no veto and no checker rotation any more: a later theft of the checker key cannot be stopped; awards, payouts and refunds go on |
+| **Market admin** (`config.admin`) | a multisig | nothing directly. It names the checker (in force `delay` later), vetoes awards, sets `fee_vault`, `delay`, `grace`, `term` for bounties posted afterwards and the minimums, and hands itself over | alone: it names its own checker, which is in force after the config's `delay`; it commits a submission to an open bounty, awards itself and does not veto: a vault can be drained once the config's `delay` and then that vault's own `delay` have passed. **With the checker in force colluding (or stolen too) there is no first wait: an award now, no veto, and the vault is drained after 1 × that vault's `delay`.** The only stop in either case is the upgrade authority (new code) within that time, so the admin and the upgrade authority should not be one key, and the checker key should be held apart from both | no veto and no checker rotation any more: a later theft of the checker key cannot be stopped; awards, payouts and refunds go on |
 | **Checker key** | the signer host (not this box, not Railway) | signs Award: names the winner of any bounty that has a submission (it can submit itself) | awards to itself; nothing moves for `delay` (48 h): the watchdog alerts, the admin vetoes (again after each new award, at most once per `delay` and bounty) and rotates the key, which takes `delay` | no awards: every bounty expires and is refunded in full; the admin names a new key |
 | **Treasury admin** (`tconfig.admin`) | a multisig | never the vaults. Of the treasury's own funds: sets the buyback authority and its limits at once; sends treasury $LEAN into open $LEAN bounties whose refund owner is the treasury | makes itself buyback authority with no limit and swaps the fee SOL away against a pool it moved; funds a bounty about a statement it can prove and collects it through a normal award: the treasury's SOL and $LEAN, nothing else | the buyback limits freeze; treasury $LEAN can no longer be spent |
 | **Buyback authority** | the backend's crank (hot) | swaps at most `max_in` fee lamports per `interval` for $LEAN, with any `min_out > 0` | wastes at most `max_in` per `interval` to a sandwich | fees wait in the fee vault until the treasury admin names another |
@@ -2107,11 +2117,25 @@ gets it back at the close). Off chain, mainnet also needs what §7.7 and §3.10 
 
 ### 10.7 Limits, said plainly
 
-* **An award whose winner cannot be paid stays AWARDED.** `Release` pays the recorded payee and nothing else can
-  leave an AWARDED vault after the veto window. A SOL payee that cannot take lamports, or a $LEAN payee account
-  that its owner closed (an associated account can be made again at the same address; any other cannot), leaves
-  the vault locked: the winner's own loss, but also the sponsor's rent and the receipts' rent. The checker
-  refuses nothing about a payee beyond the program's checks.
+* **No destination can be made unpayable** (the red team's F1, fixed 2026-12-10: a $LEAN payee account closed after
+  the award locked the vault for good). Every $LEAN payment, to a winner, a contributor or the sponsor's side, goes
+  into *any* $LEAN account that the recorded key owns, and anyone can make a new plain token account for any
+  owner: nothing done to one account (closing it, a memo requirement, a guard) blocks the payment, and a third
+  party can neither send it to an account the receiver does not own nor force it into one that cannot take it
+  (that transaction fails and another account is named). The accounts lamports are paid to: a SOL payee and the
+  fee vault were passed writable when they were recorded (no reserved address); the sponsor and every
+  contributor signed a transaction, which no reserved address can; none of them is another account of the same
+  instruction (Award and Post compare them; RefundContribution names only the bounty, the receipt and the
+  contributor, which Contribute named together). An executable account, a program-owned one and a token account
+  take lamports like any other (tested). What remains is the runtime's rent rule: a payment that would leave an
+  empty account below the rent of an empty account (890,880 lamports on mainnet today) is refused. It concerns a
+  SOL payout under that size to a winner with no lamports, a fee under it to an empty fee vault (the fee vault
+  is the treasury's config account, which holds its rent), and a stray sponsor's part to an emptied sponsor: in
+  each case anyone, the receiver included, sends the account that much and the same instruction goes through, so
+  it delays and never locks; contributors' refunds do not wait for the sponsor's.
+* **A $LEAN payout may land in any token account of the winner's**, not only the associated one: whoever sends
+  Release picks it. The funds are the winner's either way; a wallet that lists only associated accounts may not
+  show it. The app and the crank use the associated one.
 * **The longest lock of a contribution** is `expiry + grace`, plus `delay` if an award made in the last second is
   vetoed in its last second.
 * **A plain transfer into an escrow is the sponsor's**, not the sender's: only `Contribute` makes a receipt. The
@@ -2153,7 +2177,8 @@ view carries `chain_state`, `receipts`, `contributed`, `sponsor_part`, `refund_a
 Release or Refund, while `chain_state` says refunding or paid until its account is gone. Earlier market programs
 (`MARKET_SUPERSEDED=program:config,…`) are read with the v1 layouts, listed last and marked superseded; the relay
 passes only Release and Refund to them. The crank (`scripts/crank.mjs`, or in the backend with `CRANK_KEY`) sends
-what anyone may send: Release after the veto window; and once a bounty is unawarded past expiry + grace, REFUNDING
+what anyone may send: Release after the veto window (a $LEAN one into the winner's associated account, made first if
+it is not there); and once a bounty is unawarded past expiry + grace, REFUNDING
 or PAID, RefundContribution for each receipt (making the contributor's associated $LEAN account first when a $LEAN
 amount is owed, about 0.002 SOL of the crank's), the sponsor's Refund, and the Refund that closes the bounty when
 no receipt is left. Each is a transaction of its own, retried after two minutes, at most 24 a pass; recipients are
@@ -2171,7 +2196,9 @@ and nothing when PAID, and the bounty then pays exactly that (`settle_ok`, `refu
 sponsor's Refund pays exactly `lamports − base − contributed` while receipts are left and everything once none is
 (`refundSol_ok`); Release pays `a − ⌊a/20⌋` to the recorded winner and `⌊a/20⌋` to the fee vault only when AWARDED
 and past `award_time + delay`, keeping exactly `base` while receipts are left (`releaseSol_ok`); only Award, signed
-by the checker in force, writes AWARDED and the winner (`award_ok`). That an unawarded vault pays only its sponsor
+by the checker in force, writes AWARDED and the winner (`award_ok`: for a SOL bounty the payee is none of the
+accounts Release names beside it and was passed writable; `releaseLean_checks`: a $LEAN payout goes into a $LEAN
+account the recorded winner owns). That an unawarded vault pays only its sponsor
 and its contributors, each at most what it put in, and that a payout goes to the winner of a checker-signed award
 after the window, follow from these by the argument in the file's header; they are not theorems about sequences of
 transactions (the random run of `tests/src/vaults.rs` checks the sequences). For $LEAN, and for every call of the
@@ -2182,3 +2209,38 @@ programs, mainnet's builds included, not proven. Post is proven for keypair boun
 for the loader's addresses by examples. Not proven: the entrypoint's account walk, and anything of the compiled
 bytes: the bytecode prover was not run on these programs (§2.8: it exceeds this machine's memory), so both builds
 are "source proven in part, bytecode tested".
+
+### 10.11 What the page checks for itself (the red team's F5)
+
+The backend is an index, and the page must not take its word where funds move: a backend that lies could show the
+page of a hard statement, with a "canonical vault" chip, over a bounty whose statement on chain is a trivial one
+the attacker proves itself. So the page has two anchors that do not come from the backend, both in the site's own
+`config.js`: the market program and its config for each cluster (`markets`; `/api/config`'s are ignored, and a
+difference is shown), and nodes it asks directly, not through the backend's relay (`verify`). With them
+(`web/src/verify.js`):
+
+* **Before the bounty page shows anything as "on chain"** it reads the bounty's account itself: it must be owned by
+  the pinned program, decode as a bounty, and be under the pinned config; its kind, sponsor, program id, build
+  hash, statement hash and environment hash must be the ones the backend showed. The page displays the four hashes
+  **as read from the account**, in full, and says through which node it read them. On any difference it shows what
+  differs, in place of the fund form.
+* **"Canonical" is the page's own conclusion**: the address is recomputed from the account's own kind and four
+  hashes (`canonicalBounty`) and the chip is shown only if it is this address. In lists the chip appears once the
+  page has read the accounts (one `getMultipleAccounts`); the backend's flag alone never shows it.
+* **The statement shown is the statement funded**: each file's text hashes to its line of the package's manifest,
+  the manifest to the statement hash on chain, and `program.so` to the build hash on chain; else no fund form. For
+  a standard slot (§3.12) `verifiedSlot` recomputes the statement hash from the descriptor, the standard's own
+  text of the statement, and requires the descriptor's program and code hash to be the bounty's: on a difference
+  there is no slot label. (The backend of this branch serves statement packages, not descriptors; the function is
+  for the page of branch `export-proofs`, and is tested here.)
+* **Contribute is built only from that read**, made again when the button is pressed (`fundInstruction`): the
+  pinned market, the bounty's address, the config and vault of the account. If the account is not what the page
+  showed, is not OPEN, or the node cannot be reached, nothing is built: the check fails closed.
+
+What this does not cover: the kernel's print and the flags on the page are the checker's signed preflight record as
+the backend passes it on (the page does not verify that signature); Submit, Release and the refunds are built from
+the backend's view, where the worst a lie does is a transaction that fails or a commitment that wins nothing; and
+`config.js` and the page's script come from the site's host, which is trusted for all of this. A public node may
+refuse a browser: `verify` takes several, tried in order. Tests: `web/test/verify.mjs` (26: a look-alike page, a
+false canonical flag, a clone of the market program, another config, files changed or left out, a wrong slot, an
+unreachable node).

@@ -7,6 +7,7 @@ import { Buffer } from "buffer";
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
 import { getWallets } from "@wallet-standard/app";
 import * as M from "./market.js";
+import * as V from "./verify.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "./pkg.js";
 import { farmPage } from "./farmpage.js";
 import { pathOfHash, viewOfPath, TITLES } from "./routes.js";
@@ -275,7 +276,26 @@ async function loadBounties(force = false) {
   if (!force && Date.now() - loadedAt < 8000) return bounties;
   bounties = (await getJson("/api/bounties")).bounties;
   loadedAt = Date.now();
+  // "canonical" is the chain's to say, not the backend's: the chip shows once the page has read the accounts itself
+  const live = bounties.filter((b) => b.canonical && !b.superseded && b.chain_state);
+  for (const b of bounties) b.canonical = false;
+  if (live.length && C.market_program) V.verifyBounties({ read: chainRead, market: C.market_program, config: C.config, items: live.slice(0, 100).map((b) => ({ address: b.address, claim: claimOf(b) })) })
+    .then((m) => { for (const b of live) b.canonical = !!(m.get(b.address)?.ok && m.get(b.address).canonical); if (location.pathname === "/bounties") renderBrowse(); }).catch(() => {});
   return bounties;
+}
+/** What the backend's bounty view claims of the account, for the page's own check against the chain (verify.js). */
+const claimOf = (b, canonical = false) => ({ kind: b.kind, sponsor: b.sponsor, program_id: b.program_id ?? null, build_hash: b.build_hash ?? null, statement_hash: b.statement_hash, env_hash: b.env_hash, canonical });
+/** Reads accounts from a node asked directly (config.js `verify`), not through the backend's relay. */
+const chainRead = (list) => V.rpcReader(cfg.verify?.[C.cluster] || [])(list);
+/** The bounty as the page read it from the chain: { ok, problems, onchain, canonical, files } (verify.js). A bounty
+ * of a superseded program, or one whose account is gone, is not checked (nothing can be funded there). */
+async function chainCheck(b, st) {
+  if (b.superseded || !b.chain_state) return null;
+  try {
+    const v = (await V.verifyBounties({ read: chainRead, market: C.market_program, config: C.config, items: [{ address: b.address, claim: claimOf(b, !!b.canonical) }] })).get(b.address);
+    const files = v.onchain && st?.files ? V.checkStatementFiles(st.files, v.onchain) : null;
+    return { ...v, files, via: (cfg.verify?.[C.cluster] || [])[0] };
+  } catch (e) { return { ok: false, problems: [e.message], onchain: null, canonical: false, files: null }; }
 }
 const titleOf = (b) => b.statement?.title || `Bounty ${short(b.address)}`;
 const subjectOf = (b) => b.statement?.subject || (b.build_hash ? "bytecode" : "model");
@@ -316,7 +336,9 @@ async function loadBounty(addr) {
   const b = await getJson(`/api/bounties/${addr}`);
   let st = null;
   try { st = await getJson(`/api/statements/${b.statement_hash}`); } catch {}
-  cur = { b, st };
+  const chain = await chainCheck(b, st);
+  b.canonical = !!(chain?.ok && chain.canonical); // (said only of an address the page derived from the account itself)
+  cur = { b, st, chain };
   return cur;
 }
 const osec = new Map();
@@ -351,7 +373,8 @@ function renderBounty() {
   const live = b.chain_state, ended = b.grace != null && now() >= b.expiry + b.grace, receipts = b.receipt_list || [], nReceipts = b.receipts ?? 0;
   const myReceipts = me ? receipts.filter((r) => r.contributor === me) : [], myTotal = myReceipts.reduce((n, r) => n + BigInt(r.amount), 0n);
   const refundable = live === "refunding" || live === "paid" || (live === "open" && ended);
-  const fundable = live === "open" && b.expiry > now() && !b.superseded && !!marketOn(C.cluster);
+  const chain = cur.chain, oc = chain?.onchain, filesBad = chain?.files && !chain.files.ok;
+  const fundable = live === "open" && b.expiry > now() && !b.superseded && !!marketOn(C.cluster) && !!chain?.ok && !filesBad;
   const acts = [];
   if (b.state === "open" && b.expiry > now() && !b.superseded) acts.push(`<button class="go" id="actSubmit">Submit a proof</button>`);
   if (b.state === "awarded" && aw && now() >= aw) acts.push(`<button class="go" id="actRelease">Release the payout</button>`);
@@ -391,6 +414,7 @@ function renderBounty() {
   $("bounty").innerHTML = `
     <a class="back" href="/bounties">← All bounties</a>
     ${marketNote()}
+    ${chain && (!chain.ok || filesBad) ? `<div class="msg bad"><b>This page does not match the chain. Do not fund it.</b> ${[...chain.problems, ...(chain.files?.problems || [])].map(esc).join("; ")}. The page read the bounty's account itself; what the backend shows for it differs, so nothing can be sent from here.</div>` : ""}
     <div class="bhead"><h1>${esc(titleOf(b))}</h1>
       <div class="row">${pill(state)}${kindChip(subject)}<span class="chip ${b.kind}">${SYM[b.kind]}</span>${b.canonical ? `<span class="chip" title="The one vault of this statement under the market's config: its address follows from the statement, so funding gathers here">canonical vault</span>` : ""}${b.superseded ? `<span class="chip">superseded program</span>` : ""}${st?.meta?.campaign ? `<span class="chip">${esc(st.meta.campaign)}</span>` : ""}</div>
       ${band}</div>
@@ -431,9 +455,15 @@ function renderBounty() {
           <div><span>Program</span><b>${b.program_id ? acctLink(b.program_id) : "none named"}</b></div>
           ${b.program_id ? `<div><span>In the directory</span><b><a href="/p/${esc(b.program_id)}/${esc(C.cluster)}">what is proven about it →</a></b></div>` : ""}
           ${b.program_id ? `<div><span>Verified build</span><b id="osec">${C.cluster === "mainnet-beta" ? "checking…" : "mainnet only"}</b></div>` : ""}
-          <div><span>Build hash</span><b><code>${shortHash(b.build_hash)}</code></b></div>
+          ${oc ? `<div><span>Program id</span><b><code class="wrap">${oc.programId ? esc(oc.programId) : "none"}</code></b></div>
+          <div><span>Build hash</span><b><code class="wrap">${oc.buildHash ? esc(oc.buildHash) : "none"}</code></b></div>
+          <div><span>Statement hash</span><b><code class="wrap">${esc(oc.statementHash)}</code></b></div>
+          <div><span>Environment hash</span><b><code class="wrap">${esc(oc.envHash)}</code> (${esc(envName(oc.envHash))})</b></div>
+          <div><span>Read</span><b>from the bounty's account, by this page, through ${esc(chain.via ? new URL(chain.via).host : "a node")}: not from this site's backend${chain.canonical ? "; the address is the one these four fields derive (canonical)" : ""}${chain.files?.ok ? "; the files shown hash to this statement hash" : ""}</b></div>`
+            : `<div><span>Build hash</span><b><code>${shortHash(b.build_hash)}</code></b></div>
           <div><span>Statement</span><b><code>${shortHash(b.statement_hash)}</code></b></div>
           <div><span>Environment</span><b><code>${esc(envName(b.env_hash))}</code></b></div>
+          ${b.chain_state && !b.superseded ? `<div><span>Read</span><b>from the backend only: this page could not check the account on chain</b></div>` : ""}`}
           <div><span>Grace / veto window</span><b>${b.grace != null ? `${span(b.grace)} / ${span(b.delay)}` : "–"}</b></div>
           <div><span>Payout</span><b>by the checker's signed verdict</b></div>
           ${b.posted ? `<div><span>Posted</span><b>${date(b.posted.time)} ${txLink(b.posted.sig)}</b></div>` : ""}
@@ -492,8 +522,14 @@ async function fundVault(b) {
     if (have == null || have < amt) { toast("Not enough $LEAN", `Your $LEAN account holds ${have == null ? "nothing" : amount(have, "lean")}.`, "bad"); return; }
   }
   const mine = (fresh.receipt_list || []).find((r) => r.contributor === me), receipt = mine ? null : Keypair.generate();
-  const { pre, ix } = M.contribute({ market: C.market_program, bounty: b.address, b: recordOf(fresh), contributor: me, receipt: mine?.address ?? receipt.publicKey.toBase58(), existing: !!mine, amount: amt, mint: C.lean_mint });
-  await send("Fund", [...pre, ix], receipt ? [receipt] : []);
+  // the instruction is built from the bounty's account as this page reads it from the chain now, with the pinned
+  // market: if it is not what the page showed (its statement, its sponsor, canonical or not), nothing is sent
+  let built;
+  try {
+    built = await V.fundInstruction({ read: chainRead, market: C.market_program, config: C.config, address: b.address, claim: claimOf(b, !!b.canonical), contributor: me,
+      receipt: mine?.address ?? receipt.publicKey.toBase58(), existing: !!mine, amount: amt, mint: C.lean_mint });
+  } catch (e) { toast("Not sent", e.message, "bad"); return refreshView(true); }
+  await send("Fund", [...built.pre, built.ix], receipt ? [receipt] : []);
   $("fundAmt").value = "";
   await sleep(1500);
   await refreshView(true);
@@ -733,6 +769,7 @@ $("postGo").onclick = () => runButton($("postGo"), async () => {
 async function renderMine() {
   if (!user) { $("mine").innerHTML = `<div class="empty-state">Connect a wallet to see your bounties and proofs. <button class="smallbtn" id="mineConnect">Connect</button></div>`; $("mineConnect").onclick = askWallet; return; }
   const list = (await getJson(`/api/bounties?wallet=${user.toBase58()}`)).bounties;
+  for (const b of list) b.canonical = false; // (said only on the bounty's own page, after the page's check)
   const posted = list.filter((b) => b.mine.sponsor), claims = list.flatMap((b) => b.mine.claims.map((s) => ({ b, s })));
   const funded = list.flatMap((b) => (b.mine.receipts || []).map((r) => ({ b, r })));
   const fundedHtml = `<div class="sec" style="margin-top:0"><h2>Vaults you funded</h2><div class="card panel">${funded.length ? `<table class="t"><thead><tr><th>bounty</th><th>you put in</th><th>state</th><th></th></tr></thead><tbody>${funded.map(({ b, r }) => {
@@ -1094,6 +1131,14 @@ $("tExpiry").value = new Date(Date.now() + 30 * 86400000 - new Date().getTimezon
 (async () => {
   oldLink(); // before anything is asked of the backend: the address bar shows the path at once
   try { C = { ...C, ...(await getJson("/api/config")) }; } catch (e) { toast("The backend did not answer", e.message, "bad"); }
+  // the market is the one pinned in this site's config.js, whatever the backend names (verify.js)
+  {
+    const named = { ...C, markets: C.markets };
+    C.markets = Object.fromEntries(["devnet", "mainnet-beta"].map((k) => { const p = V.pinnedMarket(cfg.markets, k, named); return [k, p.market ? { ...(named.markets?.[k]?.market_program === p.market ? named.markets[k] : {}), market_program: p.market, config: p.config } : null]; }));
+    const pin = V.pinnedMarket(cfg.markets, C.cluster, named);
+    C.market_program = pin.market; C.config = pin.config;
+    if (pin.problem) toast("The backend and this site disagree about the market", `${pin.problem}. The pinned one is used; what the backend lists may be of another program and cannot be funded from here.`, "bad");
+  }
   $("cluster").textContent = C.cluster;
   // with the reference farm on mainnet, "only read" would be untrue of its page: say what is so
   if (C.farm?.clusters?.["mainnet-beta"]?.program) $("betaNote").textContent = "Mainnet programs are only read by the directory; the reference farm's mainnet page moves real funds.";
