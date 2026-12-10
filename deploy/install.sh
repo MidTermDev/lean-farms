@@ -20,6 +20,11 @@ for f in "$LPM_TOKEN_FILE" "$LPM_KEY" "$CRANK_KEY" "$BUYBACK_KEY" "$FAUCET_KEY" 
   case $f in *allow.txt) ;; *) [ "$(stat -c %a "$f")" = 600 ] || { echo "$f must be mode 600" >&2; exit 1; } ;; esac
 done
 docker image inspect "$LPM_IMAGE" > /dev/null || { echo "the environment image $LPM_IMAGE is not built here" >&2; exit 1; }
+# the data-only path's environment (DESIGN.md §3.12: the same image with nanoda 0.4.33), by the digest envs.json has
+# for it: built with checker/env/lean-4.36.0-kit-0.2.0-nanoda-0.4.33/local.sh. Without it the signer still serves the
+# first environment; standard-slot statements and exports get no verdict until it is built.
+data_image=$(node -e 'const e=JSON.parse(require("fs").readFileSync(process.argv[1])).find((x)=>x.data);console.log(e?e.digest:"")' "$(dirname "$0")/../checker/envs.json")
+[ -z "$data_image" ] || docker image inspect "$data_image" > /dev/null 2>&1 || echo "note: the data-only path's environment image $data_image is not built here (checker/env/*/local.sh)" >&2
 sudo -n install -m 644 "$home"/checkout/deploy/systemd/lpm.slice "$home"/checkout/deploy/systemd/lpm-*.service /etc/systemd/system/
 sudo -n systemctl daemon-reload
 sudo -n systemctl enable -q lpm-buildhost lpm-signer lpm-crank lpm-watch lpm-faucet

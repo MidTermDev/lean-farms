@@ -160,7 +160,7 @@ let adapterHash = null;
   }
   // a bounty posted for such a statement all the same (no preflight is needed to post): the check refuses it too
   const j = job(dOf('v0'), honest), r = check(j), rec = r.o?.record;
-  ok('a check of a statement about such a program: rejected (no table of its decoding exists, and none is made)', rec?.result === 'rejected' && /not one the model describes/.test(rec.reason) && rec.tools.bind === '' && Object.keys(rec).join() === C.CHECK_KEYS_STD.join(), r.out.slice(-600) + r.err);
+  ok('a check of a statement about such a program: rejected (no table of its decoding exists, and none is made)', rec?.result === 'rejected' && /not one the model describes/.test(rec.reason) && !rec.tools.bind && Object.keys(rec).join() === C.CHECK_KEYS_STD.join(), r.out.slice(-600) + r.err);
   // the kit's generator and the checker's decoder write the same definition for the programs both take (in the image)
   const dir = join(scratch, 'gen'); mkdirSync(dir); spawnSync('chmod', ['755', dir]);
   const names = { farm: join(root, '..', 'farm', 'build', 'lean_farms.so'), market: join(root, '..', 'build', 'market.so'), small: join(root, 'corpus', 'statements', 'std-sem-bytecode', 'program.so') };

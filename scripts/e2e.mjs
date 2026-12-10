@@ -305,7 +305,10 @@ if (E.DATA_PROGRAM) {
   const aw = await until('the Award of BD', async () => { const x = await bounty(BD.address); return (!x || x.state === M.AWARDED) && (x ?? true); });
   if (aw !== true) check('BD awarded to the honest export\'s payee (index 1, after index 0 was refused)', aw.winner === y.publicKey && aw.awardIndex === 1);
   const row = (await get(`/api/programs/${prog}?cluster=devnet`)).program, prop = row.properties.find((x) => x.statement_hash === hash);
-  check('the directory shows the property on the program\'s row: of the bytes on chain, build match, from an export', prop?.subject === 'bytecode' && prop.build === 'match' && prop.data === true && prop.adapter === v1.verdict.adapter, JSON.stringify(prop));
+  // (the stand-in standard is not the first entry of its file, so the directory shows the property under its
+  // standard's name without a slot; with the standard in force the same record fills the slot: server/test/data.mjs)
+  check('the directory shows the property on the program\'s row: of the bytes on chain, build match, from an export', prop?.subject === 'bytecode' && prop.build === 'match' && prop.data === true
+    && (prop.slot ? prop.adapter === v1.verdict.adapter : prop.superseded?.standard === stdId), JSON.stringify(prop));
   await released(BD, y.publicKey);
 }
 

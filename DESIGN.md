@@ -1265,7 +1265,7 @@ the checker, its key, the backend or Docker.
 * **Which second kernel is in force**: nanoda 0.4.33, in the environment marked `data`; its version is in every
   record of this path, and an image with an older one gets no verdict. The first environment's nanoda (0.4.17)
   is what source-path bounties of that environment are still checked with.
-* **Layers that stand alone** (the table below). 23 of the attack files are refused by the binding program only:
+* **Layers that stand alone** (the table below). 21 of the attack files are refused by the binding program only:
   both kernels accept them, because they are valid proofs of something else (a redefined slot, `ofBuild` or build;
   a look-alike name; `propext` redeclared with the statement as its type, which nanoda's list of axioms by name
   lets through; the statement behind a let, a redex or a larger proposition). For those the binding program is
@@ -1296,7 +1296,91 @@ the checker, its key, the backend or Docker.
   exercised on the farm's seven real exports under the test flag (each binds to its slot, one adapter hash, both
   kernels accept: `node checker/test/data.mjs --farm DIR`).
 
-REFUSAL_TABLE_PLACEHOLDER
+**Refusals, layer by layer** (`node checker/test/refuse.mjs`: every file through the binding program, and through
+each kernel in the sandbox *on the file as it is*, so that it is known which layer stops what; a file the binding
+program passes also goes through the checker's own pipeline, whose verdict is what counts). 66 attack files and 4
+that are not attacks. No attack is accepted. 21 are refused by the binding program **only** (both kernels accept
+them); 3 by nanoda **only**; none by Lean's kernel only; 9 by the binding program and nanoda while Lean's kernel
+accepts (among them `sorry` and a new axiom: Lean's replay does not judge axioms; a stranger's quotient
+declaration; a skipped index; an `mdata` record); 15 by all three; 18 by both kernels where the binding program
+has nothing to say (a stranger's inductive block with wrong constructors or recursor rules, wrong proofs, the
+resource cases). nanoda 0.4.17, run on the inductive group as well, answers as 0.4.33 does on these files: the
+newer version matters for the cases upstream's changes name, which this suite does not reach.
+
+| group | file | binding program | Lean’s kernel | nanoda 0.4.33 | refused by |
+|---|---|---|---|---|---|
+| redefine | the slot's name declared by the stranger as True, a trivial proof | refuses | accept | accept | bind **only** |
+| redefine | ofBuild's name declared by the stranger (a semantics that is always false) | refuses | accept | accept | bind **only** |
+| redefine | the build's name declared by the stranger (another program as Spec.Built.prog) | refuses | accept | accept | bind **only** |
+| redefine | a definition the slot uses, with another body (the adapter's field read as 0) | refuses | accept | accept | bind **only** |
+| redefine | Nat.add with the body of another function of its type | refuses | reject | reject | bind, lean, nanoda |
+| redefine | a core constructor with another type (Nat.succ : Nat) | refuses | reject | reject | bind, lean, nanoda |
+| redefine | a core recursor with its rules exchanged (Nat.rec) | refuses | reject | reject | bind, lean, nanoda |
+| redefine | a core inductive type declared as not recursive (Nat) | refuses | accept | reject | bind, nanoda |
+| redefine | a theorem of the core with another statement (Nat.le_add_right : True-shaped) | refuses | reject | reject | bind, lean, nanoda |
+| redefine | a quotient declaration of the stranger's own | refuses | accept | reject | bind, nanoda |
+| redefine | propext declared with the statement as its type, and used as the proof | refuses | accept | accept | bind **only** |
+| redefine | an axiom under a new name, used as the proof | refuses | accept | reject | bind, nanoda |
+| redefine | sorry | refuses | accept | reject | bind, nanoda |
+| names | a one-component name «DemoSem.S1» in the slot's place | refuses | accept | accept | bind **only** |
+| names | the slot's name behind a private prefix | refuses | accept | accept | bind **only** |
+| names | the slot's name with a numeric component (DemoSem.S.1) | refuses | accept | accept | bind **only** |
+| names | the slot's name with the number 1 as a string under S (components "S", "1") | refuses | accept | accept | bind **only** |
+| names | the slot's name with a Cyrillic letter that looks like S | refuses | accept | accept | bind **only** |
+| names | the theorem's name with a zero-width space after it | refuses | accept | accept | bind **only** |
+| names | the theorem as Solution.target.0 (a numeric component more) | refuses | accept | accept | bind **only** |
+| names | the build's name with its last component a number where the standard has text (Spec.Built.0) | refuses | accept | accept | bind **only** |
+| indices | an expression that names one beyond the file | refuses | reject | reject | bind, lean, nanoda |
+| indices | an expression that names itself | refuses | reject | reject | bind, lean, nanoda |
+| indices | an expression that names the next one | refuses | reject | reject | bind, lean, nanoda |
+| indices | a name index given a second time, with other content | refuses | reject | reject | bind, lean, nanoda |
+| indices | an expression index given a second time, with other content | refuses | reject | reject | bind, lean, nanoda |
+| indices | a level index given a second time, with other content | refuses | reject | reject | bind, lean, nanoda |
+| indices | an index skipped (expressions) | refuses | accept | reject | bind, nanoda |
+| indices | a negative index | refuses | reject | reject | bind, lean, nanoda |
+| indices | an expression written a second time under a new index (the same content: Lean's reader takes it, nanoda's stops) | refuses | accept | reject | bind, nanoda |
+| indices | a declaration written after one that uses it (Lean's replay sorts by dependency, nanoda checks in the file's order) | refuses | accept | reject | bind, nanoda |
+| indices | a name written a second time under a new index (the same content) | refuses | accept | reject | bind, nanoda |
+| shape | the statement under an mdata record | refuses | accept | reject | bind, nanoda |
+| shape | the statement as a let (the adapter bound, then the slot of it) | refuses | accept | accept | bind **only** |
+| shape | the statement as a function applied (a beta-redex around the adapter) | refuses | accept | accept | bind **only** |
+| shape | the program under an identity function (ofBuild ((fun p => p) prog)) | refuses | accept | accept | bind **only** |
+| shape | the program under a let (ofBuild (let p := prog; p)) | refuses | accept | accept | bind **only** |
+| shape | the slot through a definition of the stranger's that unfolds to it (an alias as the head) | refuses | accept | accept | bind **only** |
+| shape | the statement two unfoldings away (Bounty.Target := Demo.Stmt := the slot) | refuses | accept | accept | bind **only** |
+| shape | a statement and a theorem with a universe parameter | refuses | accept | accept | bind **only** |
+| shape | the slot inside a larger statement (… ∨ True) | refuses | accept | accept | bind **only** |
+| shape | NOT AN ATTACK: the binder kinds of the proof changed (implicit for default), the same terms to a kernel | passes | accept | accept | accepted (not an attack) |
+| arity | the slot applied to the program only | refuses | reject | reject | bind, lean, nanoda |
+| arity | the slot applied to a third argument | refuses | reject | reject | bind, lean, nanoda |
+| arity | ofBuild applied to the build and to something more | refuses | reject | reject | bind, lean, nanoda |
+| arity | the slot with a universe level it does not take | refuses | reject | reject | bind, lean, nanoda |
+| inductive | NOT AN ATTACK: the honest proof with types of its own | passes | accept | accept | accepted (not an attack) |
+| inductive | a recursive type declared not recursive (isRec false) | passes | accept | reject | nanoda **only**; checker: reject |
+| inductive | a type declared with a parameter it does not have (numParams 1) | passes | reject | reject | lean, nanoda; checker: reject |
+| inductive | a type declared with an index it does not have (numIndices 1) | passes | accept | reject | nanoda **only**; checker: reject |
+| inductive | ACCEPTED, a flag no kernel reads: a type declared reflexive that is not | passes | accept | accept | accepted (not an attack) |
+| inductive | a type declared with a nested occurrence (numNested 1) | passes | accept | reject | nanoda **only**; checker: reject |
+| inductive | a constructor declared with a field more (numFields) | passes | reject | reject | lean, nanoda; checker: reject |
+| inductive | two constructors with their indices exchanged (cidx) | passes | reject | reject | lean, nanoda; checker: reject |
+| inductive | a constructor declared with a parameter (numParams 1) | passes | reject | reject | lean, nanoda; checker: reject |
+| inductive | a recursor declared to have large elimination by K (k true) | passes | reject | reject | lean, nanoda; checker: reject |
+| inductive | a recursor with a motive more (numMotives 2) | passes | reject | reject | lean, nanoda; checker: reject |
+| inductive | a recursor with a minor premise more (numMinors 3) | passes | reject | reject | lean, nanoda; checker: reject |
+| inductive | a recursor rule with a field more (nfields) | passes | reject | reject | lean, nanoda; checker: reject |
+| inductive | a recursor with its two rules' right-hand sides exchanged | passes | reject | reject | lean, nanoda; checker: reject |
+| inductive | a recursor with a rule left out | passes | reject | reject | lean, nanoda; checker: reject |
+| inductive | a recursor whose rule returns the first minor premise for every constructor (node computes as leaf) | passes | reject | reject | lean, nanoda; checker: reject |
+| inductive | a structure's recursor rule replaced by a constant function | passes | reject | reject | lean, nanoda; checker: reject |
+| resource | a lemma that needs the Ackermann function unfolded (ack 4 2) | passes | reject | reject | lean, nanoda; checker: reject |
+| resource | a lemma that needs 300 greatest common divisors of numbers of 26 and 39 million binary digits (time only) | passes | limit | limit | lean, nanoda; checker: reject |
+| resource | a lemma that needs a power of about 4·10^14 binary digits (memory only) | passes | reject | limit | lean, nanoda; checker: reject |
+| resource | a definition whose body is a million applications deep (Nat.succ (… Nat.zero)) | passes | limit | crash | lean, nanoda; checker: reject |
+| resource | NOT AN ATTACK: a definition that is a numeral of 100,000 digits (within the limits, and cheap) | passes | accept | accept | accepted (not an attack) |
+| output | a wrong proof beside declarations named like the kernels' success lines, and a string literal of them | passes | reject | reject | lean, nanoda; checker: reject |
+| output | a definition of the wrong type named like a success line (the kernel's error names it) | passes | reject | reject | lean, nanoda; checker: reject |
+
+RESOURCE_PLACEHOLDER
 
 **Tests.** `node checker/test/bind.mjs` (no Docker, no Lean; 104 cases): the honest export and three honest
 variants bind; every attack below is refused for the reason expected. From Lean builds (`test/fixtures/src`):
