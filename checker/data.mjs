@@ -202,6 +202,8 @@ export function checkExport(id, exportFile, { built = null, allowSource = false 
 // ------------------------------------------------------------------ CLI
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  // from the command line the data environment's image is used (envs.json: the one marked `data`), unless LPM_IMAGE names one
+  if (!E.LPM_IMAGE) { const denv = JSON.parse(readFileSync(join(C.HERE, 'envs.json'), 'utf8')).find((e) => e.data); if (denv) process.env.LPM_IMAGE = denv.digest; }
   const args = process.argv.slice(2), flags = args.filter((a) => a.startsWith('--')), [cmd, a, b, c] = args.filter((x) => !x.startsWith('--'));
   try {
     if (cmd === 'trusted' && a) console.log(JSON.stringify(trustedTable(a, { pin: !flags.includes('--no-pin') })));
