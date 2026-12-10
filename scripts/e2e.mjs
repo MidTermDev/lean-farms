@@ -202,10 +202,10 @@ const r2a = await contribute(B2, A.c1, LEAN_GIFT);
 {
   let err = '';
   try { await send('Cancel B1', [M.refund(market, B1.address, await bounty(B1.address), mint, true)], [A.sponsor]); } catch (e) { err = String(e.message); }
-  check('a sponsor cannot cancel a bounty that others have funded (HasContributors)', /"Custom":21/.test(err), err);
+  check('a sponsor cannot cancel a bounty that others have funded (HasContributors)', /"Custom":21|: 0x15\b/.test(err), err);
   err = '';
   try { await send('early refund', [M.refundContribution({ market, bounty: B1.address, b: await bounty(B1.address), r: { address: r1a, contributor: A.c1.publicKey }, mint }).ix]); } catch (e) { err = String(e.message); }
-  check('a contribution cannot be taken back while the bounty is open and not expired (TooEarly)', /"Custom":4/.test(err), err);
+  check('a contribution cannot be taken back while the bounty is open and not expired (TooEarly)', /"Custom":4\b|: 0x4\b/.test(err), err);
   const v = await until('the backend to show B1\'s receipts', async () => { const x = await get(`/api/bounties/${B1.address}`); return x.receipts === 2 && x; }, 120);
   check('the backend shows B1\'s vault: two receipts, their total, the sponsor\'s part', eq(v.contributed, 4n * G) && eq(v.sponsor_part, REWARD + G), JSON.stringify({ c: v.contributed, s: v.sponsor_part }));
 }

@@ -846,7 +846,7 @@ try {
 {
   // a revealed submission from a wallet that is not listed is refused REFUSE_AFTER after its Submit (a signed record
   // that resolves its index), so the accepted one after it can be awarded; the watchdog tells of it
-  const a = await boot({ port: 18420, reveal: 2, env: { ALLOW_LIST: "", REFUSE_AFTER: "2" } });
+  const a = await boot({ port: 18420, reveal: 2, env: { ALLOW_LIST: "", REFUSE_AFTER: "2", REFUSE_MARGIN: "0" } });
   try {
     const listed = keyOf("listed-wallet"), other = keyOf("unlisted-wallet"), ck = checker(), A = checkerApi(a.base, TOKEN), counter = a.pk.counter, bounty = a.B.counter;
     const hdr = { ...auth, "Content-Type": "application/json" };
@@ -913,14 +913,14 @@ try {
     check("watchdog: a refused record signed before a refusal may be: ALERT, exit 1", w4.status === 1 && new RegExp(`ALERT +refused record ${refused.hash} .*before the 100000 s a refusal must wait`).test(w4.stdout), w4.stdout);
     // a restart keeps the refusal's job from being made twice; a wallet invited meanwhile gets no refusal
     a.child.kill(); await sleep(300);
-    const a2 = await boot({ port: 18421, world: a, dataDir: a.data, reveal: 2, env: { ALLOW_LIST: "", REFUSE_AFTER: "2" } });
+    const a2 = await boot({ port: 18421, world: a, dataDir: a.data, reveal: 2, env: { ALLOW_LIST: "", REFUSE_AFTER: "2", REFUSE_MARGIN: "0" } });
     try {
       const again = (await api(a2, "/internal/jobs?role=sign&limit=50", { headers: auth })).json.jobs;
       check("refusals: after a restart no second refusal job, and the status stays", !again.some((j) => j.refuse) && (await api(a2, `/api/bounties/${bounty}`)).json.submission_list[3].status === "refused");
     } finally { a2.stop(); }
   } finally { a.stop(); }
   // a wallet invited before the signer took the refusal job: the job is not handed out, its check job is made
-  const b = await boot({ port: 18422, reveal: 2, env: { ALLOW_LIST: "", REFUSE_AFTER: "2" } });
+  const b = await boot({ port: 18422, reveal: 2, env: { ALLOW_LIST: "", REFUSE_AFTER: "2", REFUSE_MARGIN: "0" } });
   try {
     const listed = keyOf("listed-wallet"), late = keyOf("listed-later"), counter = b.pk.counter, bounty = b.B.counter, hdr = { ...auth, "Content-Type": "application/json" };
     const put = (wallets) => api(b, "/internal/allow", { method: "PUT", headers: hdr, body: JSON.stringify({ wallets }) });

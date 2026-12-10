@@ -70,6 +70,7 @@ const R = Number(env.REVEAL_WINDOW || (CLUSTER === "devnet" ? 600 : 7200));
 // the stalling fix: a revealed submission the checker will not judge is refused (a signed record that resolves its
 // index) this long after its Submit, never earlier; the signer keeps the same bound by the chain's clock
 const REFUSE_AFTER = Math.max(R, Number(env.REFUSE_AFTER || (CLUSTER === "devnet" ? 600 : 86400)));
+const REFUSE_MARGIN = Number(env.REFUSE_MARGIN ?? 45);
 const DATA = env.DATA_DIR || "./data";
 const ORIGINS = (env.ALLOWED_ORIGINS || "https://farms.leanclient.app,https://proofs.leanclient.app,https://lean-proof-market.vercel.app").split(",").map((o) => o.trim()).filter(Boolean);
 const LISTING = { sol: BigInt(env.LISTING_MIN_SOL || 100_000_000), lean: BigInt(env.LISTING_MIN_LEAN || 10_000_000_000) };
@@ -577,7 +578,8 @@ function queueRefusals() {
   if (S.allow === null) return;
   const t = now();
   for (const s of S.subs.values()) {
-    if (!s.upload || s.upload.job || s.refuseJob || s.time == null || t < s.time + REFUSE_AFTER || allowed(s.prover)) continue;
+    // (asked a little after the bound: the signer goes by the chain's finalized clock, which runs behind this one)
+    if (!s.upload || s.upload.job || s.refuseJob || s.time == null || t < s.time + REFUSE_AFTER + REFUSE_MARGIN || allowed(s.prover)) continue;
     const b = S.bounties.get(s.bounty), a = b?.account || {}, p = b?.post || {};
     if (!b || b.closed) continue;
     const job = newJob({ type: "check", role: "sign", refuse: true, bounty: s.bounty, index: s.index, statement_hash: a.statementHash ?? p.statementHash, env_hash: a.envHash ?? p.envHash,
@@ -595,7 +597,8 @@ function takeJobs(role, limit) {
     // a job whose lease ran out without a result (the checker could not finish it: an infrastructure fault, or a
     // kernel that does not answer) is handed out again, each time after twice as long (20 min, 40 min, … at most
     // 64 leases), so that one such job does not keep the one sandbox busy and the others waiting
-    if (j.state === "taken" && t < j.taken_at + LEASE[role] * 2 ** Math.min(j.retakes || 0, 6)) continue;
+    // (a job that only asks for a refusal builds nothing: it is asked again every two minutes until the signer's clock agrees)
+    if (j.state === "taken" && t < j.taken_at + (j.refuse ? 120 : LEASE[role] * 2 ** Math.min(j.retakes || 0, 6))) continue;
     updateJob(j, { state: "taken", taken_at: t, retakes: j.state === "taken" ? (j.retakes || 0) + 1 : j.retakes || 0 });
     out.push(S.jobs.get(j.id));
   }
