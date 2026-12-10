@@ -2153,3 +2153,25 @@ no receipt is left. Each is a transaction of its own, retried after two minutes,
 the recorded ones, so the crank chooses nothing. The treasury's Sweep is not cranked. The backend indexes one
 cluster's market: serving mainnet bounties needs a backend of its own with `CLUSTER=mainnet-beta` (or a
 two-cluster indexer), which is part of the mainnet work.
+
+### 10.10 What is proven of the v2 programs
+
+Source theorems only (`make proofs`: `Market/Proofs.lean`, `Treasury/Proofs.lean`, 34 theorems on Lean's three
+standard axioms, 25 s and 2.5 GB). For a SOL bounty the accounting is proven per instruction: Contribute adds the
+same amount to a receipt of (bounty, contributor) and to `contributed` (`contribute_ok`); a receipt is settled only
+for its recorded contributor, is owed its amount exactly when the bounty is REFUNDING or OPEN past `expiry + grace`
+and nothing when PAID, and the bounty then pays exactly that (`settle_ok`, `refundContributionSol_ok`); the
+sponsor's Refund pays exactly `lamports − base − contributed` while receipts are left and everything once none is
+(`refundSol_ok`); Release pays `a − ⌊a/20⌋` to the recorded winner and `⌊a/20⌋` to the fee vault only when AWARDED
+and past `award_time + delay`, keeping exactly `base` while receipts are left (`releaseSol_ok`); only Award, signed
+by the checker in force, writes AWARDED and the winner (`award_ok`). That an unawarded vault pays only its sponsor
+and its contributors, each at most what it put in, and that a payout goes to the winner of a checker-signed award
+after the window, follow from these by the argument in the file's header; they are not theorems about sequences of
+transactions (the random run of `tests/src/vaults.rs` checks the sequences). For $LEAN, and for every call of the
+System and token programs (the transfer into a SOL bounty, the token transfers, the closing of a vault), the
+theorems say what was checked before the call (`*_checks`); what the called programs do is tested against the real
+programs, mainnet's builds included, not proven. Post is proven for keypair bounties only: the canonical branch
+(sha256, Allocate, Assign) is not. `mintExts` is proven only to write nothing. The layout hypotheses are witnessed
+for the loader's addresses by examples. Not proven: the entrypoint's account walk, and anything of the compiled
+bytes: the bytecode prover was not run on these programs (§2.8: it exceeds this machine's memory), so both builds
+are "source proven in part, bytecode tested".
