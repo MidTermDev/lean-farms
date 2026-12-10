@@ -26,10 +26,10 @@ window.LPM = {
   // Nodes the page asks directly (not through the backend's relay) before it builds a transaction or calls a vault
   // canonical. All are asked; at least `verifyMin` must answer and all that answer must give the same bytes. On
   // mainnet two is the least, whatever is written here. These are public endpoints that answer a browser today
-  // (2026-12-10); they limit requests: replace them with nodes of your own (two different providers).
+  // (2026-12-10; OnFinality was dropped for answering 429 to every request); they limit requests: replace them with nodes of your own (two different providers).
   verify: {
     devnet: ["https://api.devnet.solana.com", "https://devnet.rpcpool.com"],
-    "mainnet-beta": ["https://solana-rpc.publicnode.com", "https://solana.api.onfinality.io/public"],
+    "mainnet-beta": ["https://solana-rpc.publicnode.com", "https://solana.leorpc.com/?api_key=FREE"],
   },
   verifyMin: { devnet: 1, "mainnet-beta": 2 },
 };
