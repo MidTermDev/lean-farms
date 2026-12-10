@@ -79,7 +79,7 @@ async function send(what, ixs, keypairs) {
   throw new Error(`${what}: not confirmed (${sig})`);
 }
 
-async function exists(addr) { return (await rpc('getAccountInfo', [addr, { encoding: 'base64' }])).value !== null; }
+async function exists(addr) { return (await rpc('getAccountInfo', [addr, { encoding: 'base64', commitment: 'confirmed' }])).value !== null; }
 
 // ---------------------------------------------------------------- the steps without a CLI
 
