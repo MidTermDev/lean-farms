@@ -22,7 +22,8 @@
 // index like rejected and lapsed do, so that a submission the checker will not or cannot judge does not hold back
 // the ones after it. It is signed only on grounds this process establishes itself, and never before
 // LPM_REFUSE_AFTER seconds (devnet 600, else 86400; at least R) after the Submit's block time, read at finalized:
-// not-invited (the Submit's signer is not in the allow-list file), no-verdict / over-budget (the kernels gave no
+// bad-payee (the proof is accepted but Award would refuse its payee: at once, no wait), not-invited (the Submit's
+// signer is not in the allow-list file), no-verdict / over-budget (the kernels gave no
 // answer in LPM_REFUSE_ATTEMPTS (3) runs of this process at least LPM_REFUSE_GAP seconds (devnet 300, else 3600)
 // apart; over-budget when every one of them ran out of time). state/attempts.jsonl is that count.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, appendFileSync, mkdtempSync, rmSync, copyFileSync, chmodSync } from 'node:fs';
@@ -298,7 +299,34 @@ export async function check(job, dir, { award = true } = {}) {
     return done('error', k.reason);
   }
   if (k.result !== 'accept') return done('rejected', k.reason);
+  // the proof is accepted; could its payee be awarded? An index that Award would refuse for its payee (the program's
+  // own rules: Market/Program.lean checkPayee) must not be recorded as accepted: it could never be paid and would
+  // hold back every submission after it. It gets a final refused record (bad-payee) at once: the ground is on chain
+  // for anyone to check, so it does not wait for refuse_after.
+  let bad = null;
+  try { bad = await payeeRefused(job.bounty, ch.data, rec); } catch (e) { return done('error', `payee check: ${e.message}`); }
+  if (bad) { console.log(`job ${job.id}: the payee cannot be awarded: ${bad}`); return done('refused', 'bad-payee'); }
   return done('accepted', '');
+}
+// Would Award refuse this submission's payee? First by the program's rules read from the chain (a SOL bounty's
+// payee is not the bounty, its sponsor or its fee vault; a $LEAN bounty's is an account the System program owns, or
+// none yet); then by simulating the Award itself with this signer's key (which also catches an address the runtime
+// does not let be written: the program's error 11, BadPayee). Any other outcome of the simulation says nothing
+// about the payee. Answers the reason, or null. (Not checked against a chain fixture: tests.)
+async function payeeRefused(bounty, data, rec) {
+  if (!cfg.rpc || E.LPM_CHAIN_FIXTURE || data.length !== 464) return null;
+  const rpc = (m, p) => C.rpc(cfg.rpc, m, p), k = (o) => C.b58enc(data.subarray(o, o + 32));
+  if (data[9] === 0) {
+    if ([bounty, k(48), k(144)].includes(rec.payee)) return 'a SOL payee that is the bounty, its sponsor or its fee vault';
+  } else {
+    const a = await rpc('getAccountInfo', [rec.payee, { encoding: 'base64', commitment: 'finalized', dataSlice: { offset: 0, length: 0 } }]);
+    if (a?.value && a.value.owner !== '11111111111111111111111111111111') return `a $LEAN payee that is not a wallet (its account belongs to ${a.value.owner})`;
+  }
+  const key = C.loadKey(E.LPM_KEY);
+  const t = C.awardTx({ key, market: rec.market, config: rec.config, bounty, payee: rec.payee, index: rec.index, commitment: rec.commitment, verdictHash: '00'.repeat(32), blockhash: '11111111111111111111111111111111' });
+  const sim = await rpc('simulateTransaction', [t.tx.toString('base64'), { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' }]);
+  const e = sim?.value?.err?.InstructionError;
+  return Array.isArray(e) && e[1]?.Custom === 11 ? 'the program refuses to award this payee (BadPayee)' : null;
 }
 // S5: Award the lowest accepted index of a bounty once every lower index is resolved (rejected, lapsed or refused
 // by this signer; an index it refused is never awarded). Awards that landed are logged in state/awards.jsonl; this runs only for a bounty the check just read
@@ -306,7 +334,7 @@ export async function check(job, dir, { award = true } = {}) {
 const awardsFile = () => join(cfg.state, 'awards.jsonl');
 // The market config (200 bytes): the checker key in force at time t (a pending checker counts from next_from).
 export function checkerAt(data, t) {
-  if (!((data.length === 200 && data.subarray(0, 8).equals(Buffer.from('LPMCONF1'))) || (data.length === 224 && data.subarray(0, 8).equals(Buffer.from('LPMCONF2'))))) C.fail('not a market config');
+  if (!((data.length === 200 && data.subarray(0, 8).equals(Buffer.from('LPMCONF1'))) || (data.length === 224 && data.subarray(0, 8).equals(Buffer.from('LPMCONF2'))) || (data.length === 296 && data.subarray(0, 8).equals(Buffer.from('LPMCONF3'))))) C.fail('not a market config');
   const from = Number(data.readBigUInt64LE(192));
   return C.b58enc(data.subarray(...(from && t >= from ? [160, 192] : [40, 72])));
 }

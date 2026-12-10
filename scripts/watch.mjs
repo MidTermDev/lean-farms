@@ -32,7 +32,8 @@ const FROM = Number(arg("from", "WATCH_FROM") || 0);
 // cluster, more on a test validator): a refusal counts as made after the Award only beyond this many seconds.
 const SKEW = Number(arg("skew", "WATCH_SKEW") ?? 120);
 const REFUSE_AFTER = arg("refuse-after", "REFUSE_AFTER");
-const REASONS = ["not-invited", "no-verdict", "over-budget"];
+const REASONS = ["not-invited", "no-verdict", "over-budget", "bad-payee"];
+// (bad-payee: an accepted proof whose payee Award refuses; its ground is on chain, so it need not wait for refuse_after)
 if (!RPC_URL || !API || !MARKET || !CONFIG) { console.error("usage: node scripts/watch.mjs --rpc URL --api URL --market PROGRAM --config CONFIG [--once]"); process.exit(2); }
 const rpc = rpcClient(RPC_URL);
 const getJson = async (p) => { const r = await fetch(API + p, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw Object.assign(new Error(`${p}: ${r.status}`), { status: r.status }); return r.json(); };
@@ -111,7 +112,18 @@ async function checkOnce() {
     if (!REASONS.includes(r.reason)) bad.push(`its reason ${JSON.stringify(r.reason)} is not one of ${REASONS.join(", ")}`);
     if (!s) bad.push("no Submit with that index on chain");
     else if (!Number.isFinite(refuseAfter)) bad.push("the time a refusal must wait is not known (--refuse-after)");
-    else if (s.time == null || r.started < s.time + refuseAfter) bad.push(`signed ${s.time == null ? "at an unknown time" : `${r.started - s.time} s`} after the Submit, before the ${refuseAfter} s a refusal must wait`);
+    else if (r.reason !== "bad-payee" && (s.time == null || r.started < s.time + refuseAfter)) bad.push(`signed ${s.time == null ? "at an unknown time" : `${r.started - s.time} s`} after the Submit, before the ${refuseAfter} s a refusal must wait`);
+    // a bad-payee refusal does not wait, so its ground is checked here: the payee of the Submit is, on chain now, an
+    // account the program's Award refuses ($LEAN: not a System account; SOL: the program refuses those at Submit, so
+    // a Submit that is on chain had none). A ground this watchdog cannot see is an ALERT: review it.
+    if (r.reason === "bad-payee" && s) {
+      let ground = false;
+      try {
+        const p = await rpc.call("getAccountInfo", [s.accounts.payee, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: 0 } }]);
+        ground = !!p?.value && p.value.owner !== M.SYSTEM;
+      } catch {}
+      if (!ground) bad.push("its reason is bad-payee, but the payee is an account Award would take now (a System account, or none): the ground is not confirmed");
+    }
     const others = checks.filter((y) => y !== x && y.parsed.bounty === r.bounty && y.parsed.index === r.index);
     if (others.length) bad.push(`the index has ${others.length} other verdict record${others.length > 1 ? "s" : ""} (${others.map((y) => y.parsed.result).join(", ")})`);
     if (bad.length) alerts.push({ what: `refused record ${x.hash} (bounty ${r.bounty} index ${r.index}): ${bad.join("; ")}` });

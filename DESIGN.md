@@ -1936,8 +1936,12 @@ by v2). `Market/Program.lean` and `Treasury/Program.lean` carry the same text in
   2^64 − 1 receipts; settling them is permissionless (a crank does it), so many small receipts delay only the
   return of the sponsor's 0.0041 SOL of rent.
 * **Canonical vaults.** A bounty account is either a keypair's (custom: the sponsor chooses `expiry`), or the
-  **canonical** account of its statement: `PDA(["cbt1", sha256(config ‖ kind ‖ program_id ‖ build_hash ‖
-  statement_hash ‖ env_hash)], market)`, which the program allocates in Post. Its `expiry` is `now + term` (config;
+  **canonical** account of its statement: `sha256(canon_base ‖ seed ‖ market program id)`, the System program's
+  address "with a seed", where `canon_base = PDA(["cbs1", config], market)` is recorded in the config and
+  `seed = sha256(kind ‖ program_id ‖ build_hash ‖ statement_hash ‖ env_hash)` with the top bit of each byte cleared.
+  The program computes the address itself and allocates the account in Post. It has no bump, so a statement has
+  exactly one (the second red team's L1: the first scheme, a program-derived address, accepted any valid bump,
+  and so about 128 program-made vaults of one statement). Its `expiry` is `now + term` (config;
   the poster has no say), so that whoever posts it first has no power over it that matters: no cancel once anyone
   funded or submitted, no choice of terms. One canonical vault exists per (config, kind, statement) at a time; for
   a standard slot the four fields are those of the canonical descriptor (§3.12: `adapter` "any"), so the address is
@@ -1945,8 +1949,10 @@ by v2). `Market/Program.lean` and `Treasury/Program.lean` carry the same text in
 
 ### 10.2 Accounts
 
-Config, 224 bytes, magic `"LPMCONF2"`: as §2.3 plus `min_sol` u64 at 200, `min_lean` u64 at 208, `term` u64 at 216
-(`0 < term ≤ 2 years`).
+Config, 296 bytes, magic `"LPMCONF3"`: as §2.3 plus `canon_bump` u8 at 137, `min_sol` u64 at 200, `min_lean` u64 at
+208, `term` u64 at 216 (`0 < term ≤ 2 years`), `next_admin` at 224 with `admin_from` u64 at 256 (a handover of the
+admin: from that time on `next_admin` is the admin; 0: none pending), and `canon_base` at 264. `delay` is at
+least the build's floor (§10.12).
 
 Bounty, 464 bytes, magic `"LPMBNTY2"`: as §2.3, with `state` 1 OPEN, 2 AWARDED, 3 REFUNDING, 4 PAID; the key at
 80 is `refund_owner` (the owner of the $LEAN accounts the sponsor's refund may go to; SOL: the sponsor);
@@ -1960,22 +1966,34 @@ balance) is at least `contributed`, which is the sum of the amounts of its `rece
 
 ### 10.3 Instructions (changed or new)
 
-* **0 InitConfig / 1 SetConfig**: data `[tag] ‖ delay ‖ grace ‖ min_sol ‖ min_lean ‖ term` (41 bytes); the fee vault is passed
-  writable in both (else `BadConfig`: an address the runtime would not let be credited cannot be the fee vault). InitConfig
+* **0 InitConfig / 1 SetConfig**: data `[tag] ‖ delay ‖ grace ‖ min_sol ‖ min_lean ‖ term` (41 bytes; InitConfig adds
+  `[canon_bump]`, 42, and the accounts `canon_base (W)`, `system_program`: a zero-byte allocation signed with
+  `["cbs1", config, canon_bump]` proves the base, which is recorded). `delay` must be at least the build's floor
+  and at most 30 days. The fee vault is passed writable, is not executable and is not the market program (else
+  `BadConfig`: an account Release could not credit cannot be the fee vault). SetConfig is signed by the admin in
+  force; a new checker and a new admin are only recorded as pending, in force `max(old delay, new delay)` later
+  (§10.12); the fee vault, the times and the minimums change at once, for bounties posted afterwards. InitConfig
   also requires of the $LEAN mint: no freeze authority, and every extension one of types 18..23 (the farm's
   allow-list, `mintExts`), else `BadMint`.
-* **2 Post**: data `[2, kind, vault_bump] ‖ expiry u64 ‖ program_id ‖ build_hash ‖ statement_hash ‖ env_hash ‖
-  [bounty_bump]` (140 bytes). Accounts SOL `sponsor (S)`, `bounty (W)`, `config`, `system_program`; $LEAN adds
-  `refund_owner` (may be the sponsor again), `vault`, `vault_auth (W)`. If `bounty` signed it is a keypair bounty
-  (as before; `bounty_bump` unused). If it did not, it is canonical: `expiry` in the data must be 0, and the program
-  allocates 464 bytes and assigns the account to itself, signing with the seeds above (the lamports for rent are
-  sent to the address before, in the same transaction; `base` is what it holds at Post). The $LEAN vault must be
+* **2 Post**: data `[2, kind, vault_bump] ‖ expiry u64 ‖ program_id ‖ build_hash ‖ statement_hash ‖ env_hash`
+  (139 bytes). Accounts SOL `sponsor (S)`, `bounty (W)`, `config`, `system_program`, `canon_base`; $LEAN adds
+  `refund_owner` (may be the sponsor again), `vault`, `vault_auth (W)`. If `bounty` signed it is a keypair bounty.
+  If it did not, it is canonical: `expiry` in the data must be 0, `canon_base` must be the config's, `bounty` must
+  be the address computed from it and the statement (else `WrongAccount`), and the program allocates 464 bytes
+  owned by itself there with System's `AllocateWithSeed`, the base signing (the lamports for rent are sent to the
+  address before, in the same transaction; `base` is what it holds at Post). The $LEAN vault must be
   165 bytes, or 170 with the immutable-owner extension alone. Either way the bounty must hold at least 4,120,320
   lamports at Post (its rent, so that it stays on chain while a receipt names it); an account at the canonical
   address that has data but no record (a closed bounty that was sent lamports in the transaction that closed it)
   is posted again without a new allocation; and Post refuses a sponsor that is the config's fee vault or the $LEAN
-  mint, and a bounty at the fee vault's address (`WrongAccount`): Release and Refund name them side by side, and
-  an account given twice is refused, so such a bounty could never be paid.
+  mint, the market program or the Token-2022 program, and a bounty at the fee vault's address (`WrongAccount`):
+  Release and Refund name them side by side, an account given twice is refused and a called program's account
+  cannot be written, so such a bounty could never be paid.
+* **3 Submit**: accounts `prover (S)`, `bounty (W)`, `payee (W)` (may be the prover again). The payee is checked as
+  Award checks it (`checkPayee`), so that no submission is on chain that the checker could not award: SOL: not the
+  bounty, the sponsor or the fee vault, and passed writable; $LEAN: an account the System program owns (one that
+  does not exist yet counts): a token account or another program's account named as the winner's "wallet" would
+  leave the prize where nobody can sign for it (L4). Else `BadPayee`, and nothing is counted.
 * **4 Award**: accounts `checker (S)`, `config`, `bounty (W)`, `payee` (a SOL bounty's: `W`). What the payee is
   depends on the kind. SOL: the account Release will credit; it must not be the bounty, the sponsor or the fee
   vault, and it must be passed writable (else `BadPayee`): the runtime lets no reserved address (a sysvar, a
@@ -2040,6 +2058,13 @@ it serves, with a reason outside the list, or beside another verdict on the same
 index stays an ALERT. The refused prover has the whole veto window to object, and the archive is published when the
 bounty closes, so anyone can re-run the check.
 
+A fifth ground, `bad-payee`, needs no wait: the proof is accepted by the kernels, but the program's Award would
+refuse the submission's payee (the signer checks the program's rules on chain and simulates the Award before it
+signs "accepted"). Recorded as accepted, such an index could never be paid and would hold back every one after
+it; refused, it resolves. Since the program refuses such payees at Submit already, this is left for a payee that
+changed afterwards (a $LEAN winner's wallet given to a program). The watchdog confirms the ground itself (the
+payee is, on chain, an account Award refuses) and raises an ALERT if it cannot.
+
 Not covered: a submission to a bounty whose statement no invited wallet signed still waits (nothing on that bounty
 can be accepted, so it blocks no payout); `no-verdict` rests on the export that reached the signer, as `rejected`
 already does (a backend that replaces a build host's export can cause a wrong `rejected` or `over-budget` for a
@@ -2053,7 +2078,7 @@ timeout there would need an account per submission. Tests: `checker/test/refuse.
 | Key | Where it lives | What it can do with other people's money | If stolen | If lost |
 |---|---|---|---|---|
 | **Upgrade authority** of the market and the treasury | a multisig (Squads) of the owner; or none once final | everything: new code can move any escrow | every vault, at once | no upgrades (the same as final) |
-| **Market admin** (`config.admin`) | a multisig | nothing directly. It names the checker (in force `delay` later), vetoes awards, sets `fee_vault`, `delay`, `grace`, `term` for bounties posted afterwards and the minimums, and hands itself over | alone: it names its own checker, which is in force after the config's `delay`; it commits a submission to an open bounty, awards itself and does not veto: a vault can be drained once the config's `delay` and then that vault's own `delay` have passed. **With the checker in force colluding (or stolen too) there is no first wait: an award now, no veto, and the vault is drained after 1 × that vault's `delay`.** The only stop in either case is the upgrade authority (new code) within that time, so the admin and the upgrade authority should not be one key, and the checker key should be held apart from both | no veto and no checker rotation any more: a later theft of the checker key cannot be stopped; awards, payouts and refunds go on |
+| **Market admin** (`config.admin`) | a multisig | nothing directly. It names the checker and its own successor (each in force only `max(old delay, new delay)` later, never under the floor of two days; the admin in force can take both back until then), vetoes awards, sets `fee_vault`, `delay` (at least the floor), `grace`, `term` and the minimums for bounties posted afterwards | alone: it names its own checker and its own admin key; both are pending for at least two days, during which the rightful holder of the admin key (the thief has a copy; the owner still has his) sees it (the watchdog reports every SetConfig), names the keys in force again, which cancels both, and vetoes. Uncountered, the thief's checker awards after the config's `delay` and the vault is drained after that vault's own `delay` more: two delays, four days at the floor. No single transaction shortens this (H2: before, `SetConfig(delay = 0)` then `SetConfig(checker, admin)`, Submit and Award fitted in one transaction, and the old admin could no longer veto). **With the checker in force colluding (or stolen too) there is no first wait: an award now, no veto by the thief, and the vault is drained after 1 × that vault's `delay` unless the owner, who still holds the admin key, vetoes within it.** If the owner has lost the key as well, the only stop is the upgrade authority (new code) within that time: the admin and the upgrade authority should not be one key, and the checker key should be held apart from both | no veto and no checker rotation any more: a later theft of the checker key cannot be stopped; awards, payouts and refunds go on |
 | **Checker key** | the signer host (not this box, not Railway) | signs Award: names the winner of any bounty that has a submission (it can submit itself) | awards to itself; nothing moves for `delay` (48 h): the watchdog alerts, the admin vetoes (again after each new award, at most once per `delay` and bounty) and rotates the key, which takes `delay` | no awards: every bounty expires and is refunded in full; the admin names a new key |
 | **Treasury admin** (`tconfig.admin`) | a multisig | never the vaults. Of the treasury's own funds: sets the buyback authority and its limits at once; sends treasury $LEAN into open $LEAN bounties whose refund owner is the treasury | makes itself buyback authority with no limit and swaps the fee SOL away against a pool it moved; funds a bounty about a statement it can prove and collects it through a normal award: the treasury's SOL and $LEAN, nothing else | the buyback limits freeze; treasury $LEAN can no longer be spent |
 | **Buyback authority** | the backend's crank (hot) | swaps at most `max_in` fee lamports per `interval` for $LEAN, with any `min_out > 0` | wastes at most `max_in` per `interval` to a sandwich | fees wait in the fee vault until the treasury admin names another |
@@ -2069,16 +2094,17 @@ which needs `now ≥ award_time + delay` with the bounty's own copy of `delay` (
 contribution is in the vault before the Award or refused after it. From an unawarded vault funds leave only by
 `Refund` (to the sponsor: what is above the receipts' total) and `RefundContribution` (to a receipt's contributor:
 its amount), in either order, and only after `expiry + grace` or a cancel (the random run asserts it step by step).
-What is not bounded by the programs: the admin and the upgrade authority, which are trusted (multisigs), and a
-bounty's `delay`, which is whatever the config held when it was posted: the page shows it, and a contributor
-should not fund a vault whose window is short.
+What is not bounded by the programs: the admin and the upgrade authority, which are trusted (multisigs). A
+bounty's `delay` is what the config held when it was posted, never under the build's floor (two days on mainnet);
+the page shows it as read from the bounty's account.
 
 ### 10.6 What mainnet needs
 
 Program ids: two fresh program keypairs, deployed by the owner from a fresh wallet (about 0.18 SOL of rent for the
 market's 24.8 kB and 0.12 SOL for the treasury's 16 kB, plus fees), then `set-upgrade-authority` to the multisig.
 
-Market `InitConfig` (the config account: a fresh keypair, 224 bytes, 2,449,920 lamports):
+Market `InitConfig` (the config account: a fresh keypair, 296 bytes, 2,951,040 lamports; `canon_base` and its
+bump are derived from the config's address):
 
 | Field | Mainnet value |
 |---|---|
@@ -2245,3 +2271,33 @@ the backend's view, where the worst a lie does is a transaction that fails or a 
 refuse a browser: `verify` takes several, tried in order. Tests: `web/test/verify.mjs` (26: a look-alike page, a
 false canonical flag, a clone of the market program, another config, files changed or left out, a wrong slot, an
 unreachable node).
+
+### 10.12 What a config change can do, and the floor of `delay` (the second red team's H2)
+
+The veto window of a bounty, and the wait before a new checker is in force, were both the config's `delay`, which
+had no lower bound, and the wait was computed from the delay *before* the change: so one transaction,
+`SetConfig(delay = 0)`, `SetConfig(checker = thief, admin = thief)`, `Submit`, `Award`, put a thief's checker in
+force at once and removed the old admin's veto with the same stroke. Now:
+
+* **`delay` has a floor**, a constant of the build: 172,800 s (two days) in the program deployed on mainnet,
+  `Market.entrypoint`, `build/market.so`. InitConfig and SetConfig refuse a lower one (`BadConfig`). So no bounty
+  records a veto window under two days, and Award and Release never fit in one transaction.
+* **A new checker and a new admin are in force only `max(old delay, new delay)` after the SetConfig that named
+  them**, both at least the floor. Until then the checker and the admin in force stay: the admin in force still
+  vetoes (`Veto` and `SetConfig` ask for the admin in force at that time, `adminAt`), and takes either change back
+  by naming the key in force again. The same change sent again keeps its time. A change that has come due takes
+  effect by itself (the program reads the key in force by the clock; the next SetConfig writes it into place).
+* **Everything else SetConfig sets takes effect at once but only for bounties posted afterwards**, and none of it
+  moves what a vault holds: `fee_vault` (where 5% of later SOL bounties' payouts go; copied into each bounty at
+  Post), `grace`, `term`, the minimums. A hostile admin can make new bounties unattractive (a term of one second, a
+  minimum nobody can pay); it cannot change an open bounty's fee vault, expiry, grace or veto window. A `delay`
+  lowered to the floor shortens later waits to the floor: two days is what the program guarantees, whatever a
+  config advertises.
+
+**The two builds.** The devnet build is the same source with a floor of 30 s (`Market.entrypointDevnet`,
+`build/market-devnet.so`), so that test runs need not wait two days; nothing else differs (the two files have the
+same length and differ in the few bytes of that constant; `tests/` loads both and checks that the devnet build
+takes 30 s and refuses 29, and the mainnet build refuses 30). `make` builds both from `Market/Program.lean` with
+the pinned toolchain and kit and prints their sha256; `make onchain PROGRAM=<address> SO=build/market.so` (or
+`SO=build/market-devnet.so`) compares a deployed program with either. A devnet deployment must not be read as
+evidence about the mainnet floor: the page shows each bounty's own veto window from its account.
