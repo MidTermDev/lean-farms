@@ -1380,7 +1380,34 @@ newer version matters for the cases upstream's changes name, which this suite do
 | output | a wrong proof beside declarations named like the kernels' success lines, and a string literal of them | passes | reject | reject | lean, nanoda; checker: reject |
 | output | a definition of the wrong type named like a success line (the kernel's error names it) | passes | reject | reject | lean, nanoda; checker: reject |
 
-RESOURCE_PLACEHOLDER
+**Resource cases, observed** (`refuse.mjs --real`: the checker's own limits, 900 CPU seconds and 6 GB a kernel,
+2,700 s of wall clock; files the binding program passes):
+
+| File | Lean's kernel | nanoda 0.4.33 | The checker's verdict |
+|---|---|---|---|
+| a lemma that needs `ack 4 2` unfolded | refuses within seconds (its own recursion guard) | refuses | rejected, 4 s |
+| a lemma that needs 300 gcds of numbers of 26 and 39 million bits (time, no deep recursion) | stopped by the CPU limit at 900 s (136 MB in use) | stopped by its CPU limit | rejected: "stopped by its CPU or memory limit", final |
+| a lemma that needs a power of about 4·10^14 bits | refuses by itself (exit 1), without the memory | runs to its CPU limit | rejected |
+| a definition a million applications deep | runs to the CPU limit, 900 s (about 430 MB) | crashes (its own stack) | rejected, final |
+| a definition that is a numeral of 100,000 digits (not an attack) | accepts | accepts | accepted, 4 s |
+| a wrong proof beside declarations and a string literal spelling the kernels' success lines | exit 1 | exit 1 | rejected; the record's reason is the checker's words |
+
+A kernel stopped by its limit, killed, crashed or exiting nonzero is a refusal in every case; an acceptance needs
+the kernel's own exit code 0 from both. The wall clock was never reached (it is an error, retried, and can only be
+reached on a machine too busy to give a kernel a third of a core). No file of this suite drove Lean's kernel to the
+memory limit; that the limit holds and is a final refusal is shown with a kernel run in 12 MB
+(`checker/test/data.mjs`) and by the sandbox's own probes (`isolation.sh`). At the upload: not gzip (400), over
+48 MB (413), a gzip that unpacks beyond 256 MB (cut at the limit, under 5 s), a line over 4 MB, a file over the
+size limit (`bind.mjs`, `server/test/data.mjs`).
+
+**Also run.** `checker/test/api.mjs` (48 checks, with the data-only jobs through `sign.mjs serve`),
+`checker/test/corpus.mjs` (50 of 50), `scripts/e2e.sh local` with the data scenario on a local validator (a
+descriptor's preflight from the chain's bytes, a bounty for it, a `sorry` export refused and an honest export
+accepted from wallets off the allow-list, the Award, the release, the watchdog: 68 checks), `web/test/data.mjs`
+(the app's slot form and export upload in a headless browser), `server/test/data.mjs` (36: the descriptor's
+canonical form under key order, repeated keys, number spellings and look-alike characters; a record replayed for
+another job, bounty, cluster, index, upload, market or config; an upgradeable program swapped after its proof was
+checked, whose slot turns stale and whose row falls to unproven at the next reading).
 
 **Tests.** `node checker/test/bind.mjs` (no Docker, no Lean; 104 cases): the honest export and three honest
 variants bind; every attack below is refused for the reason expected. From Lean builds (`test/fixtures/src`):
