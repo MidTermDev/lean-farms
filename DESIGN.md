@@ -2044,7 +2044,8 @@ Not covered: a submission to a bounty whose statement no invited wallet signed s
 can be accepted, so it blocks no payout); `no-verdict` rests on the export that reached the signer, as `rejected`
 already does (a backend that replaces a build host's export can cause a wrong `rejected` or `over-budget` for a
 listed wallet: the fix, the build host signing its export or the signer fetching it itself, is not built); the
-watchdog's time checks use the record's own `started` and `finished`. Nothing of this is on chain: a per-index
+watchdog's time checks use the record's own `started` and `finished`, the signer's clock, against the chain's,
+which runs behind it: a refusal counts as made after the Award it serves only beyond `--skew` seconds (120). Nothing of this is on chain: a per-index
 timeout there would need an account per submission. Tests: `checker/test/refuse.mjs` (17), `server/test/run.mjs`.
 
 ### 10.5 Keys that would exist on mainnet, and what each can do

@@ -100,7 +100,7 @@ rc=${PIPESTATUS[0]}
 log "watchdog"
 # (exit 3: no mismatch, but an Award rests on a refused lower index whose veto window is still open: a warning to review)
 set +e
-node "$repo/scripts/watch.mjs" --rpc "$RPC" --api "http://127.0.0.1:$PORT" --market "$(pk market)" --config "$(pk market-config)" --once | tee -a "$WORK/logs/e2e.log"
+node "$repo/scripts/watch.mjs" --rpc "$RPC" --api "http://127.0.0.1:$PORT" --market "$(pk market)" --config "$(pk market-config)" --once --skew "$([ "$cluster" = local ] && echo 900 || echo 120)" | tee -a "$WORK/logs/e2e.log"
 w=${PIPESTATUS[0]}
 set -e
 [ "$w" = 0 ] || [ "$w" = 3 ] || rc=1

@@ -883,7 +883,7 @@ try {
     await post(held.get("sign:4"), acc);
     check("refusals: the listed wallet's submission is accepted; the one before it still waits", (await sub(4)).status === "accepted" && (await sub(3)).status === "waiting");
     const watch = (...more) => new Promise((resolve) => {
-      const c = spawn(process.execPath, [path.join(here, "../../scripts/watch.mjs"), "--rpc", a.rpc.url, "--api", a.base, "--market", a.market, "--config", a.config, "--once", "--from", String(T), ...more]); // (the fixture's earlier awards have no records in this backend)
+      const c = spawn(process.execPath, [path.join(here, "../../scripts/watch.mjs"), "--rpc", a.rpc.url, "--api", a.base, "--market", a.market, "--config", a.config, "--once", "--from", String(T), "--skew", "0", ...more]); // (the fixture's earlier awards have no records in this backend)
       let stdout = ""; c.stdout.on("data", (x) => (stdout += x)); c.stderr.on("data", (x) => (stdout += x));
       c.on("close", (status) => resolve({ status, stdout }));
     });

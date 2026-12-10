@@ -7,7 +7,7 @@
 // next_from, after the veto window). It trusts the backend for nothing it can check.
 //
 //   node scripts/watch.mjs --rpc URL --api URL --market PROGRAM --config CONFIG [--once] [--interval 60] [--webhook URL]
-//                          [--from UNIX_TIME]
+//                          [--from UNIX_TIME] [--skew SECONDS]
 //   (or RPC_URL, API_URL, MARKET_PROGRAM, MARKET_CONFIG, WEBHOOK_URL, WATCH_FROM in the environment)
 //                          [--refuse-after SECONDS]
 // A lower index resolved by a `refused` record (the checker gave no verdict on it: the stalling fix) does not make an
@@ -28,6 +28,9 @@ const arg = (name, envName) => { const i = process.argv.indexOf(`--${name}`); re
 const RPC_URL = arg("rpc", "RPC_URL"), API = (arg("api", "API_URL") || "").replace(/\/$/, ""), MARKET = arg("market", "MARKET_PROGRAM"), CONFIG = arg("config", "MARKET_CONFIG");
 const ONCE = process.argv.includes("--once"), INTERVAL = Number(arg("interval", "WATCH_INTERVAL") || 60), WEBHOOK = arg("webhook", "WEBHOOK_URL");
 const FROM = Number(arg("from", "WATCH_FROM") || 0);
+// A record's `finished` is the signer's clock, an Award's time the chain's, which runs behind it (seconds on a
+// cluster, more on a test validator): a refusal counts as made after the Award only beyond this many seconds.
+const SKEW = Number(arg("skew", "WATCH_SKEW") ?? 120);
 const REFUSE_AFTER = arg("refuse-after", "REFUSE_AFTER");
 const REASONS = ["not-invited", "no-verdict", "over-budget"];
 if (!RPC_URL || !API || !MARKET || !CONFIG) { console.error("usage: node scripts/watch.mjs --rpc URL --api URL --market PROGRAM --config CONFIG [--once]"); process.exit(2); }
@@ -142,7 +145,7 @@ async function checkOnce() {
         if (vetoedIdx(i)) continue;
         const last = records.filter((x) => x.parsed?.kind === "check" && x.parsed.bounty === a.accounts.bounty && x.parsed.index === i).at(-1)?.parsed;
         const lastRec = records.filter((x) => x.parsed?.kind === "check" && x.parsed.bounty === a.accounts.bounty && x.parsed.index === i).at(-1);
-        if (last?.result === "refused" && a.time != null && last.finished > a.time) wrong.push(`lower index ${i} was refused only after the Award (record ${lastRec.hash})`);
+        if (last?.result === "refused" && a.time != null && last.finished > a.time + SKEW) wrong.push(`lower index ${i} was refused only after the Award (record ${lastRec.hash})`);
         else if (last?.result === "refused") over.push(`lower index ${i} was refused (${last.reason}; record ${lastRec.hash})`);
         else if (!last || !["rejected", "lapsed"].includes(last.result)) wrong.push(`lower index ${i} is ${last ? last.result : "unresolved"}`);
       }
