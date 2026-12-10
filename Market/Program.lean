@@ -36,7 +36,8 @@ Bounty (owned by this program, 464 bytes):
     [0..8] magic "LPMBNTY2"  [8] state 1 OPEN 2 AWARDED 3 REFUNDING 4 PAID  [9] kind 0 SOL 1 $LEAN  [10] vault_bump
     [12..16] submissions     [16] config  [48] sponsor  [80] refund_owner  [112] vault  [144] fee_vault
     [176] base  [184] expiry  [192] grace  [200] delay  [208] program_id  [240] build_hash
-    [272] statement_hash  [304] env_hash  [336] winner  [368] commitment  [400] verdict_hash
+    [272] statement_hash  [304] env_hash  [336] winner (SOL: the account paid; $LEAN: the wallet whose $LEAN
+    accounts may be paid)  [368] commitment  [400] verdict_hash
     [432] award_time  [440..444] award_index
     [448..456] receipts: the receipts not yet settled
     [456..464] contributed: the sum of their amounts (0 once paid out)
@@ -52,18 +53,18 @@ refund takes only what is above.
 ## Instructions (tag = first byte)
 
     0 InitConfig  [0, delay u64, grace u64, min_sol u64, min_lean u64, term u64]
-                  admin (S), config (S, W), checker, fee_vault, lean_mint
+                  admin (S), config (S, W), checker, fee_vault (W), lean_mint
     1 SetConfig   [1, delay u64, grace u64, min_sol u64, min_lean u64, term u64]
-                  admin (S), config (W), new_admin, checker, fee_vault
+                  admin (S), config (W), new_admin, checker, fee_vault (W)
     2 Post        [2, kind, vault_bump, expiry u64, program_id, build_hash, statement_hash, env_hash, bounty_bump]
                   SOL: sponsor (S), bounty (W; S unless canonical), config, system_program
                   $LEAN: + refund_owner, vault, vault_auth (W)
                   canonical (the bounty did not sign): expiry is 0 in the data
     3 Submit      [3, commitment 32]          prover (S), bounty (W), payee
-    4 Award       [4, index u32, commitment 32, verdict_hash 32]   checker (S), config, bounty (W), payee
+    4 Award       [4, index u32, commitment 32, verdict_hash 32]   checker (S), config, bounty (W), payee (SOL: W)
     5 Veto        [5]                         admin (S), config, bounty (W)
     6 Release     [6]   SOL: bounty (W), winner (W), fee_vault (W), sponsor (W)
-                        $LEAN: bounty (W), winner (W), sponsor (W), vault (W), vault_auth, mint, token_program
+                        $LEAN: bounty (W), to (W), sponsor (W), vault (W), vault_auth, mint, token_program
     7 Refund      [7]   SOL: bounty (W), sponsor (W)
                         $LEAN: bounty (W), sponsor (W), to (W), vault (W), vault_auth, mint, token_program
     8 Contribute  [8, amount u64]
@@ -73,7 +74,8 @@ refund takes only what is above.
                   SOL (or any paid bounty): bounty (W), receipt (W), contributor (W)
                   $LEAN: bounty (W), receipt (W), contributor (W), to (W), vault (W), vault_auth, mint, token_program
 
-Release pays the whole escrow; with receipts outstanding the bounty stays as PAID until each is settled (its rent
+Release pays the whole escrow (a $LEAN bounty: into any $LEAN account the winner's wallet owns, so that a
+payout can always be made); with receipts outstanding the bounty stays as PAID until each is settled (its rent
 to its contributor), else it is closed at once. Refund pays the sponsor what the escrow holds above `contributed`
 (a $LEAN bounty: into any $LEAN account that `refund_owner` owns), marks an OPEN bounty REFUNDING, and closes the
 bounty (and its emptied $LEAN vault) to the sponsor once no receipt is left: it is called again for that after
@@ -291,6 +293,8 @@ decreasing_by
   SolanaM.require ((← AccountView.readDataU8 leanMint 45) == 1) Err.uninitializedAccount
   SolanaM.require ((← AccountView.readDataU32 leanMint 46) == 0) E.badMint
   mintExts leanMint.dataPtr ml 166 8
+  -- (the fee vault was passed writable: the runtime allows that of no reserved address, so Release can credit it)
+  SolanaM.require (← AccountView.isWritable feeVault) E.badConfig
   let d := config.dataPtr
   zeroWords d 0 28
   storeU64 d 0 configMagic
@@ -310,6 +314,7 @@ watcher can veto what a stolen admin key installs: until then the current checke
   let d := config.dataPtr
   requireSigner admin
   requireKey admin (d + cAdmin) E.wrongAdmin
+  SolanaM.require (← AccountView.isWritable feeVault) E.badConfig
   -- a change that has come due becomes the checker
   let cur ← checkerAt d now
   copyKey (d + cChecker) cur
@@ -458,12 +463,15 @@ Records the vault, its bump and the owner of the accounts the sponsor's refund m
   let last ← checkedAdd64 (← loadU64 d bExpiry) (← loadU64 d bGrace)
   SolanaM.require (now < last) E.tooLate
   -- (so that Release never sees one account twice)
-  requireNotKey payee bounty.keyPtr E.badPayee
-  requireNotKey payee (d + bSponsor) E.badPayee
-  requireNotKey payee (d + bFeeVault) E.badPayee
-  requireNotKey payee (d + bVault) E.badPayee
-  if (← loadU8 d bKind) == 1 then
-    checkLeanAccount payee (c + cLeanMint) E.badPayee
+  -- SOL: the payee is the account Release pays. It is none of the accounts Release names beside it (an account
+  -- given twice is refused), and it was passed writable, which the runtime allows of no reserved address: so a
+  -- Release can always name it and credit it. $LEAN: the payee is only a key, the winner's wallet; Release pays
+  -- any $LEAN account that key owns, so nothing done to one token account can keep the payout from it.
+  if (← loadU8 d bKind) == 0 then
+    requireNotKey payee bounty.keyPtr E.badPayee
+    requireNotKey payee (d + bSponsor) E.badPayee
+    requireNotKey payee (d + bFeeVault) E.badPayee
+    SolanaM.require (← AccountView.isWritable payee) E.badPayee
   storeU8 d bState stAwarded
   copyKey (d + bWinner) payee.keyPtr
   copyKey (d + bCommitment) (ixPtr + 5)
@@ -667,16 +675,17 @@ checked by the caller. -/
     moveLamports bounty sponsor (← AccountView.lamports bounty)
     zeroWords d 0 58
 
-/-- Pays a $LEAN bounty: the whole vault to the winner. With receipts left it stays, PAID. -/
-@[noinline] def releaseLean (bounty winner sponsor vault vaultAuth mint tokProg : AccountView) (progId : Ptr)
+/-- Pays a $LEAN bounty: the whole vault into `dest`, any $LEAN account that the recorded winner (a wallet's key)
+owns: whoever sends Release chooses which, but only among the winner's own. With receipts left it stays, PAID. -/
+@[noinline] def releaseLean (bounty dest sponsor vault vaultAuth mint tokProg : AccountView) (progId : Ptr)
     (now : UInt64) : SolanaM Unit := do
   checkDue bounty progId now 1
   let d := bounty.dataPtr
-  requireKey winner (d + bWinner) E.wrongAccount
+  checkOwnedLean dest mint.keyPtr (d + bWinner)
   requireKey sponsor (d + bSponsor) E.wrongAccount
   storeU8 d bState stPaid
   storeU64 d bContributed 0
-  payOutLean bounty sponsor winner vault vaultAuth mint tokProg
+  payOutLean bounty sponsor dest vault vaultAuth mint tokProg
 
 /-- The sponsor's refund of a $LEAN bounty, into a $LEAN account that `refund_owner` owns. -/
 @[noinline] def refundLean (bounty sponsor dest vault vaultAuth mint tokProg : AccountView) (progId : Ptr)

@@ -228,14 +228,14 @@ fn init_config_ix(c: &Chain, admin: &Address, config: &Address, checker: &Addres
     d.extend_from_slice(&delay.to_le_bytes());
     d.extend_from_slice(&grace.to_le_bytes());
     for v in [MIN_SOL, MIN_LEAN, TERM] { d.extend_from_slice(&v.to_le_bytes()); }
-    Instruction { program_id: c.market, accounts: vec![meta(*admin, true, false), meta(*config, true, true), meta(*checker, false, false), meta(*fee_vault, false, false), meta(*mint, false, false)], data: d }
+    Instruction { program_id: c.market, accounts: vec![meta(*admin, true, false), meta(*config, true, true), meta(*checker, false, false), meta(*fee_vault, false, true), meta(*mint, false, false)], data: d }
 }
 fn set_config_ix(c: &Chain, admin: &Address, config: &Address, new_admin: &Address, checker: &Address, fee_vault: &Address, delay: u64, grace: u64) -> Instruction {
     let mut d = vec![1u8];
     d.extend_from_slice(&delay.to_le_bytes());
     d.extend_from_slice(&grace.to_le_bytes());
     for v in [MIN_SOL, MIN_LEAN, TERM] { d.extend_from_slice(&v.to_le_bytes()); }
-    Instruction { program_id: c.market, accounts: vec![meta(*admin, true, false), meta(*config, false, true), meta(*new_admin, false, false), meta(*checker, false, false), meta(*fee_vault, false, false)], data: d }
+    Instruction { program_id: c.market, accounts: vec![meta(*admin, true, false), meta(*config, false, true), meta(*new_admin, false, false), meta(*checker, false, false), meta(*fee_vault, false, true)], data: d }
 }
 /// The config's least contribution in lamports and in $LEAN units, and a canonical bounty's term.
 const MIN_SOL: u64 = 10_000_000;
@@ -277,7 +277,7 @@ fn award_ix(c: &Chain, checker: &Address, config: &Address, bounty: &Address, pa
     d.extend_from_slice(&index.to_le_bytes());
     d.extend_from_slice(commit);
     d.extend_from_slice(verdict);
-    Instruction { program_id: c.market, accounts: vec![meta(*checker, true, false), meta(*config, false, false), meta(*bounty, false, true), meta(*payee, false, false)], data: d }
+    Instruction { program_id: c.market, accounts: vec![meta(*checker, true, false), meta(*config, false, false), meta(*bounty, false, true), meta(*payee, false, true)], data: d }
 }
 fn veto_ix(c: &Chain, admin: &Address, config: &Address, bounty: &Address) -> Instruction {
     Instruction { program_id: c.market, accounts: vec![meta(*admin, true, false), meta(*config, false, false), meta(*bounty, false, true)], data: vec![5] }
@@ -678,6 +678,11 @@ fn award_tests(r: &mut Report, c: &mut Chain) {
     r.refused("Award: payee = the sponsor", award(c, &m, &b, &b.sponsor.pubkey(), 1), &custom(11));
     r.refused("Award: payee = the fee vault", award(c, &m, &b, &m.fee_vault, 1), &custom(11));
     r.refused("Award: payee = the bounty (a repeated account)", award(c, &m, &b, &b.key, 1), "InvalidAccountData");
+    let mut ix = award_ix(c, &m.checker.pubkey(), &m.config, &b.key, &payee2, 1, &commit, &[9; 32]);
+    ix.accounts[3].is_writable = false;
+    r.refused("Award SOL: a payee not passed writable", c.send(&[ix], &[&m.checker]), &custom(11));
+    r.refused("Award SOL: payee = the System program (the runtime lets no reserved address be written)", award(c, &m, &b, &SYSTEM, 1), &custom(11));
+    r.refused("Award SOL: payee = the Clock sysvar", award(c, &m, &b, &address!("SysvarC1ock11111111111111111111111111111111"), 1), &custom(11));
     let m2 = market(c, None);
     let ix = award_ix(c, &m2.checker.pubkey(), &m2.config, &b.key, &payee2, 1, &commit, &[9; 32]);
     r.refused("Award: through another config (its own checker)", c.send(&[ix], &[&m2.checker]), &custom(7));
@@ -860,15 +865,11 @@ fn lean_flow(r: &mut Report, c: &mut Chain) {
     let prover = c.wallet();
     let p_acc = c.ata(&TOKEN_2022, &m.mint, &prover.pubkey());
     submit(c, &b, &prover, &p_acc).unwrap();
-    r.refused("Award $LEAN: payee = the vault", award(c, &m, &b, &b.vault, 0), &custom(11));
-    r.refused("Award $LEAN: payee a wallet, not a $LEAN account", award(c, &m, &b, &prover.pubkey(), 0), &custom(11));
+    // the payee of a $LEAN bounty is a wallet's key: Release pays any $LEAN account that wallet owns
     let other_mint = c.lean_mint();
     let wrong = c.ata(&TOKEN_2022, &other_mint, &prover.pubkey());
-    r.refused("Award $LEAN: payee a Token-2022 account of another mint", award(c, &m, &b, &wrong, 0), &custom(11));
-    let spl = c.mint(&TOKEN, 6, &c.payer.pubkey());
-    let spl_acc = c.ata(&TOKEN, &spl, &prover.pubkey());
-    r.refused("Award $LEAN: payee an SPL Token account", award(c, &m, &b, &spl_acc, 0), &custom(11));
-    r.ok("Award $LEAN: to the prover's $LEAN account", award(c, &m, &b, &p_acc, 0));
+    r.ok("Award $LEAN: to the prover's wallet", award(c, &m, &b, &prover.pubkey(), 0));
+    r.check("Award $LEAN: the winner recorded is the wallet", c.key_at(&b.key, 336) == prover.pubkey(), String::new());
     c.set_now(c.now() + DELAY);
     let ix = release_lean_ix(c, &b, &p_acc, &m.mint);
     let mut bad = ix.clone();
@@ -880,7 +881,16 @@ fn lean_flow(r: &mut Report, c: &mut Chain) {
     let mut bad = ix.clone();
     bad.accounts[3] = meta(wrong, false, true);
     r.refused("Release $LEAN: another vault", c.send(&[bad], &[]), &custom(7));
-    c.record_ix("ReleaseLean", &ix, &format!("{{\"bounty\":\"{}\",\"winner\":\"{p_acc}\",\"sponsor\":\"{s}\",\"vault\":\"{}\",\"vaultAuth\":\"{}\",\"mint\":\"{}\"}}",
+    let mut bad = ix.clone();
+    bad.accounts[1] = meta(top_acc, false, true);
+    r.refused("Release $LEAN: into a $LEAN account the winner does not own", c.send(&[bad], &[]), &custom(7));
+    let mut bad = ix.clone();
+    bad.accounts[1] = meta(wrong, false, true);
+    r.refused("Release $LEAN: into the winner's account of another mint", c.send(&[bad], &[]), &custom(7));
+    let mut bad = ix.clone();
+    bad.accounts[1] = meta(prover.pubkey(), false, true);
+    r.refused("Release $LEAN: into the winner's wallet itself", c.send(&[bad], &[]), &custom(7));
+    c.record_ix("ReleaseLean", &ix, &format!("{{\"bounty\":\"{}\",\"to\":\"{p_acc}\",\"sponsor\":\"{s}\",\"vault\":\"{}\",\"vaultAuth\":\"{}\",\"mint\":\"{}\"}}",
         b.key, b.vault, b.vault_auth, m.mint));
     let fee_before = c.lamports(&m.fee_vault);
     let lamports_before = c.lamports(&s) + c.lamports(&b.key) + c.lamports(&b.vault);

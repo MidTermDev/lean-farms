@@ -48,9 +48,13 @@ pub fn sweep_ix(c: &Chain, t: &Treasury, from: &Address, mint: &Address) -> Inst
 /// A contribution as the app sends it: for a new receipt, System createAccount (the contributor pays its rent) and
 /// Contribute in one transaction; for an existing one, Contribute alone. Answers the receipt's address.
 pub fn contribute(c: &mut Chain, m: &Market, b: &Bounty, who: &Keypair, receipt: Option<Address>, amount: u64) -> Result<Address, String> {
+    contribute_from(c, m, b, who, receipt, amount, None)
+}
+/// The same, a $LEAN amount from the token account `from` (default: the contributor's associated one).
+pub fn contribute_from(c: &mut Chain, m: &Market, b: &Bounty, who: &Keypair, receipt: Option<Address>, amount: u64, from: Option<Address>) -> Result<Address, String> {
     let w = who.pubkey();
     let lean = b.vault != Address::default();
-    let from = Chain::ata_address(&TOKEN_2022, &m.mint, &w);
+    let from = from.unwrap_or(Chain::ata_address(&TOKEN_2022, &m.mint, &w));
     let ix = |c: &Chain, r: &Address| if lean { contribute_lean_ix(c, &w, b, r, &m.config, &from, &m.mint, amount) } else { contribute_sol_ix(c, &w, &b.key, r, &m.config, amount) };
     match receipt {
         Some(r) => { let ix = ix(c, &r); c.send(&[ix], &[who]).map(|_| r) }
@@ -535,8 +539,8 @@ fn lean_tests(r: &mut Report, c: &mut Chain, m: &Market, name: &str) {
     let (carol, _) = lean_wallet(c, m, 8_000_000);
     let rc = contribute(c, m, &b, &carol, None, 8_000_000).unwrap();
     let rb = contribute(c, m, &b, &bob, None, 2_000_000).unwrap();
-    submit(c, &b, &prover, &pa).unwrap();
-    award(c, m, &b, &pa, 0).unwrap();
+    submit(c, &b, &prover, &prover.pubkey()).unwrap();
+    award(c, m, &b, &prover.pubkey(), 0).unwrap();
     r.refused(&format!("{name}: Release $LEAN with contributions: before the veto window ends"), c.send(&[release_lean_ix(c, &b, &pa, &m.mint)], &[]), &custom(4));
     c.set_now(c.now() + DELAY);
     let res = c.send(&[release_lean_ix(c, &b, &pa, &m.mint)], &[]);
@@ -773,14 +777,14 @@ fn random_run(r: &mut Report, c: &mut Chain, m: &Market, steps: u64, seed: u64) 
     let mut rng = Rng(0x9E3779B97F4A7C15 ^ seed.wrapping_mul(0xD1B54A32D192ED03));
     const N: usize = 6;
     let wallets: Vec<Keypair> = (0..N).map(|_| { let k = Keypair::new(); c.fund(&k.pubkey(), 1_000_000 * SOL); k }).collect();
-    let toks: Vec<Address> = wallets.iter().map(|k| { let a = c.ata(&TOKEN_2022, &m.mint, &k.pubkey()); c.give(&a, 1 << 50); a }).collect();
+    let mut toks: Vec<Address> = wallets.iter().map(|k| { let a = c.ata(&TOKEN_2022, &m.mint, &k.pubkey()); c.give(&a, 1 << 50); a }).collect();
     // what each wallet should hold: lamports and $LEAN (the test's payer pays every fee)
     let mut lam: Vec<u64> = wallets.iter().map(|k| c.lamports(&k.pubkey())).collect();
     let mut tok: Vec<u64> = toks.iter().map(|a| c.balance(a)).collect();
     let mut fee = c.lamports(&m.fee_vault);
     let mut bs: Vec<MB> = vec![];
     let mut bad = String::new();
-    let (mut done, mut refused) = ([0u64; 9], 0u64);
+    let (mut done, mut refused, mut rotated) = ([0u64; 9], 0u64, 0u64);
     let mut hn = 0u8;
     let unit = |lean: bool, rng: &mut Rng| if lean { MIN_LEAN + rng.below(1 << 30) } else { MIN_SOL + rng.below(1 << 33) };
     for step in 0..steps {
@@ -829,7 +833,7 @@ fn random_run(r: &mut Report, c: &mut Chain, m: &Market, steps: u64, seed: u64) 
                     // contribute
                     let amount = if rng.below(10) == 0 { rng.below(if x.lean { MIN_LEAN } else { MIN_SOL }) } else { unit(x.lean, &mut rng) };
                     let want = x.st == St::Open && now < x.expiry && amount >= if x.lean { MIN_LEAN } else { MIN_SOL };
-                    let res = contribute(c, m, &x.b, &k, x.rec[w].map(|q| q.0), amount);
+                    let res = contribute_from(c, m, &x.b, &k, x.rec[w].map(|q| q.0), amount, Some(toks[w]));
                     if res.is_ok() != want { bad = format!("step {step}: contribute {amount} to bounty {bi} ({:?}) {res:?}, expected {want}", x.st); break; }
                     if let Ok(ra) = res {
                         if x.rec[w].is_none() { lam[w] -= rent(RECEIPT); }
@@ -849,15 +853,15 @@ fn random_run(r: &mut Report, c: &mut Chain, m: &Market, steps: u64, seed: u64) 
                     }
                 }
                 40..=49 => {
-                    let payee = if x.lean { toks[w] } else { k.pubkey() };
+                    let payee = k.pubkey();
                     let res = submit(c, &x.b, &k, &payee);
                     let want = x.st == St::Open && now < x.expiry;
                     if res.is_ok() != want { bad = format!("step {step}: submit {res:?}, expected {want}"); break; }
                     if want { x.subs += 1; done[2] += 1; } else { refused += 1; }
                 }
                 50..=59 => {
-                    // award to wallet w (never the sponsor: the program refuses a SOL payee that is the sponsor)
-                    let payee = if x.lean { toks[w] } else { k.pubkey() };
+                    // award to wallet w (a SOL payee that is the sponsor is refused; a $LEAN winner may be anyone)
+                    let payee = k.pubkey();
                     let res = award(c, m, &x.b, &payee, 0);
                     let want = x.st == St::Open && x.subs > 0 && now < x.expiry + GRACE && (x.lean || w != sp);
                     if res.is_ok() != want { bad = format!("step {step}: award {res:?}, expected {want}"); break; }
@@ -887,7 +891,8 @@ fn random_run(r: &mut Report, c: &mut Chain, m: &Market, steps: u64, seed: u64) 
                 74..=83 => {
                     // the sponsor's refund, sometimes signed by the sponsor (a cancel)
                     let signs = rng.below(3) == 0;
-                    let ix = if x.lean { refund_lean_ix(c, &x.b, &m.mint, signs) } else { refund_sol_ix(c, &x.b.key, &x.b.sponsor.pubkey(), signs) };
+                    let mut ix = if x.lean { refund_lean_ix(c, &x.b, &m.mint, signs) } else { refund_sol_ix(c, &x.b.key, &x.b.sponsor.pubkey(), signs) };
+                    if x.lean { ix.accounts[2] = meta(toks[sp], false, true); }
                     let res = if signs { c.send(&[ix], &[&x.b.sponsor]) } else { c.send(&[ix], &[]) };
                     let want = match x.st { St::Open => due || (signs && x.subs == 0 && live == 0), St::Refunding | St::Paid => true, _ => false };
                     if res.is_ok() != want { bad = format!("step {step}: refund of bounty {bi} ({:?}, signs {signs}) {res:?}, expected {want}", x.st); break; }
@@ -914,6 +919,21 @@ fn random_run(r: &mut Report, c: &mut Chain, m: &Market, steps: u64, seed: u64) 
                             done[7] += 1;
                         } else { refused += 1; }
                     }
+                }
+                96..=97 => {
+                    // wallet w moves its $LEAN to a new token account of its own and closes the old one: every
+                    // refund and payout owed to it must still be reachable, in the account it has now
+                    let fresh = Keypair::new();
+                    let mut init = vec![18u8];
+                    init.extend_from_slice(k.pubkey().as_ref());
+                    let p = c.payer.pubkey();
+                    let mut ixs = vec![c.create_account(&p, &fresh.pubkey(), 165, &TOKEN_2022),
+                        Instruction { program_id: TOKEN_2022, accounts: vec![meta(fresh.pubkey(), false, true), meta(m.mint, false, false)], data: init }];
+                    if tok[w] > 0 { ixs.push(c.transfer_checked(&TOKEN_2022, &toks[w], &m.mint, &fresh.pubkey(), &k.pubkey(), tok[w], 6)); }
+                    ixs.push(Instruction { program_id: TOKEN_2022, accounts: vec![meta(toks[w], false, true), meta(p, false, true), meta(k.pubkey(), true, false)], data: vec![9] });
+                    if let Err(e) = c.send(&ixs, &[&fresh, &k]) { bad = format!("step {step}: a wallet could not move its $LEAN: {e}"); break; }
+                    toks[w] = fresh.pubkey();
+                    rotated += 1;
                 }
                 _ => { c.set_now(now + rng.below(3 * DAY)); done[8] += 1; }
             }
@@ -943,7 +963,7 @@ fn random_run(r: &mut Report, c: &mut Chain, m: &Market, steps: u64, seed: u64) 
         if c.lamports(&m.fee_vault) != fee { bad = format!("step {step}: the fee vault holds {} (model {fee})", c.lamports(&m.fee_vault)); }
         if !bad.is_empty() { bad += &at; }
     }
-    r.check(&format!("random run, seed {seed}: {steps} steps over {} bounties ({} posts, {} contributions, {} submissions, {} awards, {} vetoes, {} releases, {} sponsor refunds, {} receipts settled, {refused} refusals as predicted): after every step each escrow holds exactly the sponsor's part plus its receipts, and every wallet what the model says",
+    r.check(&format!("random run, seed {seed}: {steps} steps over {} bounties ({} posts, {} contributions, {} submissions, {} awards, {} vetoes, {} releases, {} sponsor refunds, {} receipts settled, {rotated} times a wallet closed its $LEAN account for a new one, {refused} refusals as predicted): after every step each escrow holds exactly the sponsor's part plus its receipts, and every wallet what the model says",
         bs.len(), done[0], done[1], done[2], done[3], done[4], done[5], done[6], done[7]), bad.is_empty(), bad.clone());
     if !bad.is_empty() { return; }
     // the end: time passes; awards are released; everything else is refunded; everyone is made whole
@@ -972,7 +992,8 @@ fn random_run(r: &mut Report, c: &mut Chain, m: &Market, steps: u64, seed: u64) 
                 if x.lean { tok[w] += amount } else { lam[w] += amount }
             }
         }
-        let ix = if x.lean { refund_lean_ix(c, &x.b, &m.mint, false) } else { refund_sol_ix(c, &x.b.key, &x.b.sponsor.pubkey(), false) };
+        let mut ix = if x.lean { refund_lean_ix(c, &x.b, &m.mint, false) } else { refund_sol_ix(c, &x.b.key, &x.b.sponsor.pubkey(), false) };
+        if x.lean { ix.accounts[2] = meta(toks[sp], false, true); }
         whole &= c.send(&[ix], &[]).is_ok();
         if x.lean { tok[sp] += x.stake } else { lam[sp] += x.stake }
         lam[sp] += x.rents;
@@ -980,6 +1001,111 @@ fn random_run(r: &mut Report, c: &mut Chain, m: &Market, steps: u64, seed: u64) 
     }
     for i in 0..N { whole &= c.lamports(&wallets[i].pubkey()) == lam[i] && c.balance(&toks[i]) == tok[i]; }
     r.check(&format!("random run, seed {seed}: at the end every unawarded bounty refunds each contributor and its sponsor exactly, every award pays the whole vault, every bounty, vault and receipt is closed with its rent returned"), whole, String::new());
+}
+
+// ---------------------------------------------------------------- a payout is always reachable
+
+/// From AWARDED past the veto window the winner can always be paid, whatever anyone did to any token account
+/// (the red team's F1: a $LEAN payee account closed after the award locked the vault for good), and a SOL payee is
+/// an account that can be credited.
+fn reachable_tests(r: &mut Report, c: &mut Chain) {
+    let m = market(c, None);
+    let t = c.now();
+    let sponsor = c.wallet();
+    let b = post_lean(c, &m, sponsor, None, t + 30 * DAY, 5_000_000).unwrap();
+    let (alice, aa) = lean_wallet(c, &m, 3_000_000);
+    let ra = contribute(c, &m, &b, &alice, None, 2_000_000).unwrap();
+    // the winner is a wallet; it has a $LEAN account at the award and closes it afterwards
+    let winner = c.wallet();
+    let w = winner.pubkey();
+    let payee = c.ata(&TOKEN_2022, &m.mint, &w);
+    let prover = c.wallet();
+    submit(c, &b, &prover, &w).unwrap();
+    award(c, &m, &b, &w, 0).unwrap();
+    let close = Instruction { program_id: TOKEN_2022, accounts: vec![meta(payee, false, true), meta(w, false, true), meta(w, true, false)], data: vec![9] };
+    c.send(&[close], &[&winner]).unwrap();
+    c.set_now(c.now() + DELAY + 1);
+    r.refused("F1: the winner closed its $LEAN account after the award: a Release into the closed account is refused", c.send(&[release_lean_ix(c, &b, &payee, &m.mint)], &[]), &custom(7));
+    r.refused("F1: nobody can send the payout to an account the winner does not own", c.send(&[release_lean_ix(c, &b, &aa, &m.mint)], &[]), &custom(7));
+    r.check("F1: the bounty is still AWARDED with the whole vault", state(c, &b.key) == 2 && c.balance(&b.vault) == 7_000_000, String::new());
+    // a stranger makes the winner a new account (not the associated one) and sends Release into it
+    let fresh = Keypair::new();
+    let mut init = vec![18u8];
+    init.extend_from_slice(w.as_ref());
+    let ixs = [c.create_account(&c.payer.pubkey(), &fresh.pubkey(), 165, &TOKEN_2022),
+        Instruction { program_id: TOKEN_2022, accounts: vec![meta(fresh.pubkey(), false, true), meta(m.mint, false, false)], data: init }];
+    c.send(&ixs, &[&fresh]).unwrap();
+    let res = c.send(&[release_lean_ix(c, &b, &fresh.pubkey(), &m.mint)], &[]);
+    r.check("F1: Release by a stranger into an account a stranger made for the winner: the whole vault is the winner's; the bounty is PAID",
+        res.is_ok() && c.balance(&fresh.pubkey()) == 7_000_000 && c.key_at(&fresh.pubkey(), 32) == w && state(c, &b.key) == 4 && c.balance(&b.vault) == 0, format!("{res:?}"));
+    r.ok("F1: the receipt is closed afterwards", c.send(&[refund_contribution_ix(c, &b.key, &ra, &alice.pubkey())], &[]));
+    // the same with the associated account made again at its old address
+    let sponsor = c.wallet();
+    let b = post_lean(c, &m, sponsor, None, c.now() + 30 * DAY, 4_000_000).unwrap();
+    submit(c, &b, &prover, &w).unwrap();
+    award(c, &m, &b, &w, 0).unwrap();
+    c.set_now(c.now() + DELAY);
+    r.refused("F1: no account of the winner's exists: Release into the address of its associated one is refused", c.send(&[release_lean_ix(c, &b, &payee, &m.mint)], &[]), &custom(7));
+    let again = c.ata(&TOKEN_2022, &m.mint, &w);
+    let res = c.send(&[release_lean_ix(c, &b, &again, &m.mint)], &[]);
+    r.check("F1: the associated account made again, by anyone: the payout goes through and the bounty is closed", res.is_ok() && again == payee && c.balance(&again) == 4_000_000 && c.gone(&b.key), format!("{res:?}"));
+    // the winner's wallet may be the sponsor's (it proved its own bounty), or own no account yet at the award
+    let sponsor = c.wallet();
+    let sk = sponsor.pubkey();
+    let b = post_lean(c, &m, sponsor, None, c.now() + 30 * DAY, 1_000_000).unwrap();
+    submit(c, &b, &prover, &sk).unwrap();
+    r.ok("Award $LEAN: the winner's wallet may be the sponsor's", award(c, &m, &b, &sk, 0));
+    c.set_now(c.now() + DELAY);
+    r.ok("Release $LEAN: into the sponsor's own account", c.send(&[release_lean_ix(c, &b, &b.refund_to, &m.mint)], &[]));
+
+    // SOL payees
+    let sol_case = |c: &mut Chain, payee: &Address, escrow: u64| -> (Bounty, Result<Vec<String>, String>) {
+        let sp = c.wallet();
+        let b = post_sol(c, &m, sp, c.now() + 30 * DAY, escrow).unwrap();
+        let pr = c.wallet();
+        submit(c, &b, &pr, payee).unwrap();
+        let a = award(c, &m, &b, payee, 0);
+        if a.is_err() { return (b, a); }
+        c.set_now(c.now() + DELAY);
+        let res = c.send(&[release_sol_ix(c, &b.key, payee, &m.fee_vault, &b.sponsor.pubkey())], &[]);
+        (b, res)
+    };
+    // a program's account (executable), an account another program owns with data, a token account
+    let exe = c.stub;
+    let before = c.lamports(&exe);
+    let (_, res) = sol_case(c, &exe, SOL);
+    r.check("SOL payee: an executable account (a program's) is paid", res.is_ok() && c.account(&exe).executable && c.lamports(&exe) == before + SOL - SOL / 20, format!("{res:?}"));
+    let owned = Address::new_unique();
+    c.svm.set_account(owned, Account { lamports: SOL, data: vec![7; 300], owner: c.treasury, ..Default::default() }).unwrap();
+    let (_, res) = sol_case(c, &owned, SOL);
+    r.check("SOL payee: an account another program owns, with data, is paid", res.is_ok() && c.lamports(&owned) == SOL + SOL - SOL / 20, format!("{res:?}"));
+    let (_, res) = sol_case(c, &aa, SOL);
+    r.check("SOL payee: a token account is paid lamports", res.is_ok(), format!("{res:?}"));
+    // an empty account and a payout below the rent-exempt minimum of an account: refused by the runtime until the
+    // account holds something; anyone can send it that, so the payout stays reachable
+    let empty = Address::new_unique();
+    let (b, res) = sol_case(c, &empty, 100_000);
+    r.refused("SOL payee: an empty account and a payout of 95,000 lamports: the runtime refuses to leave it below rent", res, "");
+    c.fund(&empty, rent(0));
+    let res = c.send(&[release_sol_ix(c, &b.key, &empty, &m.fee_vault, &b.sponsor.pubkey())], &[]);
+    r.check("SOL payee: once anyone has sent it the rent of an empty account, the same Release goes through", res.is_ok() && c.lamports(&empty) == rent(0) + 95_000 && c.gone(&b.key), format!("{res:?}"));
+    // the fee vault of a config is an account that can be credited
+    let admin = c.wallet();
+    let p = c.payer.pubkey();
+    let try_fee = |c: &mut Chain, fee: &Address, writable: bool| {
+        let k = Keypair::new();
+        let mut ix = init_config_ix(c, &admin.pubkey(), &k.pubkey(), &m.checker.pubkey(), fee, &m.mint, DELAY, GRACE);
+        ix.accounts[3].is_writable = writable;
+        let create = c.create_account(&p, &k.pubkey(), CONFIG, &c.market);
+        c.send(&[create, ix], &[&admin, &k])
+    };
+    r.refused("InitConfig: a fee vault not passed writable", try_fee(c, &Address::new_unique(), false), &custom(14));
+    r.refused("InitConfig: the System program as the fee vault", try_fee(c, &SYSTEM, true), &custom(14));
+    r.refused("InitConfig: a sysvar as the fee vault", try_fee(c, &address!("SysvarRent111111111111111111111111111111111"), true), &custom(14));
+    let mut ix = set_config_ix(c, &m.admin.pubkey(), &m.config, &m.admin.pubkey(), &m.checker.pubkey(), &SYSTEM, DELAY, GRACE);
+    r.refused("SetConfig: the System program as the fee vault", c.send(&[ix.clone()], &[&m.admin]), &custom(14));
+    ix.accounts[4] = meta(m.fee_vault, false, false);
+    r.refused("SetConfig: a fee vault not passed writable", c.send(&[ix], &[&m.admin]), &custom(14));
 }
 
 pub fn all(r: &mut Report, c: &mut Chain, fixtures: &std::path::Path) {
@@ -995,6 +1121,7 @@ pub fn all(r: &mut Report, c: &mut Chain, fixtures: &std::path::Path) {
     lean_tests(r, c, &real, "mainnet's $LEAN mint");
     canonical_tests(r, c);
     treasury_vault_tests(r, c);
+    reachable_tests(r, c);
     let steps = std::env::var("STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(4000);
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let m = market(c, None);
