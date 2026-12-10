@@ -475,7 +475,7 @@
     <div class="vhead">
       <div>
         <h1>Proof bounties.</h1>
-        <p>Protocols escrow SOL or $LEAN for a Lean proof of an invariant of their program. A checker rebuilds each proof in a sandbox and re-checks it with two kernels; the first proof of exactly the frozen statement is paid.</p>
+        <p>Each bounty is a vault of SOL or $LEAN that anyone can fund, for a Lean proof of an invariant of a program. A checker rebuilds each proof in a sandbox and re-checks it with two kernels; the first proof of exactly the frozen statement is paid the vault. With no proof by the end, every contributor takes back what they put in.</p>
       </div>
       <div class="stats">
         <div class="stat"><span class="tag">open</span><b id="stOpen">–</b></div>
@@ -506,7 +506,8 @@
           <li>The <b>statement package</b> is a <code>.tar.gz</code>: <code>Bounty.lean</code> defining <code>def Bounty.Target : Prop</code>, optional <code>Bounty/*.lean</code> and <code>Bounty/Sanity.lean</code>, optional <code>program.so</code>, <code>README.md</code> and <code>bounty.json</code>.</li>
           <li>With <code>program.so</code> pinned, the statement can be about the <b>deployed bytecode</b> under the kit's sBPF model. Without it, it is a <b>model-level</b> statement about a Lean model; tying the model to the deployed program is your argument, and the page says so.</li>
           <li>The checker runs a <b>preflight</b>: it builds the package offline, has both kernels accept it, prints the statement as the kernel sees it, and tries to prove it and its negation in 120 s (TRIVIAL, REFUTED).</li>
-          <li>You can cancel only while no one has submitted. After that, unclaimed escrow comes back after expiry plus the grace period. A paid SOL bounty pays 5% to the market's fee vault; $LEAN pays no fee.</li>
+          <li>Every bounty is an <b>open vault</b>: anyone can add to it while it is open, each with a receipt on chain. If a proof is awarded, the whole vault is paid to its payee; if none is, every contributor can take back exactly what they put in after expiry plus the grace period, and you the rest. Nothing can be withdrawn before that, and the expiry cannot be changed.</li>
+          <li>You can cancel only while no one has submitted or funded. A payout is decided by the checker's signed verdict; the market's admin can send an award back during the veto window. A paid SOL bounty pays 5% to the market's fee vault; $LEAN pays no fee.</li>
           <li>A bounty says nothing about the program's safety beyond its statement. Proofs are not audits.</li>
         </ul>
       </div>
@@ -518,8 +519,10 @@
         <div id="pfInfo"></div>
         <div id="terms" hidden>
           <div class="field"><label>Token</label><div class="seg" id="tToken"><button data-v="sol" aria-pressed="true">SOL</button><button data-v="lean">$LEAN</button></div></div>
-          <div class="field" style="margin-top:12px"><label for="tAmount">Reward</label><input id="tAmount" inputmode="decimal" placeholder="0.0" autocomplete="off"></div>
-          <div class="field" style="margin-top:12px"><label for="tExpiry">Expiry (your local time; at most two years)</label><input id="tExpiry" type="datetime-local"></div>
+          <div class="field" style="margin-top:12px"><label>Vault</label><div class="seg" id="tVault"><button data-v="canonical" type="button">Canonical vault of the statement</button><button data-v="custom" type="button" aria-pressed="true">A bounty of your own</button></div>
+            <p class="note" id="tVaultNote" style="margin-top:8px"></p></div>
+          <div class="field" style="margin-top:12px"><label for="tAmount">Your stake</label><input id="tAmount" inputmode="decimal" placeholder="0.0" autocomplete="off"></div>
+          <div class="field" style="margin-top:12px" id="tExpiryField"><label for="tExpiry">Expiry (your local time; at most two years; it can never be changed)</label><input id="tExpiry" type="datetime-local"></div>
           <div class="facts" id="tFacts" style="margin-top:12px"></div>
         </div>
         <button class="go" id="postGo" disabled>Choose a package</button>
@@ -529,7 +532,7 @@
 
   <!-- ======================= mine ======================= -->
   <section class="view" id="view-mine">
-    <div class="vhead"><div><h1>Mine</h1><p>The bounties you posted and the proofs you committed, by the connected wallet.</p></div></div>
+    <div class="vhead"><div><h1>Mine</h1><p>The vaults you funded, the bounties you posted and the proofs you committed, by the connected wallet.</p></div></div>
     <div id="mine"></div>
   </section>
 

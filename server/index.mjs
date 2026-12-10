@@ -1,8 +1,8 @@
-// The Lean Proof Market's backend (DESIGN.md §5): the indexer, the public API, uploads checked against their
+// The Lean Proofs backend (DESIGN.md §5, §10): the indexer, the public API, uploads checked against their
 // on-chain commitments, the checker's job queue, the RPC relay and (with their keys) the release and buyback cranks.
 // Node 20+, no dependencies. State is rebuilt from the chain and kept as JSON lines on the volume (DATA_DIR).
 //
-// Public:   GET  /api/config  /api/bounties?state=&kind=&program=&wallet=  /api/bounties/:bounty
+// Public:   GET  /api/config  /api/bounties?state=&kind=&program=&wallet=  /api/bounties/:bounty   /api/receipts?wallet=
 //           POST /api/statements (a .tar.gz, Content-Type application/gzip)   GET /api/statements/:hash
 //           POST /api/submissions/:bounty/:index/archive (a .tar.gz)          GET /api/verdicts?bounty=&after=
 //           GET  /api/verdicts/:hash  /api/logs/:hash  /api/archives/:sha256  /api/treasury   POST /api/rpc
@@ -21,7 +21,10 @@
 // told), or from ALLOW_LIST (addresses separated by commas; "open": no restriction).
 //
 // Environment: PORT, RPC_URL, CLUSTER (devnet | mainnet-beta), MARKET_PROGRAM, MARKET_CONFIG, TREASURY_PROGRAM,
-// TREASURY_CONFIG, REVEAL_WINDOW (s), DATA_DIR, CHECKER_TOKEN, RECEIPT_KEY (a 64-hex seed or a keypair file; else a
+// TREASURY_CONFIG, MARKET_SUPERSEDED ("program:config,…": earlier market programs on this cluster; their bounties are
+// read, listed last and marked superseded, and can still be released and refunded, but nothing new is posted or
+// submitted there), MARKET_PROGRAM_MAINNET and MARKET_CONFIG_MAINNET (the market on the other cluster, for
+// /api/config's `markets`: unset until it is deployed there; this backend indexes the market of CLUSTER only), REVEAL_WINDOW (s), DATA_DIR, CHECKER_TOKEN, RECEIPT_KEY (a 64-hex seed or a keypair file; else a
 // key made on first start and kept in DATA_DIR/receipt.seed), ALLOWED_ORIGINS, ALLOW_LIST, LISTING_MIN_SOL,
 // LISTING_MIN_LEAN, ENVS_FILE, POLL_MS, CRANK_KEY, BUYBACK_KEY, RELEASE_EVERY, BUYBACK_EVERY (the cranks' periods, s;
 // the cranks can also run apart from the backend: scripts/crank.mjs). The directory (§9): MAINNET_RPC_URL and
@@ -41,7 +44,7 @@ import { gunzipSync } from "node:zlib";
 import { rpcClient, eventsOf, signer, checkRecord, signedBytes, sha256, verify58 } from "./chain.mjs";
 import * as M from "../web/src/market.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "../web/src/pkg.js";
-import { startCranks } from "./crank.mjs";
+import { startCranks, readBounties, readReceipts } from "./crank.mjs";
 import { createDirectory, CLUSTERS } from "./programs.mjs";
 import { createFarms, farmTransaction } from "./farms.mjs";
 
@@ -57,6 +60,11 @@ const OTHER = CLUSTER === "devnet" ? "mainnet-beta" : "devnet";
 const OTHER_RPC_URL = env[OTHER === "mainnet-beta" ? "MAINNET_RPC_URL" : "DEVNET_RPC_URL"] || (OTHER === "mainnet-beta" ? "https://api.mainnet-beta.solana.com" : "https://api.devnet.solana.com");
 const OTHER_RPC = rpcClient(OTHER_RPC_URL, { timeout: 30000 });
 const MARKET = env.MARKET_PROGRAM || "", CONFIG = env.MARKET_CONFIG || "";
+// earlier market programs on this cluster (v1 accounts), read so that their bounties can be shown and ended
+const SUPERSEDED = String(env.MARKET_SUPERSEDED || "").split(",").map((x) => x.trim().split(":")).filter((x) => x.length === 2 && x.every(M.isKey)).map(([program, config]) => ({ program, config, v1: true }));
+const MARKETS = MARKET && CONFIG ? [{ program: MARKET, config: CONFIG }, ...SUPERSEDED] : [];
+const CONFIGS = new Set(MARKETS.map((m) => m.config)), PROGRAMS = new Set(MARKETS.map((m) => m.program));
+const OTHER_MARKET = (() => { const k = OTHER === "mainnet-beta" ? "MAINNET" : "DEVNET", p = env[`MARKET_PROGRAM_${k}`], c = env[`MARKET_CONFIG_${k}`]; return M.isKey(p) && M.isKey(c) ? { program: p, config: c } : null; })();
 const TREASURY = env.TREASURY_PROGRAM || "", TCONFIG = env.TREASURY_CONFIG || "";
 const R = Number(env.REVEAL_WINDOW || (CLUSTER === "devnet" ? 600 : 7200));
 // the stalling fix: a revealed submission the checker will not judge is refused (a signed record that resolves its
@@ -88,8 +96,9 @@ const refuse = (status, message) => Object.assign(new Error(message), { status, 
 // ------------------------------------------------------------------ state, as JSON lines
 
 const S = {
-  config: null, treasury: null, slot: 0, indexedAt: 0,
-  bounties: new Map(), // address → { address, post, account, lamports, vaultAmount, events: [], closed, topups: [] }
+  config: null, configs: {}, treasury: null, slot: 0, indexedAt: 0,
+  // address → { address, market, post, account, lamports, vaultAmount, receipts: [], events: [], closed, topups: [] }
+  bounties: new Map(),
   subs: new Map(), // "bounty:index" → { bounty, index, prover, payee, commitment, sig, slot, time, upload, award }
   statements: new Map(), // statement_hash → { files, meta, buildHash, packageSha256, title, uploaded, preflight }
   jobs: new Map(), records: [], recordBy: new Map(), logs: new Set(), seen: new Set(), cursors: {}, treasuryEvents: [],
@@ -104,7 +113,7 @@ function apply(x) {
   switch (x.t) {
     case "ev": return applyEvent(x.e);
     case "cur": S.cursors[x.addr] = x.sig; return;
-    case "acct": { const b = bounty(x.address); b.account = x.account; return; }
+    case "acct": { const b = bounty(x.address); b.account = x.account; if (x.market) b.market = x.market; return; }
     case "stmt": S.statements.set(x.s.statementHash, { ...S.statements.get(x.s.statementHash), ...x.s }); return;
     case "up": {
       let s = S.subs.get(x.key);
@@ -130,7 +139,7 @@ function apply(x) {
 
 function bounty(address) {
   let b = S.bounties.get(address);
-  if (!b) S.bounties.set(address, (b = { address, post: null, account: null, lamports: null, vaultAmount: null, events: [], closed: null, topups: [] }));
+  if (!b) S.bounties.set(address, (b = { address, market: null, post: null, account: null, lamports: null, vaultAmount: null, receipts: [], events: [], closed: null, topups: [] }));
   return b;
 }
 
@@ -146,7 +155,8 @@ function applyEvent(e) {
   }
   const addr = e.accounts?.bounty;
   if (!addr) return;
-  if (e.name === "Post") { if (e.accounts.config !== CONFIG) return; bounty(addr).post = e; }
+  // (entries written before a program was superseded carry no `market`: they are of the configs known now, or dropped)
+  if (e.name === "Post") { if (!CONFIGS.has(e.accounts.config)) return; const nb = bounty(addr); nb.post = e; if (e.market) nb.market = e.market; }
   const b = S.bounties.get(addr);
   if (!b || !(b.post || b.account)) return; // a bounty of another config: a fork, not ours
   b.events.push(e);
@@ -154,10 +164,13 @@ function applyEvent(e) {
     const key = `${addr}:${e.index}`, s = S.subs.get(key) || {};
     S.subs.set(key, { ...s, bounty: addr, index: e.index, prover: e.accounts.prover, payee: e.accounts.payee, commitment: e.commitment, sig: e.sig, slot: e.slot, time: e.time });
   }
-  if (e.name === "Release" || e.name === "Refund") {
+  // The first Release or Refund ends a bounty (the later Refund that closes it changes nothing here). `escrow`: what
+  // the vault held just before, contributions included; `paid`: what the winner (Release) or the sponsor (Refund) got.
+  if ((e.name === "Release" || e.name === "Refund") && !b.closed) {
     const end = (b.account?.expiry ?? b.post?.expiry ?? Infinity) + (b.account?.grace ?? S.config?.grace ?? 0);
     const expired = e.time != null && e.time >= end;
-    b.closed = { how: e.name === "Release" ? "released" : expired ? "refunded" : "cancelled", sig: e.sig, time: e.time, paid: e.paid ?? e.tokens ?? null, fee: e.fee ?? null, lamports: e.bountyLamports };
+    b.closed = { how: e.name === "Release" ? "released" : expired ? "refunded" : "cancelled", sig: e.sig, time: e.time, paid: e.paid ?? e.tokens ?? null, fee: e.fee ?? null, lamports: e.bountyLamports,
+      escrow: e.vaultBefore ?? null };
   }
 }
 
@@ -192,7 +205,9 @@ async function follow(addr, filter = () => true) {
   for (const s of sigs) {
     if (!s.err && !S.seen.has(`${s.signature}:tx`)) {
       const tx = await RPC.call("getTransaction", [s.signature, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "confirmed" }]);
-      eventsOf(tx, s.signature, { market: MARKET, treasury: TREASURY }).forEach((e, n) => { if (filter(e)) record({ t: "ev", e: { ...e, n } }); });
+      // (the events of every market program in the transaction, numbered in one sequence)
+      MARKETS.flatMap((m) => eventsOf(tx, s.signature, { market: m.program, treasury: m.program === MARKET ? TREASURY : "" }).filter((e) => m.program === MARKET || e.market === m.program))
+        .forEach((e, n) => { if (filter(e)) record({ t: "ev", e: { ...e, n } }); });
     }
     record({ t: "cur", addr, sig: s.signature });
   }
@@ -201,28 +216,29 @@ async function follow(addr, filter = () => true) {
 let pass = 0, indexing = null;
 async function indexOnce() {
   if (!MARKET || !CONFIG) return;
-  const c = await RPC.call("getAccountInfo", [CONFIG, { encoding: "base64", commitment: "confirmed" }]);
-  if (c?.value?.owner === MARKET) S.config = M.decodeConfig(b64(c.value.data[0]));
-  const list = await RPC.call("getProgramAccounts", [MARKET, { encoding: "base64", commitment: "confirmed", filters: [{ dataSize: M.BOUNTY_SIZE },
-    { memcmp: { offset: 0, bytes: M.b58encode(Buffer.from("LPMBNTY1")) } }, { memcmp: { offset: 16, bytes: CONFIG } }] }]);
   const live = new Set();
-  for (const a of list) {
-    const d = M.decodeBounty(b64(a.account.data[0]), a.pubkey);
-    if (!d || d.config !== CONFIG) continue;
-    live.add(a.pubkey);
-    const b = bounty(a.pubkey), j = accountJson(d);
-    if (JSON.stringify(b.account) !== JSON.stringify(j)) record({ t: "acct", address: a.pubkey, account: j });
-    b.lamports = BigInt(a.account.lamports);
-    b.live = true;
+  for (const m of MARKETS) {
+    const c = await RPC.call("getAccountInfo", [m.config, { encoding: "base64", commitment: "confirmed" }]);
+    const cfg = c?.value?.owner === m.program ? M.decodeConfig(b64(c.value.data[0])) : null;
+    if (cfg) { S.configs[m.config] = cfg; if (m.config === CONFIG) S.config = cfg; }
+    const receipts = m.v1 ? new Map() : await readReceipts(RPC, M, m.program);
+    for (const x of await readBounties(RPC, M, m)) {
+      live.add(x.address);
+      const b = bounty(x.address), j = accountJson(x.account);
+      if (JSON.stringify(b.account) !== JSON.stringify(j) || b.market !== m.program) record({ t: "acct", address: x.address, account: j, market: m.program });
+      b.lamports = x.lamports;
+      b.receipts = receipts.get(x.address) || [];
+      b.live = true;
+    }
   }
-  for (const b of S.bounties.values()) if (!live.has(b.address)) b.live = false;
+  for (const b of S.bounties.values()) if (!live.has(b.address)) { b.live = false; b.receipts = []; }
   const lean = [...S.bounties.values()].filter((b) => b.live && b.account.kind === M.LEAN && b.account.vault);
   for (let i = 0; i < lean.length; i += 100) {
     const part = lean.slice(i, i + 100);
     const r = await RPC.call("getMultipleAccounts", [part.map((b) => b.account.vault), { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 64, length: 8 } }]);
     r.value.forEach((v, k) => { part[k].vaultAmount = v ? b64(v.data[0]).readBigUInt64LE(0) : 0n; });
   }
-  await follow(MARKET);
+  for (const m of MARKETS) await follow(m.program);
   // top-ups: transfers into the open bounties (SOL) and their vaults ($LEAN), every sixth pass
   if (pass++ % 6 === 0) for (const b of S.bounties.values()) if (b.live) await follow(b.account.kind === M.LEAN ? b.account.vault : b.address, (e) => e.name === "Transfer" || e.name === "TokenTransfer");
   if (TREASURY && TCONFIG) await indexTreasury();
@@ -238,7 +254,7 @@ async function indexTreasury() {
   if (!t) return;
   const acc = await RPC.call("getMultipleAccounts", [[t.leanAcct], { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 64, length: 8 } }]);
   const v = acc.value[0];
-  S.treasury = { ...accountJson(t), lamports: String(r.value.lamports), lean: v ? b64(v.data[0]).readBigUInt64LE(0).toString() : "0" };
+  S.treasury = { ...accountJson(t), auth: M.treasuryAuth(TCONFIG, TREASURY)[0], lamports: String(r.value.lamports), lean: v ? b64(v.data[0]).readBigUInt64LE(0).toString() : "0" };
   await follow(TREASURY, (e) => e.treasury);
 }
 
@@ -267,14 +283,17 @@ function keepIndexing() {
 // ------------------------------------------------------------------ views
 
 const str = (v) => (v == null ? null : v.toString());
+/** open, awarded, or closed: ended by a Release or a Refund (the account may live on while its receipts are settled:
+ * `chain_state` says refunding or paid). */
 function bountyState(b) {
-  if (b.closed) return "closed";
+  if (b.closed || (b.live && b.account?.state >= M.REFUNDING)) return "closed";
   if (b.account) return b.account.state === M.AWARDED ? "awarded" : "open";
   return "open";
 }
+/** The vault's total: what the escrow holds, contributions included (an ended bounty: what it held when it ended). */
 function reward(b) {
   const a = b.account;
-  if (b.closed) return (a?.kind ?? b.post?.kind) === M.LEAN ? b.closed.paid : b.closed.lamports != null ? str(BigInt(b.closed.lamports) - BigInt(a?.base ?? M.BOUNTY_RENT)) : null;
+  if (b.closed) return (a?.kind ?? b.post?.kind) === M.LEAN ? b.closed.escrow ?? b.closed.paid : b.closed.lamports != null ? str(BigInt(b.closed.lamports) - BigInt(a?.base ?? M.BOUNTY_RENT)) : null;
   if (!a) return null;
   if (a.kind === M.LEAN) return str(b.vaultAmount);
   return b.lamports == null ? null : str(b.lamports - BigInt(a.base));
@@ -329,7 +348,16 @@ function bountyView(b, full = false) {
   const kind = a.kind ?? p.kind, rw = reward(b);
   const out = {
     address: b.address, state: bountyState(b), closed: b.closed, kind: kind === M.LEAN ? "lean" : "sol",
-    sponsor: a.sponsor ?? p.accounts?.sponsor, refund_to: a.refundTo ?? p.accounts?.refundTo ?? p.accounts?.sponsor, vault: a.vault ?? p.accounts?.vault ?? null,
+    market: b.market ?? MARKET, superseded: !!(b.market && b.market !== MARKET) || !!a.v1,
+    // on chain now: open, awarded, refunding (receipts and the sponsor's part are being paid back), paid (the winner
+    // was paid; receipts are being closed), or null once the account is gone
+    chain_state: b.live && a.state ? M.STATES[a.state] : null,
+    canonical: !!(a.statementHash && !a.v1 && b.market === MARKET && M.isCanonical(MARKET, b.address, a)),
+    // the vault: `reward` is its total; `contributed` the receipts' total (0 once paid), the rest is the sponsor's part
+    receipts: b.live ? Number(a.receipts ?? 0) : 0, contributed: b.live ? str(a.contributed ?? 0) : "0",
+    sponsor_part: b.live && rw != null && a.state !== M.PAID ? str(M.vaultParts(rw, a).sponsor) : null,
+    refund_at: (a.expiry ?? p.expiry) != null && a.grace != null ? (a.expiry ?? p.expiry) + a.grace : null,
+    sponsor: a.sponsor ?? p.accounts?.sponsor, refund_owner: a.refundOwner ?? p.accounts?.refundOwner ?? p.accounts?.sponsor, vault: a.vault ?? p.accounts?.vault ?? null,
     vault_bump: a.vaultBump ?? p.bump ?? null, fee_vault: a.feeVault ?? null, base: a.base ?? null, expiry: a.expiry ?? p.expiry, grace: a.grace ?? null, delay: a.delay ?? null,
     program_id: a.programId ?? p.programId ?? null, build_hash: a.buildHash ?? p.buildHash ?? null,
     statement_hash: a.statementHash ?? p.statementHash, env_hash: a.envHash ?? p.envHash,
@@ -342,11 +370,11 @@ function bountyView(b, full = false) {
   if (!full) return out;
   const subs = [...S.subs.values()].filter((s) => s.bounty === b.address).sort((x, y) => x.index - y.index);
   const pf = out.statement?.preflight ? S.recordBy.get(out.statement.preflight) : null;
-  return { ...out, submission_list: subs.map((s) => subView(s, b)), events: b.events.map(eventView), topups: b.topups.map(eventView),
+  return { ...out, receipt_list: b.live ? b.receipts : [], submission_list: subs.map((s) => subView(s, b)), events: b.events.map(eventView), topups: b.topups.map(eventView),
     verdicts: verdictsOf(b.address).map(recordView), preflight: pf ? recordView(pf) : null, reveal_window: R };
 }
 const eventView = (e) => ({ name: e.name, sig: e.sig, time: e.time, slot: e.slot, index: e.index ?? null, commitment: e.commitment ?? null, verdict_hash: e.verdictHash ?? null,
-  payee: e.accounts?.payee ?? null, prover: e.accounts?.prover ?? null, from: e.from ?? null, amount: e.amount ?? null, paid: e.paid ?? e.tokens ?? null, fee: e.fee ?? null });
+  payee: e.accounts?.payee ?? null, prover: e.accounts?.prover ?? null, contributor: e.accounts?.contributor ?? null, receipt: e.accounts?.receipt ?? null, from: e.from ?? null, amount: e.amount ?? null, paid: e.paid ?? e.tokens ?? null, fee: e.fee ?? null });
 const recordView = (r) => ({ hash: r.hash, record: r.text, signature: r.signature, signed: r.signed, kind: r.kind, result: r.result ?? null, reason: r.reason ?? null,
   bounty: r.bounty ?? null, index: r.index ?? null, statement_hash: r.statement_hash ?? null, log_sha256: r.log_sha256 ?? null, at: r.at });
 
@@ -354,7 +382,11 @@ function configView() {
   const c = S.config;
   return { cluster: CLUSTER, market_program: MARKET, config: CONFIG, treasury_program: TREASURY || null, treasury_config: TCONFIG || null,
     admin: c?.admin ?? null, checker: c ? M.checkerAt(c, now()) : null, next_checker: c?.nextChecker ?? null, next_from: c?.nextFrom || null, fee_vault: c?.feeVault ?? null, lean_mint: c?.leanMint ?? null, lean_decimals: c?.leanDecimals ?? 6,
-    delay: c?.delay ?? null, grace: c?.grace ?? null, reveal_window: R, refuse_after: REFUSE_AFTER, environments: ENVS, listing_min: { sol: LISTING.sol.toString(), lean: LISTING.lean.toString() },
+    delay: c?.delay ?? null, grace: c?.grace ?? null, min_sol: str(c?.minSol ?? null), min_lean: str(c?.minLean ?? null), term: c?.term ?? null, reveal_window: R, refuse_after: REFUSE_AFTER,
+    // the market by cluster: this backend's own, and the other cluster's once it is deployed there (null until then:
+    // the pages then say so and send nothing there); and the earlier programs here, superseded
+    markets: { [CLUSTER]: MARKET && CONFIG ? { market_program: MARKET, config: CONFIG, treasury_program: TREASURY || null, treasury_config: TCONFIG || null } : null, [OTHER]: OTHER_MARKET && { market_program: OTHER_MARKET.program, config: OTHER_MARKET.config } },
+    superseded: SUPERSEDED.map((m) => ({ market_program: m.program, config: m.config })), environments: ENVS, listing_min: { sol: LISTING.sol.toString(), lean: LISTING.lean.toString() },
     checking: S.allow === null ? "open" : "allow-list", waiting_note: S.allow === null ? null : WAITING,
     farm: FARMS.config(), receipt_key: receiptKey.publicKey, checker_commit: S.records.at(-1)?.checker_commit ?? null, indexed_through: S.indexedAt, records: S.records.length };
 }
@@ -679,12 +711,18 @@ function parseTransaction(base64) {
   return ixs;
 }
 function marketTransaction(ixs, open) {
-  const posts = ixs.filter((x) => x.program === MARKET && x.data[0] === 2), ours = ixs.some((x) => x.program === MARKET || (TREASURY && x.program === TREASURY));
-  const posted = new Set(posts.flatMap((x) => [x.keys[1], x.keys[4]]).filter(Boolean));
+  const mine = (x) => x.program === MARKET, old = (x) => x.program !== MARKET && PROGRAMS.has(x.program);
+  // a superseded program takes only what ends its bounties: Release and Refund
+  if (ixs.some((x) => old(x) && !(x.data.length === 1 && (x.data[0] === 6 || x.data[0] === 7)))) return false;
+  const posts = ixs.filter((x) => mine(x) && x.data[0] === 2), ours = ixs.some((x) => PROGRAMS.has(x.program) || (TREASURY && x.program === TREASURY));
+  // what a Post makes: the bounty and (a $LEAN one) its vault; what a Contribute fills: its receipt
+  const posted = new Set(posts.flatMap((x) => [x.keys[1], x.keys[5]]).filter(Boolean));
+  const receipts = new Set(ixs.filter((x) => mine(x) && x.data[0] === 8).map((x) => x.keys[2]).filter(Boolean));
   let moves = 0;
   for (const x of ixs) {
-    if (x.program === MARKET || (TREASURY && x.program === TREASURY) || WALLET_PROGRAMS.includes(x.program)) continue;
-    if (x.program === M.SYSTEM && x.data.length === 52 && x.data.readUInt32LE(0) === 0 && posted.has(x.keys[1]) && M.b58encode(x.data.subarray(20, 52)) === MARKET) continue;
+    if (PROGRAMS.has(x.program) || (TREASURY && x.program === TREASURY) || WALLET_PROGRAMS.includes(x.program)) continue;
+    if (x.program === M.SYSTEM && x.data.length === 52 && x.data.readUInt32LE(0) === 0 && M.b58encode(x.data.subarray(20, 52)) === MARKET
+      && (posted.has(x.keys[1]) || (receipts.has(x.keys[1]) && x.data.readBigUInt64LE(12) === BigInt(M.RECEIPT_SIZE)))) continue;
     if (x.program === M.SYSTEM && x.data.length === 12 && x.data.readUInt32LE(0) === 2 && (posted.has(x.keys[1]) || open.sol.has(x.keys[1]))) { moves++; continue; }
     if (x.program === M.TOKEN_2022 && x.data.length === 10 && x.data[0] === 12 && (posted.has(x.keys[2]) || open.vaults.has(x.keys[2]))) { moves++; continue; }
     if (x.program === M.ATA && ours && (x.data.length === 0 || (x.data.length === 1 && x.data[0] <= 1))) continue;
@@ -694,7 +732,7 @@ function marketTransaction(ixs, open) {
 }
 function openSets() {
   const sol = new Set(), vaults = new Set();
-  for (const b of S.bounties.values()) if (b.live && b.account.state === M.OPEN) { if (b.account.kind === M.LEAN) vaults.add(b.account.vault); else sol.add(b.address); }
+  for (const b of S.bounties.values()) if (b.live && b.account.state === M.OPEN && !b.account.v1) { if (b.account.kind === M.LEAN) vaults.add(b.account.vault); else sol.add(b.address); }
   return { sol, vaults };
 }
 
@@ -820,11 +858,22 @@ async function route(req, res, url, ip) {
     if (program) list = list.filter((b) => b.program_id === program);
     if (wallet) {
       const mine = new Set([...S.subs.values()].filter((s) => s.prover === wallet || s.payee === wallet).map((s) => s.bounty));
-      list = list.filter((b) => b.sponsor === wallet || mine.has(b.address)).map((b) => ({ ...b, mine: { sponsor: b.sponsor === wallet,
+      const funded = (b) => (S.bounties.get(b.address)?.receipts || []).filter((r) => r.contributor === wallet);
+      list = list.filter((b) => b.sponsor === wallet || mine.has(b.address) || funded(b).length).map((b) => ({ ...b, mine: { sponsor: b.sponsor === wallet, receipts: funded(b),
         claims: [...S.subs.values()].filter((s) => s.bounty === b.address && (s.prover === wallet || s.payee === wallet)).map((s) => subView(s, S.bounties.get(b.address))) } }));
     }
-    list.sort((a, b) => (a.state === b.state ? (b.posted?.time ?? 0) - (a.posted?.time ?? 0) : ["open", "awarded", "closed"].indexOf(a.state) - ["open", "awarded", "closed"].indexOf(b.state)));
+    // a superseded program's bounties last
+    const rank = (x) => (x.superseded ? 3 : 0) + ["open", "awarded", "closed"].indexOf(x.state);
+    list.sort((a, b) => (rank(a) === rank(b) ? (b.posted?.time ?? 0) - (a.posted?.time ?? 0) : rank(a) - rank(b)));
     return send(res, 200, { bounties: list, indexed_through: S.indexedAt }, "application/json", "public, max-age=5");
+  }
+  if (p === "/api/receipts" && get) {
+    // the live receipts of a wallet (what it put into which vault), from the last pass of the indexer
+    const w = q.get("wallet");
+    if (!M.isKey(w)) return send(res, 400, { error: "wallet: an address" });
+    const list = [...S.bounties.values()].flatMap((b) => (b.live ? b.receipts : []).filter((r) => r.contributor === w).map((r) => ({ ...r, kind: b.account.kind === M.LEAN ? "lean" : "sol", chain_state: M.STATES[b.account.state] ?? null,
+      refundable: M.receiptDue(b.account, now()), refund_at: b.account.expiry + b.account.grace })));
+    return send(res, 200, { wallet: w, receipts: list, indexed_through: S.indexedAt }, "application/json", "public, max-age=5");
   }
   let m;
   if ((m = /^\/api\/bounties\/([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(p)) && get) {
@@ -893,7 +942,7 @@ async function route(req, res, url, ip) {
   if (p === "/api/treasury" && get) {
     const t = S.treasury;
     const fees = t ? (BigInt(t.lamports) - BigInt(t.base)).toString() : null;
-    const bounties = t ? [...S.bounties.values()].filter((b) => (b.account?.refundTo ?? b.post?.accounts.refundTo) === t.leanAcct).map((b) => bountyView(b)) : [];
+    const bounties = t ? [...S.bounties.values()].filter((b) => [t.auth, t.leanAcct].includes(b.account?.refundOwner ?? b.post?.accounts.refundOwner)).map((b) => bountyView(b)) : [];
     return send(res, 200, { treasury: t, fees, buybacks: S.treasuryEvents.filter((e) => e.name === "Buyback").map((e) => ({ sig: e.sig, time: e.time, amount: e.amount, min_out: e.minOut, received: e.received })),
       funded: S.treasuryEvents.filter((e) => e.name === "Fund").map((e) => ({ sig: e.sig, time: e.time, amount: e.amount, bounty: e.accounts.bounty })), bounties }, "application/json", "public, max-age=10");
   }

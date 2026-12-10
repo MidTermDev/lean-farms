@@ -1,9 +1,9 @@
-// The Lean Proof Market's on-chain interface in JavaScript, with no dependencies (browser and Node): the market and
+// The Lean Proofs market's on-chain interface (v2: open vaults, DESIGN.md §10) in JavaScript, with no dependencies (browser and Node): the market and
 // treasury instructions as { programId, keys: [{ pubkey, isSigner, isWritable }], data: Uint8Array } (keys base58;
 // `new TransactionInstruction({ programId: new PublicKey(i.programId), keys: i.keys.map(k => ({ ...k, pubkey: new
 // PublicKey(k.pubkey) })), data: Buffer.from(i.data) })` for @solana/web3.js), decoders of the three accounts, the
 // commitment, program addresses, and the few System / token instructions a page sends with them.
-// DESIGN.md §2 is the reference; tests/market-js.mjs checks this file against the instructions
+// DESIGN.md §2 and §10 are the reference; tests/market-js.mjs checks this file against the instructions
 // and accounts of the LiteSVM tests (web/src/market-fixtures.json, `make fixtures`).
 // In what the decoders return, lamport and token amounts are BigInt and times (unix seconds) are numbers; zero keys
 // and hashes are null. The builders take numbers, BigInts or decimal strings.
@@ -13,14 +13,18 @@ export const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 export const TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 export const ATA = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 export const NATIVE_MINT = 'So11111111111111111111111111111111111111112';
-export const CONFIG_SIZE = 200, BOUNTY_SIZE = 448, TREASURY_SIZE = 336;
-export const OPEN = 1, AWARDED = 2, SOL = 0, LEAN = 1;
+export const CONFIG_SIZE = 224, BOUNTY_SIZE = 464, RECEIPT_SIZE = 80, TREASURY_SIZE = 336;
+export const OPEN = 1, AWARDED = 2, REFUNDING = 3, PAID = 4, SOL = 0, LEAN = 1;
+export const STATES = { 1: 'open', 2: 'awarded', 3: 'refunding', 4: 'paid' };
 export const rent = (len) => BigInt((128 + len) * 6960);
-export const BOUNTY_RENT = 4_008_960, TWO_YEARS = 63_158_400;
+export const BOUNTY_RENT = 4_120_320, RECEIPT_RENT = 1_447_680, TWO_YEARS = 63_158_400;
+export const CONFIG_MAGIC = 'LPMCONF2', BOUNTY_MAGIC = 'LPMBNTY2', RECEIPT_MAGIC = 'LPMRCPT1';
+// the superseded programs' accounts (v1), read only so that their bounties can still be shown
+export const V1 = { CONFIG_SIZE: 200, BOUNTY_SIZE: 448, CONFIG_MAGIC: 'LPMCONF1', BOUNTY_MAGIC: 'LPMBNTY1' };
 
 export const MARKET_ERRORS = { 1: 'NotOpen', 2: 'NotAwarded', 3: 'TooLate', 4: 'TooEarly', 5: 'WrongChecker',
   6: 'WrongAdmin', 7: 'WrongAccount', 8: 'BadVault', 9: 'BadKind', 10: 'BadExpiry', 11: 'BadPayee', 12: 'BadIndex',
-  13: 'HasSubmissions', 14: 'BadConfig' };
+  13: 'HasSubmissions', 14: 'BadConfig', 18: 'BelowMin', 19: 'BadReceipt', 20: 'BadMint', 21: 'HasContributors' };
 export const TREASURY_ERRORS = { 1: 'NotOpen', 4: 'TooEarly', 6: 'WrongAdmin', 7: 'WrongAccount', 8: 'BadVault',
   9: 'BadKind', 14: 'BadConfig', 15: 'BadAmount', 16: 'MinOutNotMet', 17: 'BelowBase' };
 
@@ -116,6 +120,14 @@ export function findProgramAddress(seeds, programId) {
 }
 /** A bounty's vault authority ["vlt1", bounty] and its bump. */
 export const vaultAuth = (bounty, market) => findProgramAddress([ascii('vlt1'), key(bounty)], market);
+/** The canonical bounty of a statement under `config`: the address of the seeds ["cbt1", sha256(config ‖ kind ‖
+ * program_id ‖ build_hash ‖ statement_hash ‖ env_hash)] and its bump. Hashes as hex or base58; null is 32 zeros. */
+export function canonicalBounty({ market, config, kind, programId, buildHash, statementHash, envHash }) {
+  const k32 = (h) => (h == null ? new Uint8Array(32) : key(h));
+  const seed = sha256(concat(key(config), [Number(kind)], k32(programId), k32(buildHash), k32(statementHash), k32(envHash)));
+  const [address, bump] = findProgramAddress([ascii('cbt1'), seed], market);
+  return { address, bump };
+}
 /** The treasury's authority ["trs1", treasury config] and its bump. */
 export const treasuryAuth = (tconfig, treasury) => findProgramAddress([ascii('trs1'), key(tconfig)], treasury);
 /** The associated token account of `owner` for `mint`. */
@@ -135,21 +147,25 @@ const ix = (programId, keys, ...data) => ({
 
 // ---------------------------------------------------------------- market instructions
 
-export const initConfig = ({ market, admin, config, checker, feeVault, leanMint, delay, grace }) =>
+const terms = ({ delay, grace, minSol = 0, minLean = 0, term }) => [u64(delay), u64(grace), u64(minSol), u64(minLean), u64(term)];
+/** delay, grace, term in seconds; minSol (lamports) and minLean (base units): the least amount of one Contribute. */
+export const initConfig = ({ market, admin, config, checker, feeVault, leanMint, ...t }) =>
   ix(market, [[admin, true, false], [config, true, true], [checker, false, false], [feeVault, false, false],
-    [leanMint, false, false]], u8(0), u64(delay), u64(grace));
+    [leanMint, false, false]], u8(0), ...terms(t));
 /** `newAdmin` may be `admin`. A new checker takes effect `delay` seconds later (DESIGN.md §2.3). */
-export const setConfig = ({ market, admin, config, newAdmin, checker, feeVault, delay, grace }) =>
+export const setConfig = ({ market, admin, config, newAdmin, checker, feeVault, ...t }) =>
   ix(market, [[admin, true, false], [config, false, true], [newAdmin, false, false], [checker, false, false],
-    [feeVault, false, false]], u8(1), u64(delay), u64(grace));
-/** kind 0 SOL; kind 1 $LEAN, with refundTo, vault, vaultAuth and bump. programId may be null (none). */
-export function post({ market, sponsor, bounty, config, kind, expiry, programId, buildHash, statementHash, envHash,
-  refundTo, vault, vaultAuth: auth, bump = 0 }) {
-  const keys = [[sponsor, true, false], [bounty, true, true], [config, false, false]];
-  if (Number(kind) === LEAN) keys.push([refundTo, false, false], [vault, false, false], [auth, false, true], [SYSTEM, false, false]);
+    [feeVault, false, false]], u8(1), ...terms(t));
+/** kind 0 SOL; kind 1 $LEAN, with refundOwner (default: the sponsor), vault, vaultAuth and bump. programId may be
+ * null (none). `canonical`: the bounty is the statement's canonical account (`canonicalBounty`), which does not sign
+ * and is made by the program; `bountyBump` is its bump, and the expiry is the program's (`now + term`): 0 is sent. */
+export function post({ market, sponsor, bounty, config, kind, expiry = 0, programId, buildHash, statementHash, envHash,
+  refundOwner, vault, vaultAuth: auth, bump = 0, canonical = false, bountyBump = 0 }) {
+  const keys = [[sponsor, true, false], [bounty, !canonical, true], [config, false, false], [SYSTEM, false, false]];
+  if (Number(kind) === LEAN) keys.push([refundOwner ?? sponsor, false, false], [vault, false, false], [auth, false, true]);
   const k32 = (h) => (h == null ? new Uint8Array(32) : key(h));
-  return ix(market, keys, u8(2), u8(kind), u8(Number(kind) === LEAN ? bump : 0), u64(expiry), k32(programId),
-    k32(buildHash), k32(statementHash), k32(envHash));
+  return ix(market, keys, u8(2), u8(kind), u8(Number(kind) === LEAN ? bump : 0), u64(canonical ? 0 : expiry), k32(programId),
+    k32(buildHash), k32(statementHash), k32(envHash), u8(canonical ? bountyBump : 0));
 }
 /** What a wallet signs (signMessage) when it uploads a statement package: these bytes. The backend and the checker
  * each verify the signature, and build the package only for a wallet on the allow-list (DESIGN.md §3.11). */
@@ -169,12 +185,30 @@ export const releaseSol = ({ market, bounty, winner, feeVault, sponsor }) =>
 export const releaseLean = ({ market, bounty, winner, sponsor, vault, vaultAuth: auth, mint }) =>
   ix(market, [[bounty, false, true], [winner, false, true], [sponsor, false, true], [vault, false, true],
     [auth, false, false], [mint, false, false], [TOKEN_2022, false, false]], u8(6));
-/** A cancel when the sponsor signs (no submission yet), else the refund after expiry + grace (anyone). */
+/** The sponsor's refund, and the close once no receipt is left. A cancel when the sponsor signs (no submission and
+ * no receipt yet), else after expiry + grace, or on a REFUNDING or PAID bounty (anyone). */
 export const refundSol = ({ market, bounty, sponsor, sponsorSigns = false }) =>
   ix(market, [[bounty, false, true], [sponsor, sponsorSigns, true]], u8(7));
-export const refundLean = ({ market, bounty, sponsor, refundTo, vault, vaultAuth: auth, mint, sponsorSigns = false }) =>
-  ix(market, [[bounty, false, true], [sponsor, sponsorSigns, true], [refundTo, false, true], [vault, false, true],
+/** `to`: any $LEAN account that the bounty's refund_owner owns. */
+export const refundLean = ({ market, bounty, sponsor, to, vault, vaultAuth: auth, mint, sponsorSigns = false }) =>
+  ix(market, [[bounty, false, true], [sponsor, sponsorSigns, true], [to, false, true], [vault, false, true],
     [auth, false, false], [mint, false, false], [TOKEN_2022, false, false]], u8(7));
+/** Adds `amount` lamports to an open SOL bounty; `receipt` is a new 80-byte account of the market (createAccount
+ * in the same transaction) or the contributor's earlier receipt for this bounty. */
+export const contributeSol = ({ market, contributor, bounty, receipt, config, amount }) =>
+  ix(market, [[contributor, true, true], [bounty, false, true], [receipt, false, true], [config, false, false],
+    [SYSTEM, false, false]], u8(8), u64(amount));
+/** Adds `amount` $LEAN from `from`, the contributor's own token account, to an open $LEAN bounty's vault. */
+export const contributeLean = ({ market, contributor, bounty, receipt, config, from, vault, mint, amount }) =>
+  ix(market, [[contributor, true, false], [bounty, false, true], [receipt, false, true], [config, false, false],
+    [from, false, true], [vault, false, true], [mint, false, false], [TOKEN_2022, false, false]], u8(8), u64(amount));
+/** Settles a receipt (anyone): a SOL bounty's, or a PAID bounty's of either kind (the rent alone). */
+export const refundContributionSol = ({ market, bounty, receipt, contributor }) =>
+  ix(market, [[bounty, false, true], [receipt, false, true], [contributor, false, true]], u8(9));
+/** Settles a $LEAN bounty's receipt (anyone); `to`: any $LEAN account the contributor owns. */
+export const refundContributionLean = ({ market, bounty, receipt, contributor, to, vault, vaultAuth: auth, mint }) =>
+  ix(market, [[bounty, false, true], [receipt, false, true], [contributor, false, true], [to, false, true],
+    [vault, false, true], [auth, false, false], [mint, false, false], [TOKEN_2022, false, false]], u8(9));
 
 /** Release of a bounty from its decoded record (`decodeBounty`); `mint` is the config's $LEAN mint. */
 export function release(market, bounty, b, mint) {
@@ -182,12 +216,50 @@ export function release(market, bounty, b, mint) {
   const auth = createProgramAddress([ascii('vlt1'), key(bounty), [b.vaultBump]], market);
   return releaseLean({ market, bounty, winner: b.winner, sponsor: b.sponsor, vault: b.vault, vaultAuth: auth, mint });
 }
-/** Refund (or, with sponsorSigns, cancel) of a bounty from its decoded record. */
-export function refund(market, bounty, b, mint, sponsorSigns = false) {
+/** Refund (or, with sponsorSigns, cancel) of a bounty from its decoded record; a $LEAN refund goes to `to`, by
+ * default the associated token account of the bounty's refund_owner (make it first if it is not there:
+ * `createAta({ payer, owner: b.refundOwner, mint })`, which does nothing when it is). */
+export function refund(market, bounty, b, mint, sponsorSigns = false, to = null) {
   if (b.kind === SOL) return refundSol({ market, bounty, sponsor: b.sponsor, sponsorSigns });
   const auth = createProgramAddress([ascii('vlt1'), key(bounty), [b.vaultBump]], market);
-  return refundLean({ market, bounty, sponsor: b.sponsor, refundTo: b.refundTo, vault: b.vault, vaultAuth: auth, mint, sponsorSigns });
+  return refundLean({ market, bounty, sponsor: b.sponsor, to: to ?? ataAddress(b.refundOwner, mint), vault: b.vault, vaultAuth: auth, mint, sponsorSigns });
 }
+/** May the sponsor's Refund be sent at `now` (it then pays the sponsor's part; with no receipt left it closes)? */
+export const refundDue = (b, now) => b.state === REFUNDING || b.state === PAID || (b.state === OPEN && now >= b.expiry + b.grace);
+/** May a receipt of this bounty be settled at `now` (REFUNDING, OPEN past expiry + grace: its amount; PAID: its rent)? */
+export const receiptDue = refundDue;
+/** Contribute from the bounty's record: { ix, pre }: `pre` are the instructions to send before it in the same
+ * transaction (the receipt's account when `receipt` is new: then `receipt` must sign). `existing`: the contributor's
+ * receipt for this bounty if it has one (then nothing is created). $LEAN comes from the contributor's associated
+ * token account unless `from` is given. */
+export function contribute({ market, bounty, b, contributor, receipt, existing = false, amount, mint, from = null }) {
+  const pre = existing ? [] : [createAccount({ from: contributor, to: receipt, space: RECEIPT_SIZE, owner: market })];
+  const ixn = b.kind === SOL ? contributeSol({ market, contributor, bounty, receipt, config: b.config, amount })
+    : contributeLean({ market, contributor, bounty, receipt, config: b.config, from: from ?? ataAddress(contributor, mint), vault: b.vault, mint, amount });
+  return { pre, ix: ixn };
+}
+/** RefundContribution of a receipt (`r` from decodeReceipt, with its address) from the bounty's record: { ix, pre }.
+ * For a $LEAN amount `pre` makes the contributor's associated token account if it is not there (`payer` pays). */
+export function refundContribution({ market, bounty, b, r, mint, payer = null, to = null }) {
+  if (b.kind === SOL || b.state === PAID) return { pre: [], ix: refundContributionSol({ market, bounty, receipt: r.address, contributor: r.contributor }) };
+  const auth = createProgramAddress([ascii('vlt1'), key(bounty), [b.vaultBump]], market);
+  return { pre: to || !payer ? [] : [createAta({ payer, owner: r.contributor, mint })],
+    ix: refundContributionLean({ market, bounty, receipt: r.address, contributor: r.contributor, to: to ?? ataAddress(r.contributor, mint), vault: b.vault, vaultAuth: auth, mint }) };
+}
+/** The instructions that post a statement's canonical vault: the rent sent to its address, then Post; for $LEAN
+ * the vault (the associated token account of its authority) is made first. The poster's own stake is a plain
+ * transfer after these, as for any bounty. Returns { bounty, vault, ixs }. */
+export function postCanonical({ market, sponsor, config, kind, programId, buildHash, statementHash, envHash, mint, refundOwner }) {
+  const { address: bounty, bump: bountyBump } = canonicalBounty({ market, config, kind, programId, buildHash, statementHash, envHash });
+  const ixs = [transfer({ from: sponsor, to: bounty, lamports: BOUNTY_RENT })];
+  const common = { market, sponsor, bounty, config, kind, programId, buildHash, statementHash, envHash, canonical: true, bountyBump };
+  if (Number(kind) === SOL) return { bounty, vault: null, ixs: [...ixs, post(common)] };
+  const [auth, bump] = vaultAuth(bounty, market), vault = ataAddress(auth, mint);
+  return { bounty, vault, ixs: [...ixs, createAta({ payer: sponsor, owner: auth, mint }), post({ ...common, refundOwner, vault, vaultAuth: auth, bump })] };
+}
+/** getProgramAccounts filters: the receipts of a bounty, of a contributor, or of both. */
+export const receiptFilters = ({ bounty = null, contributor = null } = {}) => [{ dataSize: RECEIPT_SIZE },
+  ...(bounty ? [{ memcmp: { offset: 8, bytes: bounty } }] : []), ...(contributor ? [{ memcmp: { offset: 40, bytes: contributor } }] : [])];
 
 // ---------------------------------------------------------------- treasury instructions
 
@@ -207,13 +279,18 @@ export const buyback = ({ treasury, buybackAuthority, tconfig, auth, wsol, leanA
     [leanAcct, false, true], [ammProgram, false, false], [pool, false, true], [ammAuth, false, false], [NATIVE_MINT, false, false],
     [leanMint, false, false], [vaultIn, false, true], [vaultOut, false, true], [TOKEN, false, false], [TOKEN_2022, false, false],
     [SYSTEM, false, false]], u8(2), u64(amount), u64(minOut));
+/** The bounty must name the treasury's authority as its refund_owner. */
 export const fund = ({ treasury, admin, tconfig, auth, leanAcct, bounty, vault, leanMint, amount }) =>
   ix(treasury, [[admin, true, false], [tconfig, false, false], [auth, false, false], [leanAcct, false, true], [bounty, false, false],
     [vault, false, true], [leanMint, false, false], [TOKEN_2022, false, false]], u8(3), u64(amount));
+/** Anyone: the whole balance of `from`, a Token-2022 account of the treasury's authority, into its $LEAN account. */
+export const sweep = ({ treasury, tconfig, auth, from, leanAcct, leanMint }) =>
+  ix(treasury, [[tconfig, false, false], [auth, false, false], [from, false, true], [leanAcct, false, true],
+    [leanMint, false, false], [TOKEN_2022, false, false]], u8(4));
 
 // ---------------------------------------------------------------- System and token instructions a page sends with them
 
-/** A new account owned by `owner`, rent-exempt for `space` bytes (Post: the bounty, 448 bytes, owner the market). */
+/** A new account owned by `owner`, rent-exempt for `space` bytes (Post: the bounty, 464 bytes, owner the market). */
 export const createAccount = ({ from, to, space, owner, lamports = rent(space) }) =>
   ix(SYSTEM, [[from, true, true], [to, true, true]], u32(0), u64(lamports), u64(space), key(owner));
 export const transfer = ({ from, to, lamports }) => ix(SYSTEM, [[from, true, true], [to, false, true]], u32(2), u64(lamports));
@@ -230,26 +307,49 @@ const view = (data) => new DataView(Uint8Array.from(data).buffer);
 const k58 = (d, o) => b58encode(d.slice(o, o + 32));
 const isZero = (d, o) => d.slice(o, o + 32).every((x) => x === 0);
 const t64 = (v, o) => Number(v.getBigUint64(o, true)); // a time or a count of seconds
+const magic = (s) => new DataView(ascii(s).buffer).getBigUint64(0, true);
 
+/** The market's config (v2), or a superseded program's (v1: `v1: true`, no minimums and no term). */
 export function decodeConfig(data) {
   const d = Uint8Array.from(data), v = view(d);
-  if (d.length !== CONFIG_SIZE || v.getBigUint64(0, true) !== 0x31464e4f434d504cn) return null;
-  return { admin: k58(d, 8), checker: k58(d, 40), feeVault: k58(d, 72), leanMint: k58(d, 104), leanDecimals: d[136],
+  const v1 = d.length === V1.CONFIG_SIZE && v.getBigUint64(0, true) === magic(V1.CONFIG_MAGIC);
+  if (!v1 && (d.length !== CONFIG_SIZE || v.getBigUint64(0, true) !== magic(CONFIG_MAGIC))) return null;
+  const c = { admin: k58(d, 8), checker: k58(d, 40), feeVault: k58(d, 72), leanMint: k58(d, 104), leanDecimals: d[136],
     delay: t64(v, 144), grace: t64(v, 152), nextChecker: isZero(d, 160) ? null : k58(d, 160), nextFrom: t64(v, 192) };
+  return v1 ? { ...c, v1: true } : { ...c, minSol: v.getBigUint64(200, true), minLean: v.getBigUint64(208, true), term: t64(v, 216) };
 }
 /** The key Award accepts at unix time `now`: a pending checker counts from `nextFrom`. */
 export const checkerAt = (c, now) => (c.nextFrom && now >= c.nextFrom ? c.nextChecker : c.checker);
 
-/** A bounty's record; `address` (optional) is passed through. */
+/** A bounty's record; `address` (optional) is passed through. `receipts` is the number of receipts not yet settled
+ * and `contributed` the sum of their amounts (0 once PAID). A superseded program's record (v1) has `v1: true`, no
+ * receipts, and its key at 80 is the refund account itself (`refundOwner` holds it). */
 export function decodeBounty(data, address = null) {
   const d = Uint8Array.from(data), v = view(d);
-  if (d.length !== BOUNTY_SIZE || v.getBigUint64(0, true) !== 0x3159544e424d504cn) return null;
+  const v1 = d.length === V1.BOUNTY_SIZE && v.getBigUint64(0, true) === magic(V1.BOUNTY_MAGIC);
+  if (!v1 && (d.length !== BOUNTY_SIZE || v.getBigUint64(0, true) !== magic(BOUNTY_MAGIC))) return null;
   const opt = (o) => (isZero(d, o) ? null : k58(d, o)), h = (o) => (isZero(d, o) ? null : hex(d.slice(o, o + 32)));
   return { address, state: d[8], kind: d[9], vaultBump: d[10], submissions: v.getUint32(12, true), config: k58(d, 16),
-    sponsor: k58(d, 48), refundTo: k58(d, 80), vault: opt(112), feeVault: opt(144), base: v.getBigUint64(176, true),
+    sponsor: k58(d, 48), refundOwner: k58(d, 80), vault: opt(112), feeVault: opt(144), base: v.getBigUint64(176, true),
     expiry: t64(v, 184), grace: t64(v, 192), delay: t64(v, 200),
     programId: opt(208), buildHash: h(240), statementHash: hex(d.slice(272, 304)), envHash: hex(d.slice(304, 336)),
-    winner: opt(336), commitment: h(368), verdictHash: h(400), awardTime: t64(v, 432), awardIndex: v.getUint32(440, true) };
+    winner: opt(336), commitment: h(368), verdictHash: h(400), awardTime: t64(v, 432), awardIndex: v.getUint32(440, true),
+    receipts: v1 ? 0 : t64(v, 448), contributed: v1 ? 0n : v.getBigUint64(456, true), ...(v1 ? { v1: true } : {}) };
+}
+/** A receipt: what `contributor` put into `bounty` (Contribute), or null. */
+export function decodeReceipt(data, address = null) {
+  const d = Uint8Array.from(data), v = view(d);
+  if (d.length !== RECEIPT_SIZE || v.getBigUint64(0, true) !== magic(RECEIPT_MAGIC)) return null;
+  return { address, bounty: k58(d, 8), contributor: k58(d, 40), amount: v.getBigUint64(72, true) };
+}
+/** Is `address` the canonical account of the bounty's own statement (kind and four hashes) under its config? */
+export const isCanonical = (market, address, b) => !b.v1 && canonicalBounty({ market, config: b.config, kind: b.kind,
+  programId: b.programId, buildHash: b.buildHash, statementHash: b.statementHash, envHash: b.envHash }).address === address;
+/** A vault's parts from its escrow (SOL: the bounty's lamports above `base`; $LEAN: the vault's balance):
+ * { total, contributed, sponsor } (the sponsor's part is what the escrow holds above the receipts' total). */
+export function vaultParts(escrow, b) {
+  const total = BigInt(escrow), c = BigInt(b.contributed ?? 0);
+  return { total, contributed: c < total ? c : total, sponsor: total > c ? total - c : 0n };
 }
 /** A SOL bounty's reward and fee split at payout: a = lamports − base, fee ⌊a/20⌋, winner a − fee. */
 export function solPayout(lamports, b) {
@@ -276,29 +376,37 @@ export const submitIndices = (logs) => (logs || []).map(submitIndex).filter((i) 
 
 // ---------------------------------------------------------------- instructions read back (indexer, watchdog)
 
-export const TAGS = ['InitConfig', 'SetConfig', 'Post', 'Submit', 'Award', 'Veto', 'Release', 'Refund'];
-export const TREASURY_TAGS = ['Init', 'Set', 'Buyback', 'Fund'];
+export const TAGS = ['InitConfig', 'SetConfig', 'Post', 'Submit', 'Award', 'Veto', 'Release', 'Refund', 'Contribute', 'RefundContribution'];
+export const TREASURY_TAGS = ['Init', 'Set', 'Buyback', 'Fund', 'Sweep'];
 const names = (keys, ...ns) => Object.fromEntries(ns.map((n, i) => [n, keys[i] ?? null]));
 const LEAN_CLOSE = ['bounty', 'winner', 'sponsor', 'vault', 'vaultAuth', 'mint', 'tokenProgram'];
 
 /** A market instruction's data and account keys (base58, in order) read back: { name, ...fields, accounts }, or null
- * if the data is not one of the eight. */
+ * if the data is not one of the ten. A superseded program's instructions (v1 lengths) are read too (`v1: true`). */
 export function decodeIx(data, keys) {
   const b = Uint8Array.from(data), v = view(b), tag = b[0];
-  if (b.length !== [17, 17, 139, 33, 69, 1, 1, 1][tag]) return null;
+  const v1 = b.length === [17, 17, 139][tag];
+  if (!v1 && b.length !== [41, 41, 140, 33, 69, 1, 1, 1, 9, 1][tag]) return null;
   const name = TAGS[tag], a = (...ns) => names(keys, ...ns), h = (o) => (isZero(b, o) ? null : hex(b.slice(o, o + 32)));
+  const terms = () => (v1 ? { delay: t64(v, 1), grace: t64(v, 9), v1: true }
+    : { delay: t64(v, 1), grace: t64(v, 9), minSol: v.getBigUint64(17, true), minLean: v.getBigUint64(25, true), term: t64(v, 33) });
   switch (tag) {
-    case 0: return { name, delay: t64(v, 1), grace: t64(v, 9), accounts: a('admin', 'config', 'checker', 'feeVault', 'leanMint') };
-    case 1: return { name, delay: t64(v, 1), grace: t64(v, 9), accounts: a('admin', 'config', 'newAdmin', 'checker', 'feeVault') };
+    case 0: return { name, ...terms(), accounts: a('admin', 'config', 'checker', 'feeVault', 'leanMint') };
+    case 1: return { name, ...terms(), accounts: a('admin', 'config', 'newAdmin', 'checker', 'feeVault') };
     case 2: return { name, kind: b[1], bump: b[2], expiry: t64(v, 3), programId: isZero(b, 11) ? null : k58(b, 11),
-      buildHash: h(43), statementHash: hex(b.slice(75, 107)), envHash: hex(b.slice(107, 139)),
-      accounts: b[1] === LEAN ? a('sponsor', 'bounty', 'config', 'refundTo', 'vault', 'vaultAuth', 'system') : a('sponsor', 'bounty', 'config') };
+      buildHash: h(43), statementHash: hex(b.slice(75, 107)), envHash: hex(b.slice(107, 139)), ...(v1 ? { v1: true } : { bountyBump: b[139] }),
+      accounts: v1 ? (b[1] === LEAN ? a('sponsor', 'bounty', 'config', 'refundOwner', 'vault', 'vaultAuth', 'system') : a('sponsor', 'bounty', 'config'))
+        : b[1] === LEAN ? a('sponsor', 'bounty', 'config', 'system', 'refundOwner', 'vault', 'vaultAuth') : a('sponsor', 'bounty', 'config', 'system') };
     case 3: return { name, commitment: hex(b.slice(1, 33)), accounts: a('prover', 'bounty', 'payee') };
     case 4: return { name, index: v.getUint32(1, true), commitment: hex(b.slice(5, 37)), verdictHash: hex(b.slice(37, 69)),
       accounts: a('checker', 'config', 'bounty', 'payee') };
     case 5: return { name, accounts: a('admin', 'config', 'bounty') };
     case 6: return { name, accounts: keys.length >= 7 ? a(...LEAN_CLOSE) : a('bounty', 'winner', 'feeVault', 'sponsor') };
-    case 7: return { name, accounts: keys.length >= 7 ? a('bounty', 'sponsor', 'refundTo', 'vault', 'vaultAuth', 'mint', 'tokenProgram') : a('bounty', 'sponsor') };
+    case 7: return { name, accounts: keys.length >= 7 ? a('bounty', 'sponsor', 'to', 'vault', 'vaultAuth', 'mint', 'tokenProgram') : a('bounty', 'sponsor') };
+    case 8: return { name, amount: v.getBigUint64(1, true), accounts: keys.length >= 8
+      ? a('contributor', 'bounty', 'receipt', 'config', 'from', 'vault', 'mint', 'tokenProgram') : a('contributor', 'bounty', 'receipt', 'config', 'system') };
+    case 9: return { name, accounts: keys.length >= 8
+      ? a('bounty', 'receipt', 'contributor', 'to', 'vault', 'vaultAuth', 'mint', 'tokenProgram') : a('bounty', 'receipt', 'contributor') };
   }
   return null;
 }
@@ -308,6 +416,7 @@ export function decodeTreasuryIx(data, keys) {
   if (!name) return null;
   if (b[0] === 2 && b.length === 17) return { name, amount: v.getBigUint64(1, true), minOut: v.getBigUint64(9, true), accounts: names(keys, 'authority', 'tconfig', 'auth', 'wsol', 'leanAcct') };
   if (b[0] === 3 && b.length === 9) return { name, amount: v.getBigUint64(1, true), accounts: { admin: keys[0], bounty: keys[4], vault: keys[5] } };
+  if (b[0] === 4 && b.length === 1) return { name, accounts: names(keys, 'tconfig', 'auth', 'from', 'leanAcct') };
   return { name, accounts: {} };
 }
 /** Is this a base58 32-byte key? */

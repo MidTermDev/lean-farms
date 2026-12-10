@@ -64,8 +64,9 @@ function marketSubmitIndices(logs, market) {
   return out;
 }
 
-/** The market's and treasury's instructions in one transaction, decoded, plus the plain transfers it makes
- * (System transfer, Token-2022 transferChecked) for top-ups. Submit indices are paired with the Submits in order. */
+/** The market's and treasury's instructions in one transaction, decoded (top level and inner; each carries
+ * `market`, the program it was sent to), plus the plain transfers it makes (System transfer, Token-2022
+ * transferChecked): money sent to an escrow outside Contribute. Submit indices are paired with the Submits in order. */
 export function eventsOf(tx, sig, { market, treasury }) {
   if (!tx || tx.meta?.err) return [];
   const { keys, list } = instructionsOf(tx);
@@ -83,14 +84,21 @@ export function eventsOf(tx, sig, { market, treasury }) {
     if (ix.program === market) {
       const d = decodeIx(ix.data, ix.keys);
       if (!d) continue;
-      const e = { ...base, ...d };
+      const e = { ...base, ...d, market };
       if (d.name === "Submit") e.index = indices[s++] ?? null;
       if (d.name === "Release" || d.name === "Refund") {
         const b = bal(d.accounts.bounty);
         e.bountyLamports = b ? b.pre.toString() : null;
-        const to = d.name === "Release" ? d.accounts.winner : d.accounts.refundTo ?? d.accounts.sponsor;
-        if (d.accounts.vault) { const t = tok(d.accounts.vault); e.tokens = (t.pre - t.post).toString(); }
-        if (d.name === "Release" && !d.accounts.vault) { const w = bal(to), f = bal(d.accounts.feeVault); e.paid = w ? (w.post - w.pre).toString() : null; e.fee = f ? (f.post - f.pre).toString() : null; }
+        e.bountyLeft = b ? b.post.toString() : null; // 0: the bounty account was closed by this instruction
+        if (d.accounts.vault) { const t = tok(d.accounts.vault); e.tokens = (t.pre - t.post).toString(); e.vaultBefore = t.pre.toString(); }
+        if (d.name === "Release" && !d.accounts.vault) { const w = bal(d.accounts.winner), f = bal(d.accounts.feeVault); e.paid = w ? (w.post - w.pre).toString() : null; e.fee = f ? (f.post - f.pre).toString() : null; }
+        if (d.name === "Refund" && !d.accounts.vault) { const w = bal(d.accounts.sponsor); e.paid = w ? (w.post - w.pre).toString() : null; }
+      }
+      if (d.name === "Contribute") e.amount = d.amount.toString();
+      if (d.name === "RefundContribution") {
+        // what the contributor got back: tokens out of the vault ($LEAN), or lamports out of the bounty (SOL; a PAID bounty gives none)
+        if (d.accounts.vault) e.amount = (() => { const t = tok(d.accounts.vault); return (t.pre - t.post).toString(); })();
+        else { const b = bal(d.accounts.bounty); e.amount = b ? (b.pre - b.post).toString() : null; }
       }
       out.push(e);
     } else if (treasury && ix.program === treasury) {

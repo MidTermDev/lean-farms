@@ -222,6 +222,26 @@ const transferCheckedIx = (src, mint, dst, owner, amt, decimals) => new Transact
   data: Buffer.concat([Buffer.from([12]), Buffer.from(new BigUint64Array([amt]).buffer), Buffer.from([decimals])]) });
 async function tokenBalance(acct) { const i = await connection.getAccountInfo(acct); return i && i.data.length >= 72 ? Buffer.from(i.data).readBigUInt64LE(64) : null; }
 
+// ------------------------------------------------------------------ the market, by cluster (DESIGN.md §10)
+// The backend indexes the market of one cluster (C.cluster) and names the market of each (C.markets): a cluster
+// whose entry is null has no market yet, and nothing is sent there. On mainnet the funds are real.
+const marketOn = (cluster) => C.markets?.[cluster] ?? (cluster === C.cluster && C.market_program ? { market_program: C.market_program, config: C.config } : null);
+const realFunds = () => C.cluster === "mainnet-beta";
+/** A line for the top of every page that moves funds: which cluster this is, and what holds on it. */
+function marketNote() {
+  if (!marketOn(C.cluster)) return `<div class="msg warn">The bounty market is not deployed on ${esc(clusterName(C.cluster))} yet: there is nothing to fund or post here.</div>`;
+  if (realFunds()) return `<div class="msg warn"><b>Mainnet: real funds.</b> A vault pays whoever the checker's signed verdict names, after the veto window; what you put in cannot be withdrawn before the bounty ends. Read a bounty's terms before funding it.</div>`;
+  return `<div class="msg"><b>Devnet: test funds only.</b> ${marketOn("mainnet-beta") ? "The market is also on mainnet; this page shows devnet's bounties." : "The market's programs are not on mainnet yet: nothing here can be sent to mainnet."}</div>`;
+}
+/** What a contributor is told before funding, with this bounty's own times. */
+function fundTerms(b) {
+  const end = b.refund_at ?? (b.grace != null ? b.expiry + b.grace : null);
+  return `What you add goes into this bounty's vault with a receipt in your wallet's name. It <b>cannot be withdrawn before the bounty ends</b>. If the checker signs a verdict accepting a proof, the whole vault is paid to that proof's payee after a veto window of ${span(b.delay || 0)}${b.kind === "sol" ? " (5% of it to the fee vault)" : ""}. If no proof is awarded, anyone can send your refund from ${end ? date(end) : "the end of the grace period"} on (expiry plus ${span(b.grace || 0)} of grace): exactly what you put in, and the receipt's rent, back to your wallet. The expiry cannot be changed by anyone.`;
+}
+/** A bounty's record in market.js's shape, from the backend's view of it (for the builders). */
+const recordOf = (b) => ({ kind: b.kind === "lean" ? M.LEAN : M.SOL, state: { open: M.OPEN, awarded: M.AWARDED, refunding: M.REFUNDING, paid: M.PAID }[b.chain_state] ?? M.OPEN, vaultBump: b.vault_bump, winner: b.winner, feeVault: b.fee_vault,
+  sponsor: b.sponsor, refundOwner: b.refund_owner, vault: b.vault, config: b.superseded ? null : C.config, expiry: b.expiry, grace: b.grace, v1: !!b.superseded });
+
 // ------------------------------------------------------------------ reading files in the browser
 
 async function readFile(file, lim) {
@@ -264,13 +284,14 @@ function rowHtml(b) {
   const when = b.state === "open" ? (b.expiry > now() ? clock(b.expiry) : "submissions closed") : b.state === "awarded" ? `veto ends ${clock(b.award_time + (b.delay || 0))}` : rel(b.closed?.time);
   return `<a class="brow" href="/bounties/${esc(b.address)}">
     <div class="title"><b>${esc(titleOf(b))}</b><div class="meta">${kindChip(subjectOf(b))}${b.statement?.campaign ? `<span class="chip">${esc(b.statement.campaign)}</span>` : ""}
+      ${b.canonical ? `<span class="chip" title="The one vault of this statement: its address follows from the statement">canonical vault</span>` : ""}${b.superseded ? `<span class="chip" title="A bounty of an earlier market program: it can still be paid out or refunded; nothing new is posted there">superseded</span>` : ""}
       ${b.program_id ? `<span>program <code>${short(b.program_id)}</code></span>` : ""}${(b.statement?.flags || []).filter((f) => /^(TRIVIAL|REFUTED|CHAIN_DIFFERS)/.test(f)).map((f) => `<span class="flag bad">${esc(f)}</span>`).join("")}</div></div>
-    <div class="rw"><span class="k">reward</span><b class="num">${amount(b.reward, b.kind)}</b>${b.listed ? "" : "<small>below the listing minimum</small>"}</div>
+    <div class="rw"><span class="k">vault</span><b class="num">${amount(b.reward, b.kind)}</b>${b.superseded ? "<small>superseded program</small>" : b.receipts ? `<small>${b.receipts} contributor${b.receipts === 1 ? "" : "s"}</small>` : b.listed ? "" : "<small>below the listing minimum</small>"}</div>
     <div><span class="k">${b.state === "open" ? "submissions close" : b.state === "awarded" ? "payout" : "closed"}</span><span class="num">${when}</span></div>
     <div><span class="k">submissions</span><span class="num">${b.submissions ?? 0}</span></div>
     <div><span class="k">state</span>${pill(st)}</div></a>`;
 }
-const headRow = `<div class="brow headrow" aria-hidden="true"><span>statement</span><span>reward</span><span>when</span><span>submissions</span><span>state</span></div>`;
+const headRow = `<div class="brow headrow" aria-hidden="true"><span>statement</span><span>vault</span><span>when</span><span>submissions</span><span>state</span></div>`;
 function renderBrowse() {
   const sum = (list, kind) => list.filter((b) => b.kind === kind).reduce((n, b) => n + BigInt(b.reward || 0), 0n);
   const live = bounties.filter((b) => b.state !== "closed"), paid = bounties.filter((b) => b.closed?.how === "released");
@@ -280,7 +301,7 @@ function renderBrowse() {
   const q = filters.q.toLowerCase();
   const list = bounties.filter((b) => (!filters.state || b.state === filters.state) && (!filters.kind || subjectOf(b) === filters.kind) && (!filters.token || b.kind === filters.token)
     && (filters.small || b.listed || b.state !== "open") && (!q || [titleOf(b), b.program_id, b.statement?.campaign, b.address].some((x) => String(x || "").toLowerCase().includes(q))));
-  $("blist").innerHTML = list.length ? headRow + list.map(rowHtml).join("") : `<div class="empty-state">${loadedAt ? "No bounty matches these filters." : "Loading bounties…"}</div>`;
+  $("blist").innerHTML = marketNote() + (list.length ? headRow + list.map(rowHtml).join("") : `<div class="empty-state">${loadedAt ? "No bounty matches these filters." : "Loading bounties…"}</div>`);
 }
 for (const [id, k] of [["fState", "state"], ["fKind", "kind"], ["fToken", "token"]]) {
   $(id).onclick = (e) => { const b = e.target.closest("button"); if (!b) return; filters[k] = b.dataset.v; for (const x of $(id).children) x.setAttribute("aria-pressed", String(x === b)); renderBrowse(); };
@@ -323,13 +344,31 @@ function renderBounty() {
   const clocks = b.state === "closed" ? `<div class="clock"><span>Closed</span><b>${date(b.closed?.time)} ${txLink(b.closed?.sig)}</b></div>` : [
     ["Submissions close", b.expiry], ["Awards possible until", b.grace != null ? b.expiry + b.grace : null],
     ...(b.state === "awarded" ? [["Veto window ends", aw]] : []),
+    ...(b.state === "open" && b.grace != null ? [["Refunds open if unawarded", b.expiry + b.grace]] : []),
   ].filter(([, t]) => t).map(([l, t]) => `<div class="clock"><span>${l}</span><b>${t > now() ? clock(t) : `${date(t)}`}</b></div>`).join("");
   const isSponsor = me && me === b.sponsor;
+  // on chain: open, awarded, refunding (receipts and the sponsor's part are being paid back), paid (receipts are being closed), or gone
+  const live = b.chain_state, ended = b.grace != null && now() >= b.expiry + b.grace, receipts = b.receipt_list || [], nReceipts = b.receipts ?? 0;
+  const myReceipts = me ? receipts.filter((r) => r.contributor === me) : [], myTotal = myReceipts.reduce((n, r) => n + BigInt(r.amount), 0n);
+  const refundable = live === "refunding" || live === "paid" || (live === "open" && ended);
+  const fundable = live === "open" && b.expiry > now() && !b.superseded && !!marketOn(C.cluster);
   const acts = [];
-  if (b.state === "open" && b.expiry > now()) acts.push(`<button class="go" id="actSubmit">Submit a proof</button>`);
+  if (b.state === "open" && b.expiry > now() && !b.superseded) acts.push(`<button class="go" id="actSubmit">Submit a proof</button>`);
   if (b.state === "awarded" && aw && now() >= aw) acts.push(`<button class="go" id="actRelease">Release the payout</button>`);
-  if (b.state === "open" && b.grace != null && now() >= b.expiry + b.grace) acts.push(`<button class="go ghost" id="actRefund">Refund to the sponsor</button>`);
-  if (b.state === "open" && isSponsor && (b.submissions ?? 0) === 0) acts.push(`<button class="go ghost" id="actCancel">Cancel and take the escrow back</button>`);
+  if (live === "open" && ended) acts.push(`<button class="go ghost" id="actRefund">${nReceipts ? "Refund the sponsor's part" : "Refund to the sponsor"}</button>`);
+  if ((live === "refunding" || live === "paid") && nReceipts === 0) acts.push(`<button class="go ghost" id="actRefund">Close the vault (rent to the sponsor)</button>`);
+  if (live === "open" && !ended && isSponsor && (b.submissions ?? 0) === 0 && nReceipts === 0) acts.push(`<button class="go ghost" id="actCancel">Cancel and take the escrow back</button>`);
+  const contributedNow = BigInt(b.contributed || 0), minFund = BigInt((b.kind === "lean" ? C.min_lean : C.min_sol) || 0);
+  const vaultCard = `
+          <div class="reward"><span class="tag" style="color:var(--accent);font-size:12px">${b.state === "closed" ? (b.closed?.how === "released" ? "paid out" : "returned") : "in the vault"}</span><span class="big num">${fmt(b.reward, b.kind)}</span><small>${SYM[b.kind]}${b.kind === "sol" && b.state !== "closed" ? " · the winner gets 95%, 5% goes to the fee vault" : b.kind === "lean" ? " · no fee" : ""}</small></div>
+          ${live && live !== "paid" ? `<div class="facts"><div><span>Sponsor's part</span><b class="num">${b.sponsor_part != null ? amount(b.sponsor_part, b.kind) : "–"}</b></div>
+            <div><span>Contributed</span><b class="num">${amount(contributedNow, b.kind)} · ${nReceipts} contributor${nReceipts === 1 ? "" : "s"}</b></div></div>` : live === "paid" ? `<p class="note">Paid to the winner. ${nReceipts} receipt${nReceipts === 1 ? "" : "s"} still to be closed (each returns its rent to its contributor); then the vault's rent goes back to the sponsor.</p>` : ""}
+          ${fundable ? `<div class="topup"><input id="fundAmt" inputmode="decimal" placeholder="Amount (${SYM[b.kind]}${minFund ? `, at least ${fmt(minFund, b.kind)}` : ""})" autocomplete="off"><button id="fundGo">Fund this vault</button></div>
+            <p class="note">${fundTerms(b)}${realFunds() ? " <b>Real funds.</b>" : " Test funds (devnet)."}</p>` : ""}
+          ${live === "open" && !fundable && !ended ? `<p class="note">${b.superseded ? "A bounty of an earlier market program: it is not funded any more." : "Submissions have closed: this vault takes no more contributions."}</p>` : ""}
+          ${myReceipts.length ? `<div class="msg">${live === "paid" ? `Your contribution of ${amount(myTotal, b.kind)} was paid to the winner. Closing your receipt returns its rent.` : `You put in <b>${amount(myTotal, b.kind)}</b>. ${refundable ? "It can be taken back now." : `It can be taken back from ${date(b.refund_at)} on if no proof is awarded.`}`}
+            ${refundable ? myReceipts.map((r) => `<button class="smallbtn" data-receipt="${esc(r.address)}">${live === "paid" ? "Close your receipt" : `Take back ${amount(r.amount, b.kind)}`}</button>`).join(" ") : ""}</div>` : ""}
+          ${refundable && live !== "paid" && receipts.length > myReceipts.length ? `<p class="note">${receipts.length - myReceipts.length} other receipt${receipts.length - myReceipts.length === 1 ? "" : "s"} can be refunded by anyone; the market's crank sends them.</p>` : ""}`;
   const subs = b.submission_list || [];
   const myPending = JSON.parse(store.get("lpm.pending", "[]")).filter((p) => p.bounty === b.address);
   const subRows = subs.map((s) => {
@@ -341,16 +380,19 @@ function renderBounty() {
         ${s.archive_sha256 && b.state === "closed" ? ` · <a href="${API}/api/archives/${s.archive_sha256}">archive</a>` : ""} ${txLink(s.sig)}</td></tr>`;
   }).join("");
   const events = [
-    ...(b.events || []).map((e) => ({ t: e.time, html: { Post: "Posted", Submit: `Submission #${e.index} committed`, Award: `Awarded to #${e.index}`, Veto: "Award vetoed: open again", Release: `Paid out${e.paid ? `: ${amount(e.paid, b.kind)} to the winner${e.fee && e.fee !== "0" ? `, ${amount(e.fee, b.kind)} fee` : ""}` : ""}`, Refund: "Refunded" }[e.name] || e.name, sig: e.sig })),
-    ...(b.topups || []).filter((e) => e.sig !== b.posted?.sig).map((e) => ({ t: e.time, html: `Top-up of ${amount(e.amount, b.kind)} from ${acctLink(e.from)}`, sig: e.sig })),
+    ...(b.events || []).map((e) => ({ t: e.time, html: { Post: "Posted", Submit: `Submission #${e.index} committed`, Award: `Awarded to #${e.index}`, Veto: "Award vetoed: open again", Release: `Paid out${e.paid ? `: ${amount(e.paid, b.kind)} to the winner${e.fee && e.fee !== "0" ? `, ${amount(e.fee, b.kind)} fee` : ""}` : ""}`,
+      Refund: e.paid && e.paid !== "0" ? `Sponsor refunded: ${amount(e.paid, b.kind)}` : "Sponsor's refund / close", Contribute: `Funded with ${amount(e.amount ?? 0, b.kind)} by ${acctLink(e.contributor)}`,
+      RefundContribution: e.amount && e.amount !== "0" ? `Contribution of ${amount(e.amount, b.kind)} refunded to ${acctLink(e.contributor)}` : `Receipt of ${acctLink(e.contributor)} closed` }[e.name] || e.name, sig: e.sig })),
+    ...(b.topups || []).filter((e) => e.sig !== b.posted?.sig).map((e) => ({ t: e.time, html: `Plain transfer of ${amount(e.amount, b.kind)} from ${acctLink(e.from)} (no receipt: it counts as the sponsor's part)`, sig: e.sig })),
     ...(b.topups || []).filter((e) => e.sig === b.posted?.sig).map((e) => ({ t: e.time, html: `Funded with ${amount(e.amount, b.kind)}`, sig: e.sig })),
     ...(b.verdicts || []).map((r) => ({ t: JSON.parse(r.record).finished || r.at, html: `Checker: #${r.index} ${pill(r.result)}`, rec: r.hash })),
   ].sort((x, y) => (y.t ?? 0) - (x.t ?? 0));
   const cmd = `curl -fo statement.tar.gz ${API || location.origin}/api/statements/${b.statement_hash}/package\nchecker/local-check.sh statement.tar.gz solution.tar.gz`;
   $("bounty").innerHTML = `
     <a class="back" href="/bounties">← All bounties</a>
+    ${marketNote()}
     <div class="bhead"><h1>${esc(titleOf(b))}</h1>
-      <div class="row">${pill(state)}${kindChip(subject)}<span class="chip ${b.kind}">${SYM[b.kind]}</span>${st?.meta?.campaign ? `<span class="chip">${esc(st.meta.campaign)}</span>` : ""}</div>
+      <div class="row">${pill(state)}${kindChip(subject)}<span class="chip ${b.kind}">${SYM[b.kind]}</span>${b.canonical ? `<span class="chip" title="The one vault of this statement under the market's config: its address follows from the statement, so funding gathers here">canonical vault</span>` : ""}${b.superseded ? `<span class="chip">superseded program</span>` : ""}${st?.meta?.campaign ? `<span class="chip">${esc(st.meta.campaign)}</span>` : ""}</div>
       ${band}</div>
     <div class="bgrid">
       <div style="display:grid;gap:26px;min-width:0">
@@ -365,7 +407,7 @@ function renderBounty() {
         </div>
         <div class="card panel"><h3><span class="tag">proofs</span>Submissions</h3>
           ${subs.length ? `<table class="t"><thead><tr><th>#</th><th>payee</th><th class="hide-s">committed</th><th>status</th><th></th></tr></thead><tbody>${subRows}</tbody></table>` : `<p class="note">No submission yet.</p>`}
-          <p class="note">The lowest index that passes wins, once every lower index is rejected or lapsed. A commitment not revealed within ${span(b.reveal_window || C.reveal_window || 0)} lapses.${C.checking === "allow-list" ? " During the devnet beta the checker builds proofs from invited wallets only; a proof from any other wallet is stored and waits, and the indices after it wait with it." : ""}</p>
+          <p class="note">The lowest index that passes wins, once every lower index is resolved (rejected, lapsed, or refused by a signed record). A commitment not revealed within ${span(b.reveal_window || C.reveal_window || 0)} lapses.${C.checking === "allow-list" ? " During the devnet beta the checker builds proofs from invited wallets only; a proof from any other wallet is stored and waits, and the indices after it wait with it." : ""}</p>
         </div>
         <div class="card panel"><h3><span class="tag">history</span>Timeline</h3>
           <ul class="tline">${events.map((e) => `<li><time>${e.t ? date(e.t) : "–"}</time><span>${e.html} ${e.sig ? txLink(e.sig) : ""}${e.rec ? `<button class="linkbtn note" data-record="${e.rec}">record</button>` : ""}</span></li>`).join("")}</ul>
@@ -377,22 +419,23 @@ function renderBounty() {
       </div>
       <aside class="side">
         <div class="card panel">
-          <div class="reward"><span class="tag" style="color:var(--accent);font-size:12px">${b.state === "closed" ? (b.closed?.how === "released" ? "paid" : "returned") : "reward in escrow"}</span><span class="big num">${fmt(b.reward, b.kind)}</span><small>${SYM[b.kind]}${b.kind === "sol" && b.state !== "closed" ? " · the winner gets 95%, 5% goes to the fee vault" : b.kind === "lean" ? " · no fee" : ""}</small></div>
-          ${b.state === "open" ? `<div class="topup"><input id="topAmt" inputmode="decimal" placeholder="Top up (${SYM[b.kind]})" autocomplete="off"><button id="topGo">Add</button></div>` : ""}
+          ${vaultCard}
           <div class="clocks">${clocks}</div>
           ${acts.length ? `<div class="acts">${acts.join("")}</div>` : ""}
-          ${b.state === "awarded" ? `<div class="msg">Awarded to ${acctLink(b.winner)} (submission #${b.award_index}). Anyone can release the payout once the veto window ends.</div>` : ""}
+          ${b.state === "awarded" ? `<div class="msg">The checker signed a verdict for submission #${b.award_index}: awarded to ${acctLink(b.winner)}. During the veto window (${span(b.delay || 0)}) the market's admin can send the award back; after it anyone can release the payout.</div>` : ""}
         </div>
         <div class="card panel"><h3><span class="tag">pinned</span>On chain</h3><div class="facts">
           <div><span>Bounty</span><b>${acctLink(b.address)}</b></div>
-          <div><span>Sponsor</span><b>${acctLink(b.sponsor)}${isSponsor ? ' <span class="chip">you</span>' : ""}</b></div>
+          <div><span>${b.canonical ? "Posted by" : "Sponsor"}</span><b>${acctLink(b.sponsor)}${isSponsor ? ' <span class="chip">you</span>' : ""}</b></div>
+          ${b.superseded ? `<div><span>Market program</span><b>${acctLink(b.market)} (superseded)</b></div>` : ""}
           <div><span>Program</span><b>${b.program_id ? acctLink(b.program_id) : "none named"}</b></div>
           ${b.program_id ? `<div><span>In the directory</span><b><a href="/p/${esc(b.program_id)}/${esc(C.cluster)}">what is proven about it →</a></b></div>` : ""}
           ${b.program_id ? `<div><span>Verified build</span><b id="osec">${C.cluster === "mainnet-beta" ? "checking…" : "mainnet only"}</b></div>` : ""}
           <div><span>Build hash</span><b><code>${shortHash(b.build_hash)}</code></b></div>
           <div><span>Statement</span><b><code>${shortHash(b.statement_hash)}</code></b></div>
           <div><span>Environment</span><b><code>${esc(envName(b.env_hash))}</code></b></div>
-          <div><span>Grace / veto</span><b>${b.grace != null ? `${span(b.grace)} / ${span(b.delay)}` : "–"}</b></div>
+          <div><span>Grace / veto window</span><b>${b.grace != null ? `${span(b.grace)} / ${span(b.delay)}` : "–"}</b></div>
+          <div><span>Payout</span><b>by the checker's signed verdict</b></div>
           ${b.posted ? `<div><span>Posted</span><b>${date(b.posted.time)} ${txLink(b.posted.sig)}</b></div>` : ""}
         </div></div>
       </aside>
@@ -410,28 +453,55 @@ function renderBounty() {
   $("actRelease") && ($("actRelease").onclick = (e) => runButton(e.target, () => releaseOrRefund(b, "release")));
   $("actRefund") && ($("actRefund").onclick = (e) => runButton(e.target, () => releaseOrRefund(b, "refund")));
   $("actCancel") && ($("actCancel").onclick = (e) => runButton(e.target, () => releaseOrRefund(b, "cancel")));
-  $("topGo") && ($("topGo").onclick = (e) => runButton(e.target, () => topUp(b)));
+  $("fundGo") && ($("fundGo").onclick = (e) => runButton(e.target, () => fundVault(b)));
+  for (const x of document.querySelectorAll("[data-receipt]")) x.onclick = (e) => runButton(e.target, () => refundReceipt(b, x.dataset.receipt));
+  if ($("fundAmt") && new URLSearchParams(location.search).has("fund")) $("fundAmt").focus();
   for (const x of document.querySelectorAll("[data-reveal]")) x.onclick = () => openSubmit(b, Number(x.dataset.reveal));
 }
 
 async function releaseOrRefund(b, what) {
-  const lean = b.kind === "lean";
-  const bb = { kind: lean ? M.LEAN : M.SOL, vaultBump: b.vault_bump, winner: b.winner, feeVault: b.fee_vault, sponsor: b.sponsor, refundTo: b.refund_to, vault: b.vault };
-  const ix = what === "release" ? M.release(C.market_program, b.address, bb, C.lean_mint) : M.refund(C.market_program, b.address, bb, C.lean_mint, what === "cancel");
-  await send(what === "release" ? "Release" : what === "cancel" ? "Cancel" : "Refund", [ix]);
+  if (!user) return askWallet();
+  const lean = b.kind === "lean", bb = recordOf(b), market = b.market || C.market_program, mint = C.lean_mint;
+  const ixs = [];
+  if (what === "release") ixs.push(M.release(market, b.address, bb, mint));
+  else {
+    // a $LEAN refund goes into the refund owner's associated token account, made first if it is not there
+    // (a superseded program's: into the account its record names)
+    if (lean && !bb.v1) ixs.push(M.createAta({ payer: user.toBase58(), owner: bb.refundOwner, mint }));
+    ixs.push(M.refund(market, b.address, bb, mint, what === "cancel", bb.v1 ? bb.refundOwner : null));
+  }
+  await send(what === "release" ? "Release" : what === "cancel" ? "Cancel" : "Refund", ixs);
   await refreshView(true);
 }
-async function topUp(b) {
-  const amt = parseUnits($("topAmt").value, b.kind);
+/** Contribute: the amount into the vault, with a receipt for the connected wallet (made now, or the one it has). */
+async function fundVault(b) {
+  const amt = parseUnits($("fundAmt").value, b.kind), min = BigInt((b.kind === "lean" ? C.min_lean : C.min_sol) || 0);
   if (!amt) { toast("Enter an amount", "", "bad"); return; }
+  if (BigInt(amt) < min) { toast("Below the minimum", `One contribution is at least ${amount(min, b.kind)}.`, "bad"); return; }
   if (!user) return askWallet();
-  // (fresh state first: a transfer into a closed bounty is lost, so the page refuses one)
-  const fresh = await getJson(`/api/bounties/${b.address}`);
-  if (fresh.state !== "open") { toast("This bounty is no longer open", "A top-up now would be lost.", "bad"); return refreshView(true); }
-  const ix = b.kind === "sol" ? SystemProgram.transfer({ fromPubkey: user, toPubkey: new PublicKey(b.address), lamports: amt })
-    : transferCheckedIx(ataOf(user, C.lean_mint), C.lean_mint, b.vault, user, amt, C.lean_decimals ?? 6);
-  await send("Top-up", [ix]);
-  $("topAmt").value = "";
+  // (fresh state first: a contribution to a bounty that is no longer open fails)
+  const fresh = await getJson(`/api/bounties/${b.address}`), me = user.toBase58();
+  if (fresh.chain_state !== "open" || fresh.expiry <= now()) { toast("This vault takes no more contributions", fresh.chain_state === "awarded" ? "It has been awarded." : "Its submissions have closed.", "bad"); return refreshView(true); }
+  const lean = b.kind === "lean";
+  if (lean) {
+    const have = await tokenBalance(ataOf(user, C.lean_mint));
+    if (have == null || have < amt) { toast("Not enough $LEAN", `Your $LEAN account holds ${have == null ? "nothing" : amount(have, "lean")}.`, "bad"); return; }
+  }
+  const mine = (fresh.receipt_list || []).find((r) => r.contributor === me), receipt = mine ? null : Keypair.generate();
+  const { pre, ix } = M.contribute({ market: C.market_program, bounty: b.address, b: recordOf(fresh), contributor: me, receipt: mine?.address ?? receipt.publicKey.toBase58(), existing: !!mine, amount: amt, mint: C.lean_mint });
+  await send("Fund", [...pre, ix], receipt ? [receipt] : []);
+  $("fundAmt").value = "";
+  await sleep(1500);
+  await refreshView(true);
+}
+/** RefundContribution of one receipt (anyone may send it; it pays the receipt's contributor). */
+async function refundReceipt(b, address) {
+  if (!user) return askWallet();
+  const fresh = await getJson(`/api/bounties/${b.address}`), r = (fresh.receipt_list || []).find((x) => x.address === address);
+  if (!r) { toast("This receipt is already settled", "", "ok"); return refreshView(true); }
+  const { pre, ix } = M.refundContribution({ market: fresh.market || C.market_program, bounty: b.address, b: recordOf(fresh), r, mint: C.lean_mint, payer: user.toBase58() });
+  await send(fresh.chain_state === "paid" ? "Close receipt" : "Refund", [...pre, ix]);
+  await sleep(1500);
   await refreshView(true);
 }
 
@@ -475,7 +545,7 @@ $("subGo").onclick = () => runButton($("subGo"), async () => {
   if (index == null) {
     const payee = $("payee").value.trim();
     if (!M.isKey(payee)) return toast("The payee is not an address", "", "bad");
-    if ([b.sponsor, b.address, b.fee_vault, b.vault, b.refund_to].includes(payee)) return toast("That payee is refused", "The sponsor, the bounty, its vault and the fee vault cannot be paid.", "bad");
+    if ([b.sponsor, b.address, b.fee_vault, b.vault].includes(payee)) return toast("That payee is refused", "The sponsor, the bounty, its vault and the fee vault cannot be paid.", "bad");
     const commitment = M.hex(M.commitment(b.address, payee, f.sha256));
     const ixs = [];
     if (b.kind === "lean" && payee === ataOf(user, C.lean_mint).toBase58() && !(await connection.getAccountInfo(new PublicKey(payee)))) ixs.push(createAtaIx(user, new PublicKey(payee), user, C.lean_mint));
@@ -518,7 +588,21 @@ $("subGo").onclick = () => runButton($("subGo"), async () => {
 
 // ------------------------------------------------------------------ post
 
-const post = { file: null, pkg: null, statement: null, pf: null, waiting: null, signed: false, token: "sol", polling: 0 };
+const post = { file: null, pkg: null, statement: null, pf: null, waiting: null, signed: false, token: "sol", polling: 0, canonical: null, exists: null };
+/** Is the bounty posted as its statement's canonical vault? The poster's choice, else yes for a standard-slot statement. */
+const postCanonical = () => post.canonical ?? !!post.pf?.standard;
+/** The canonical vault's address for the chosen package and token, and whether an account is there already. */
+function canonicalOfPost() {
+  const env = C.environments.find((e) => e.name === post.pkg?.meta.env);
+  if (!post.pkg || !env?.env_hash || !C.market_program) return null;
+  return M.canonicalBounty({ market: C.market_program, config: C.config, kind: post.token === "lean" ? M.LEAN : M.SOL, programId: post.pkg.meta.program, buildHash: post.pkg.buildHash, statementHash: post.pkg.statementHash, envHash: env.env_hash });
+}
+async function lookCanonical() {
+  const c = canonicalOfPost();
+  if (!c || post.exists?.address === c.address) return;
+  post.exists = { address: c.address, there: null };
+  try { const i = await connection.getAccountInfo(new PublicKey(c.address)); if (post.exists?.address === c.address) { post.exists.there = !!i && i.owner.toBase58() === C.market_program; renderPost(); } } catch {}
+}
 function postStep(n) { [...$("postSteps").children].forEach((li, i) => { li.className = i < n ? "done" : i === n ? "now" : ""; }); }
 dropZone($("pkgDrop"), $("pkgFile"), async (file) => {
   Object.assign(post, { file: null, pkg: null, statement: null, pf: null, waiting: null, signed: false });
@@ -584,38 +668,61 @@ function renderPost() {
   if (postBlock()) { go.disabled = true; go.textContent = postBlock() === "the preflight" ? "Waiting for the preflight" : "This statement cannot be posted"; return; }
   postStep(3);
   const amt = parseUnits($("tAmount").value, post.token), exp = Math.floor(new Date($("tExpiry").value).getTime() / 1000);
-  const rent = M.BOUNTY_RENT + (post.token === "lean" ? 2_074_080 : 0);
-  $("tFacts").innerHTML = `<div><span>Rent (bounty${post.token === "lean" ? " and vault" : ""})</span><b>${fmt(rent, "sol", 6)} SOL${post.token === "lean" ? " (the vault's 0.002 stays locked in v1)" : ", returned at close"}</b></div>
+  const rent = M.BOUNTY_RENT + (post.token === "lean" ? 2_074_080 : 0), canon = postCanonical(), c = canon ? canonicalOfPost() : null;
+  for (const x of $("tVault").children) x.setAttribute("aria-pressed", String((x.dataset.v === "canonical") === canon));
+  $("tExpiryField").hidden = canon;
+  if (canon) lookCanonical();
+  const there = canon && post.exists?.address === c?.address ? post.exists.there : null;
+  $("tFacts").innerHTML = `${canon ? `<div><span>Canonical vault</span><b>${c ? `<code title="${esc(c.address)}">${short(c.address)}</code>` : "–"}${there ? ` · <a href="/bounties/${esc(c.address)}?fund">already open: fund it →</a>` : ""}</b></div>
+      <div><span>Expiry</span><b>${span(C.term || 0)} after posting (the market's term; not yours to choose)</b></div>` : ""}
+    <div><span>Rent (bounty${post.token === "lean" ? " and vault" : ""})</span><b>${fmt(rent, "sol", 6)} SOL, returned to you when the bounty is closed</b></div>
     <div><span>Grace after expiry</span><b>${span(C.grace || 0)}</b></div><div><span>Veto window</span><b>${span(C.delay || 0)}</b></div>
     ${amt != null && BigInt(C.listing_min?.[post.token] || 0) > amt ? `<div><span class="warn">Below the listing minimum</span><b>${amount(C.listing_min[post.token], post.token)}</b></div>` : ""}`;
-  const bad = !user ? "Connect a wallet" : !amt ? "Enter the reward" : !(exp > now() + 60) ? "Choose an expiry in the future" : exp > now() + M.TWO_YEARS ? "At most two years ahead" : null;
-  go.disabled = !!bad && !!user; go.textContent = bad || `Post with ${amount(amt, post.token)}`;
-  if (!user) go.disabled = false;
+  $("tVaultNote").innerHTML = (canon ? `The one vault of this statement: its address follows from the statement, so everyone funding this statement funds the same vault. Whoever posts it has no say over its terms and can cancel only while nobody else has funded it or submitted.`
+    : `A bounty account of your own, with the expiry you choose. Others can still fund it; the statement's canonical vault, if someone opens it, is a different one.`)
+    + ` Anyone can add to an open bounty. Nothing can be withdrawn before it ends; a payout is decided by the checker's signed verdict and can be sent back by the market's admin during the veto window (${span(C.delay || 0)}).${realFunds() ? " <b>Real funds.</b>" : ""}`;
+  const bad = !marketOn(C.cluster) ? `The market is not deployed on ${clusterName(C.cluster)}` : !user ? "Connect a wallet" : there ? "This statement's vault is already open" : !amt ? "Enter your stake" : canon ? null : !(exp > now() + 60) ? "Choose an expiry in the future" : exp > now() + M.TWO_YEARS ? "At most two years ahead" : null;
+  go.disabled = !!bad && (!!user || !marketOn(C.cluster)); go.textContent = bad || `${canon ? "Open the vault" : "Post"} with ${amount(amt, post.token)}`;
+  if (!user && marketOn(C.cluster)) go.disabled = false;
 }
 $("tToken").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; post.token = b.dataset.v; for (const x of $("tToken").children) x.setAttribute("aria-pressed", String(x === b)); renderPost(); };
 $("tAmount").oninput = renderPost; $("tExpiry").oninput = renderPost;
+$("tVault").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; post.canonical = b.dataset.v === "canonical"; renderPost(); };
 $("postGo").onclick = () => runButton($("postGo"), async () => {
   if (!user) return askWallet();
   const amt = parseUnits($("tAmount").value, post.token), expiry = Math.floor(new Date($("tExpiry").value).getTime() / 1000);
   const env = C.environments.find((e) => e.name === post.pkg.meta.env);
   if (!env?.env_hash) { toast("The environment's digest is not published yet", "", "bad"); return; }
-  const market = new PublicKey(C.market_program), bounty = Keypair.generate(), lean = post.token === "lean";
-  const ixs = [SystemProgram.createAccount({ fromPubkey: user, newAccountPubkey: bounty.publicKey, lamports: M.BOUNTY_RENT, space: M.BOUNTY_SIZE, programId: market })];
-  let vault = null, vaultAuth = null, bump = 0, refundTo = null;
+  const market = new PublicKey(C.market_program), lean = post.token === "lean", me = user.toBase58(), canon = postCanonical();
+  const mine = lean ? ataOf(user, C.lean_mint) : null;
   if (lean) {
-    [vaultAuth, bump] = PublicKey.findProgramAddressSync([Buffer.from("vlt1"), bounty.publicKey.toBuffer()], market);
-    vault = ataOf(vaultAuth, C.lean_mint);
-    refundTo = ataOf(user, C.lean_mint);
-    const have = await tokenBalance(refundTo);
+    const have = await tokenBalance(mine);
     if (have == null || have < amt) { toast("Not enough $LEAN", `Your $LEAN account holds ${have == null ? "nothing" : amount(have, "lean")}.`, "bad"); return; }
-    ixs.push(createAtaIx(user, vault, vaultAuth, C.lean_mint));
   }
-  ixs.push(M.post({ market: C.market_program, kind: lean ? M.LEAN : M.SOL, sponsor: user.toBase58(), bounty: bounty.publicKey.toBase58(), config: C.config,
-    refundTo: refundTo?.toBase58(), vault: vault?.toBase58(), vaultAuth: vaultAuth?.toBase58(), bump, expiry, programId: post.pkg.meta.program,
-    buildHash: post.pkg.buildHash, statementHash: post.pkg.statementHash, envHash: env.env_hash }));
-  ixs.push(lean ? transferCheckedIx(refundTo, C.lean_mint, vault, user, amt, C.lean_decimals ?? 6) : SystemProgram.transfer({ fromPubkey: user, toPubkey: bounty.publicKey, lamports: amt }));
-  await send("Post", ixs, [bounty]);
-  go(`/bounties/${bounty.publicKey.toBase58()}`);
+  const st = { programId: post.pkg.meta.program, buildHash: post.pkg.buildHash, statementHash: post.pkg.statementHash, envHash: env.env_hash };
+  let ixs, address, vault, extra = [];
+  if (canon) {
+    // the statement's canonical vault: the rent to its address, then Post (the program makes the account)
+    const c = M.postCanonical({ market: C.market_program, sponsor: me, config: C.config, kind: lean ? M.LEAN : M.SOL, ...st, mint: C.lean_mint });
+    const there = await connection.getAccountInfo(new PublicKey(c.bounty));
+    if (there && there.owner.equals(market)) { toast("This statement's vault is already open", "Fund it instead of posting another.", "bad"); return go(`/bounties/${c.bounty}?fund`); }
+    ({ ixs, bounty: address, vault } = c);
+  } else {
+    const bounty = Keypair.generate();
+    address = bounty.publicKey.toBase58(); extra = [bounty];
+    ixs = [M.createAccount({ from: me, to: address, space: M.BOUNTY_SIZE, owner: C.market_program })];
+    let vaultAuth = null, bump = 0;
+    if (lean) {
+      [vaultAuth, bump] = M.vaultAuth(address, C.market_program);
+      vault = M.ataAddress(vaultAuth, C.lean_mint);
+      ixs.push(M.createAta({ payer: me, owner: vaultAuth, mint: C.lean_mint }));
+    }
+    ixs.push(M.post({ market: C.market_program, kind: lean ? M.LEAN : M.SOL, sponsor: me, bounty: address, config: C.config, vault, vaultAuth, bump, expiry, ...st }));
+  }
+  // the poster's own stake: a plain transfer into the escrow (the sponsor's part: what the vault holds above its receipts)
+  ixs.push(lean ? transferCheckedIx(mine, C.lean_mint, vault, user, amt, C.lean_decimals ?? 6) : M.transfer({ from: me, to: address, lamports: amt }));
+  await send(canon ? "Open the vault" : "Post", ixs, extra);
+  go(`/bounties/${address}`);
 });
 
 // ------------------------------------------------------------------ mine, checker, treasury
@@ -624,7 +731,13 @@ async function renderMine() {
   if (!user) { $("mine").innerHTML = `<div class="empty-state">Connect a wallet to see your bounties and proofs. <button class="smallbtn" id="mineConnect">Connect</button></div>`; $("mineConnect").onclick = askWallet; return; }
   const list = (await getJson(`/api/bounties?wallet=${user.toBase58()}`)).bounties;
   const posted = list.filter((b) => b.mine.sponsor), claims = list.flatMap((b) => b.mine.claims.map((s) => ({ b, s })));
-  $("mine").innerHTML = `<div class="sec" style="margin-top:0"><h2>Bounties you posted</h2><div class="blist">${posted.length ? headRow + posted.map(rowHtml).join("") : `<div class="empty-state">None yet. <a href="/bounties/post" style="color:var(--accent)">Post one</a>.</div>`}</div></div>
+  const funded = list.flatMap((b) => (b.mine.receipts || []).map((r) => ({ b, r })));
+  const fundedHtml = `<div class="sec" style="margin-top:0"><h2>Vaults you funded</h2><div class="card panel">${funded.length ? `<table class="t"><thead><tr><th>bounty</th><th>you put in</th><th>state</th><th></th></tr></thead><tbody>${funded.map(({ b, r }) => {
+    const can = b.chain_state === "refunding" || b.chain_state === "paid" || (b.chain_state === "open" && b.refund_at != null && now() >= b.refund_at);
+    return `<tr><td><a href="/bounties/${b.address}">${esc(titleOf(b))}</a></td><td class="num">${amount(r.amount, b.kind)}</td><td>${pill(b.chain_state || b.state)}</td>
+      <td>${can ? `<a class="smallbtn" style="text-decoration:none" href="/bounties/${b.address}">${b.chain_state === "paid" ? "Close receipt" : "Take back"}</a>` : b.refund_at ? `<small class="note">refundable ${clock(b.refund_at)} if unawarded</small>` : ""}</td></tr>`; }).join("")}</tbody></table>`
+    : `<p class="note">No open receipt for this wallet. When you fund a vault, what you put in is listed here until it is paid out or refunded.</p>`}</div></div>`;
+  $("mine").innerHTML = `${marketNote()}${fundedHtml}<div class="sec"><h2>Bounties you posted</h2><div class="blist">${posted.length ? headRow + posted.map(rowHtml).join("") : `<div class="empty-state">None yet. <a href="/bounties/post" style="color:var(--accent)">Post one</a>.</div>`}</div></div>
     <div class="sec"><h2>Your proofs</h2><div class="card panel">${claims.length ? `<table class="t"><thead><tr><th>bounty</th><th>#</th><th class="hide-s">committed</th><th>status</th><th></th></tr></thead><tbody>${claims.map(({ b, s }) => `<tr>
       <td><a href="/bounties/${b.address}">${esc(titleOf(b))}</a></td><td class="num">#${s.index}</td><td class="hide-s">${rel(s.time)}</td><td>${pill(s.status)}${s.status === "committed" ? `<br><small class="note">reveal ${clock(s.reveal_by)}</small>` : ""}</td>
       <td>${s.status === "committed" && s.reveal_by > now() ? `<a class="smallbtn" style="text-decoration:none" href="/bounties/${b.address}">Upload</a>` : s.status === "awarded" || s.status === "paid" ? amount(b.reward, b.kind) : ""}</td></tr>`).join("")}</tbody></table>` : `<p class="note">You have not committed a proof from this wallet.</p>`}</div></div>`;
@@ -831,7 +944,16 @@ function renderProgram() {
     frozen_partly: p.counts.slots_source && !p.counts.slots_bytecode ? "Frozen, with properties proven of the program's Lean source. Nothing here is proven of the deployed bytes yet, so this is not the top tier."
       : "Frozen, with some properties proven. The ones proven are listed below; nothing is known here about the rest.", proven_upgradeable: "Something is proven of the code on chain now, and an authority can replace that code at any time.",
     listed: "Nothing proven through the checker applies to the code on chain." }[p.tier];
-  const missing = slotsOpen.map((n) => `<div class="prop"><span class="slot">${esc(n)}</span><div><b>${esc(standard.slots[n].title)}</b><p>${esc(standard.slots[n].text)}</p></div><div class="side2"><span class="pill">not proven</span></div></div>`).join("");
+  // each unproven slot with its vault (§10): the open bounties whose statement the checker tagged with the slot, the
+  // canonical one first; funding is on the bounty's page, where its terms are
+  const fundsNote = C.cluster === "mainnet-beta" ? "real funds" : `on ${clusterName(C.cluster)}: test funds`;
+  const slotVault = (n, level = null) => {
+    const vs = (p.slot_vaults?.[n] || []).filter((x) => !level || x.level === level), v = vs[0];
+    if (!v) return marketOn(C.cluster) ? `<a class="smallbtn" style="text-decoration:none" href="/bounties/post" title="Post the bounty for this slot's statement as its canonical vault">Open this vault</a><small class="note">no vault yet</small>` : `<small class="note">no vault: the market is not on ${esc(clusterName(C.cluster))}</small>`;
+    return `<a class="smallbtn" style="text-decoration:none" href="/bounties/${esc(v.address)}?fund">Fund this</a><small class="note"><a href="/bounties/${esc(v.address)}">${amount(v.reward, v.kind)} in the vault</a>${v.receipts ? ` · ${v.receipts} contributor${v.receipts === 1 ? "" : "s"}` : ""}${v.canonical ? " · canonical" : ""} · ${fundsNote}${vs.length > 1 ? ` · ${vs.length - 1} more bount${vs.length === 2 ? "y" : "ies"}` : ""}</small>`;
+  };
+  const wanted = slotNames.filter((n) => p.slots[n] && p.slots[n].level !== "bytecode").map((n) => `<div class="prop"><span class="slot ${esc(p.slots[n].level)}">${esc(n)}</span><div><b>${esc(standard.slots[n].title)}</b></div><div class="side2">${slotVault(n, "bytecode")}</div></div>`).join("");
+  const missing = slotsOpen.map((n) => `<div class="prop"><span class="slot">${esc(n)}</span><div><b>${esc(standard.slots[n].title)}</b><p>${esc(standard.slots[n].text)}</p></div><div class="side2"><span class="pill">not proven</span>${slotVault(n)}</div></div>`).join("");
   const open = p.bounties.filter((b) => b.state === "open");
   $("program").innerHTML = `${back}
     <div class="bhead"><h1 class="addr">${esc(p.address)}</h1>
@@ -862,6 +984,7 @@ function renderProgram() {
     <div class="sec"><h2>Proven properties</h2><div class="card panel">
       ${current.length ? current.map(propRow).join("") : `<p class="note">Nothing has been proven of this program through the checker${p.records_here ? "" : ` (it checks ${esc(clusterName(C.cluster))} statements for now)`}. Proofs made elsewhere are not shown: only the checker's signed records count here.</p>`}
       ${missing ? `<h3 style="margin-top:8px"><span class="tag">standard</span>Slots not proven</h3>${missing}` : ""}
+      ${wanted ? `<h3 style="margin-top:8px"><span class="tag">vaults</span>Wanted: these slots proven of the deployed bytes</h3><p class="note">Proven of the Lean source so far. A vault here pays the first proof of the slot about the program's bytes on chain that the checker accepts; payout is by the checker's signed verdict, after the bounty's veto window.</p>${wanted}` : ""}
       ${old.length ? `<details class="more" style="margin-top:8px"><summary style="color:var(--ink);font-size:16px">Statements of a superseded standard <small style="color:var(--ink-3);font-weight:400">${old.length}, kept for the record: they count for nothing here</small></summary>${old.map(propRow).join("")}</details>` : ""}
       <p class="note">What a proof assumes (the sBPF model, the token specification, the runtime's behaviour at a call) and what it does not cover (price risk, among others): <a href="/#assumptions">how to read this</a>.</p>
     </div></div>
