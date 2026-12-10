@@ -39,8 +39,9 @@ const d = Buffer.alloc(464); d.write('LPMBNTY2'); d[8] = 1; d.writeUInt32LE(4, 1
 d.writeBigUInt64LE(BigInt(T0 + 100000), 184); d.writeBigUInt64LE(3600n, 192); Buffer.from(statementHash, 'hex').copy(d, 272); Buffer.from(envHash, 'hex').copy(d, 304);
 // index 0: a wallet that is not listed; 1, 2, 3: the listed wallet
 const sub = (prover) => ({ commitment: C.commitment(bounty, payee, archiveSha), payee, blockTime: T0, prover });
-const chainAt = (now) => writeFileSync(join(scratch, 'chain.json'), JSON.stringify({ now, accounts: { [bounty]: { owner: market, data: d.toString('base64') } },
-  submits: { [`${bounty}:0`]: sub(N), [`${bounty}:1`]: sub(L), [`${bounty}:2`]: sub(L), [`${bounty}:3`]: sub(L) } }));
+let extra = { accounts: {}, submits: {} };
+const chainAt = (now) => writeFileSync(join(scratch, 'chain.json'), JSON.stringify({ now, accounts: { [bounty]: { owner: market, data: d.toString('base64') }, ...extra.accounts },
+  submits: { [`${bounty}:0`]: sub(N), [`${bounty}:1`]: sub(L), [`${bounty}:2`]: sub(L), [`${bounty}:3`]: sub(L), ...extra.submits } }));
 const allow = (...w) => writeFileSync(join(scratch, 'allow.txt'), w.join('\n') + '\n');
 allow(L);
 // the stand-in docker: `exec` answers as the tool named would when it accepts; in mode "timeout" the tools print
@@ -140,6 +141,17 @@ const recs = log();
 expect('the signer\'s log: accepted, refused, refused, accepted; every record signed, each chained onto the one before',
   recs.map((x) => `${x.record.index}:${x.record.result}`).join() === '1:accepted,0:refused,2:refused,3:accepted' && recs.every((x) => C.verifySigned(x))
   && recs.every((x, i) => x.record.prev === (i ? recs[i - 1].verdict_hash : '0'.repeat(64))), recs.map((x) => `${x.record.index}:${x.record.result}`).join());
+
+// ---- a payee Award never takes (the third red team's L1): the checker's own key, the config: refused at once ----
+{
+  const ck = C.b58enc(checker.pub), bp = k58(), bq = k58();
+  const at = (b, p) => ({ commitment: C.commitment(b, p, archiveSha), payee: p, blockTime: T0, prover: L });
+  extra = { accounts: { [bp]: { owner: market, data: d.toString('base64') }, [bq]: { owner: market, data: d.toString('base64') } }, submits: { [`${bp}:0`]: at(bp, ck), [`${bq}:0`]: at(bq, config) } };
+  const pj = (b) => jobOf(0, { id: `p-${b}`, bounty: b, upload_receipt: C.signReceipt({ bounty: b, index: 0, archive_sha256: archiveSha, uploaded: T0 + 50 }, backend) });
+  const p1 = run(pj(bp), dir, T0 + 700), p2 = run(pj(bq), dir, T0 + 700);
+  expect('an accepted proof whose payee is the checker\'s own key (Award names it beside the payee: BadPayee): refused at once, bad-payee, never awarded', p1.signed?.record.result === 'refused' && p1.signed.record.reason === 'bad-payee' && p1.award === null, JSON.stringify(p1).slice(0, 300));
+  expect('…and one whose payee is the config account: the same', p2.signed?.record.result === 'refused' && p2.signed.record.reason === 'bad-payee', JSON.stringify(p2).slice(0, 300));
+}
 
 rmSync(scratch, { recursive: true, force: true });
 console.log(ok ? '\nall passed' : '\nFAILED');

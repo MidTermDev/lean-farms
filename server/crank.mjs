@@ -5,13 +5,19 @@
 //                receipt, the sponsor's Refund and the close. Payouts and refunds go to recorded keys; the crank
 //                chooses nothing. It pays fees and nothing else of anyone's: it never makes a token account (a
 //                $LEAN amount is sent only into an account the recipient already has; otherwise the item waits and
-//                the recipient sends it itself from the page); the one exception is a top-up of at most the rent
-//                of an empty account, in the same transaction as a SOL Release that would otherwise leave the
-//                winner or the fee vault below it (CRANK_TOPUP=0 turns it off). Looks every RELEASE_EVERY seconds.
+//                the recipient sends it itself from the page); the one exception is a top-up, in the same
+//                transaction as a SOL Release that would otherwise leave the winner or the fee vault below the rent
+//                of an empty account: only for a payout of at least CRANK_TOPUP_MIN (lamports; default half that
+//                rent), and at most CRANK_TOPUP_DAILY (10,000,000) a UTC day, apart from the fees (the third red
+//                team's M4: 1-lamport bounties won to empty wallets drew the whole budget in top-ups). Below them the
+//                item waits, costs nothing and holds back nothing: anyone sends that Release with the top-up from
+//                the page. CRANK_TOPUP=0 turns top-ups off. Looks every RELEASE_EVERY seconds.
 //                CRANK_FLOOR (lamports, 50,000,000): below this balance it sends nothing.
-//                CRANK_DAILY_BUDGET (lamports, 200,000,000): fees and top-ups of one UTC day; then it stops.
+//                CRANK_DAILY_BUDGET (lamports, 200,000,000): fees of one UTC day; then it stops. A send the node
+//                refused (nothing paid) is not counted.
 //                CRANK_MOST (24): transactions a pass. A failing item is tried again after 2, 4, 8 … minutes (at
-//                most 6 h) and never ahead of items that have not failed; bounties take turns; Releases go first.
+//                most 6 h; a send that goes through clears its count) and never ahead of items that have not
+//                failed; bounties take turns; Releases go first.
 //   BUYBACK_KEY  the treasury's buyback authority: every BUYBACK_EVERY seconds (3600), swaps fee SOL for $LEAN with a min_out taken from the pool
 //                read just before and (on mainnet) Jupiter's price, the lower of the two less 1% (DESIGN.md §4.3)
 
@@ -49,7 +55,7 @@ export async function readBounties(RPC, M, { program, config, v1 = false }) {
 
 /** The crank's limits, from the environment. */
 export const crankSettings = (env = {}) => ({ most: Number(env.CRANK_MOST || 24), floor: BigInt(env.CRANK_FLOOR || 50_000_000), budget: BigInt(env.CRANK_DAILY_BUDGET || 200_000_000),
-  topup: env.CRANK_TOPUP !== "0", fee: 5000n });
+  topup: env.CRANK_TOPUP !== "0", topupMin: env.CRANK_TOPUP_MIN != null ? BigInt(env.CRANK_TOPUP_MIN) : null, topupBudget: BigInt(env.CRANK_TOPUP_DAILY || 10_000_000), fee: 5000n });
 
 /** Everything anyone may send now for the live bounties, as items (nothing is read or sent here):
  *   release   an AWARDED bounty whose veto window has passed: the escrow to the recorded winner
@@ -148,7 +154,7 @@ function plan(M, w, get, min0, payer) {
   const d = destination(M, w, get);
   if (d.skip) return { what: w.what, address: w.address, id: w.id, skip: d.skip, owner: w.lean.owner };
   const ups = payer ? topUps(w, get, min0) : [];
-  return { what: w.what, address: w.address, id: w.id, topUp: ups.reduce((n, u) => n + u.lamports, 0n),
+  return { what: w.what, address: w.address, id: w.id, topUp: ups.reduce((n, u) => n + u.lamports, 0n), ups,
     ixs: [...ups.map((u) => M.transfer({ from: payer, to: u.to, lamports: u.lamports })), ...w.build(d.to)] };
 }
 /** The Release instructions due now (awarded, veto window over), with no top-up. */
@@ -160,11 +166,12 @@ export async function dueReleases(ctx) {
  * between passes: { fail: Map(id → { n, until }), day, spent, waits: Map(id → { address, what, owner, why }) }. */
 export async function crankPass(ctx, key, state, log = console.log, { t = now(), nowMs = Date.now() } = {}) {
   const { RPC, M } = ctx, lim = ctx.crank ?? crankSettings(ctx.env ?? process.env);
-  state.fail ??= new Map(); state.waits = new Map(); state.spent ??= 0n;
+  state.fail ??= new Map(); state.waits = new Map(); state.spent ??= 0n; state.topped ??= 0n;
   const day = Math.floor(nowMs / 86400000);
-  if (state.day !== day) { state.day = day; state.spent = 0n; state.said = {}; }
+  if (state.day !== day) { state.day = day; state.spent = 0n; state.topped = 0n; state.said = {}; }
   const say = (k, msg) => { if (!state.said?.[k]) { (state.said ??= {})[k] = true; log(msg); } };
-  const items = inOrder(dueItems(ctx, t), state.fail, nowMs).slice(0, lim.most);
+  // (items that wait cost nothing and do not count against `most`: up to sixteen times as many are looked at)
+  const items = inOrder(dueItems(ctx, t), state.fail, nowMs).slice(0, lim.most * 16);
   if (!items.length) return [];
   const balance = BigInt((await RPC.call("getBalance", [key.publicKey, { commitment: "confirmed" }])).value);
   if (balance < lim.floor) { say("floor", `crank: the fee payer holds ${balance} lamports, below its floor of ${lim.floor}: nothing is sent`); return []; }
@@ -180,24 +187,32 @@ export async function crankPass(ctx, key, state, log = console.log, { t = now(),
     r.value.forEach((v, j) => got.set(list[i + j], v && { owner: v.owner, lamports: v.lamports, data: Buffer.from(v.data[0], "base64") }));
   }
   const min0 = lim.topup && items.some((w) => w.sol) ? BigInt(await RPC.call("getMinimumBalanceForRentExemption", [0])) : null;
+  // a top-up only for a payout of at least `least` (each top-up is then at most min0 − least), within its own day's cap
+  const least = min0 == null ? null : lim.topupMin ?? min0 / 2n;
   const sent = [];
+  let tried = 0;
   for (const w of items) {
-    const p = plan(M, w, (a) => got.get(a) ?? null, min0, key.publicKey), f = state.fail.get(w.id) || { n: 0 };
+    if (tried >= lim.most) break;
+    let p = plan(M, w, (a) => got.get(a) ?? null, min0, key.publicKey);
+    const f = state.fail.get(w.id) || { n: 0 };
+    if (!p.skip && p.topUp > 0n && (p.ups.some((u) => min0 - u.lamports < least) || state.topped + p.topUp > lim.topupBudget))
+      p = { ...p, skip: `the payout is below the rent of an empty account and ${state.topped + p.topUp > lim.topupBudget ? "today's top-ups are spent" : "too small for a top-up"}: anyone sends this Release with the top-up from the page`, owner: w.sol.winner };
     if (p.skip) {
-      // (it waits like a failing item, and costs nothing)
+      // (it waits like a failing item, costs nothing, and holds back nothing after it)
       state.waits.set(w.id, { address: w.address, what: w.what, owner: p.owner, why: p.skip });
       state.fail.set(w.id, { n: f.n + 1, until: nowMs + BACKOFF(f.n + 1) });
       continue;
     }
-    const cost = lim.fee + p.topUp;
-    if (state.spent + cost > lim.budget) { say("budget", `crank: today's budget of ${lim.budget} lamports is spent (${state.spent}): nothing more is sent until tomorrow (UTC)`); break; }
-    state.spent += cost;
+    if (state.spent + lim.fee > lim.budget) { say("budget", `crank: today's budget of ${lim.budget} lamports is spent (${state.spent}): nothing more is sent until tomorrow (UTC)`); break; }
+    state.spent += lim.fee; state.topped += p.topUp; tried++;
     try {
       const sig = await sendIxs(RPC, p.ixs, key);
-      state.fail.set(w.id, { n: f.n, until: nowMs + 120000 }); // (not again before the reader has seen it land)
+      state.fail.set(w.id, { n: 0, until: nowMs + 120000 }); // (not again before the reader has seen it land; a send that went through clears the count)
       sent.push({ ...p, sig });
       log(`${w.what} ${w.address}${w.what === "receipt" ? ` (receipt ${w.id})` : ""}${p.topUp ? ` (with ${p.topUp} lamports so that the payout is not below an empty account's rent)` : ""}: ${sig}`);
     } catch (e) {
+      // the node refused it (its simulation failed): nothing was paid, so nothing is counted
+      state.spent -= lim.fee; state.topped -= p.topUp;
       state.fail.set(w.id, { n: f.n + 1, until: nowMs + BACKOFF(f.n + 1) });
       log(`${w.what} ${w.address}: ${e.message} (again in ${Math.round(BACKOFF(f.n + 1) / 60000)} min)`);
     }

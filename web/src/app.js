@@ -279,7 +279,7 @@ let PIN = { market: null, config: null, mint: null };
 /** Reads accounts from nodes asked directly (config.js `verify`), not through the backend's relay: at least two must
  * answer and agree; on devnet config.js may allow one (`verifyMin`), on mainnet never fewer than two. */
 const verifyNodes = () => cfg.verify?.[C.cluster] || [];
-const verifyMin = () => (C.cluster === "mainnet-beta" ? 2 : Math.max(1, Number(cfg.verifyMin?.[C.cluster] ?? 2)));
+const verifyMin = () => (C.cluster === "mainnet-beta" ? 2 : Math.max(1, Number(cfg.verifyMin?.[C.cluster] ?? 2) || 2));
 let reader = null;
 const chainRead = (list) => (reader ??= V.rpcReader(verifyNodes(), fetch, { min: verifyMin() }))(list);
 const readNote = () => { const l = reader?.last; return l ? `${l.answered.map((u) => new URL(u).host).join(" and ")}${l.answered.length < 2 ? " (one node only: this devnet page allows that; on mainnet two must agree)" : ", which agree"}` : "a node"; };
@@ -294,7 +294,7 @@ async function chainCheck(b, st) {
     const files = v.onchain && st?.files ? V.checkStatementFiles(st.files, v.onchain) : null;
     // the checker's preflight record: its signature against the checker key of the config on chain
     const pf = b.preflight || st?.preflight;
-    const record = pf && v.onchain ? V.checkRecord({ text: pf.record, signature: pf.signature, config, statementHash: v.onchain.statementHash }) : null;
+    const record = pf && v.onchain ? V.checkRecord({ text: pf.record, signature: pf.signature, config, statementHash: v.onchain.statementHash, kind: "preflight", onchain: v.onchain, cluster: C.cluster }) : null;
     return { ...v, files, record, config, via: readNote() };
   } catch (e) { return { ok: false, problems: [e.message], onchain: null, canonical: false, files: null, record: null }; }
 }
@@ -511,6 +511,9 @@ async function releaseOrRefund(b, what) {
     built = what === "release" ? await V.releaseTx({ read: chainRead, pin: PIN, address: b.address, me })
       : await V.refundTx({ read: chainRead, pin: PIN, address: b.address, me, cancel: what === "cancel" });
   } catch (e) { toast("Not sent", e.message, "bad"); return refreshView(true); }
+  // a payout below the rent of an empty account, into an account that holds nothing: the network refuses it unless
+  // the account is topped up in the same transaction; the crank does not do that for small payouts, the sender does
+  if (built.topUp > 0n && !confirm(`This payout is below the rent of an empty account (${fmt(M.rent(0), "sol", 6)} SOL), and the account it goes to holds nothing: the network refuses it alone.\n\nYour wallet adds ${fmt(built.topUp, "sol", 6)} SOL to it in the same transaction, which then goes through. The crank does not do this for small payouts.\n\nSend the Release with the top-up?`)) return;
   await send(what === "release" ? "Release" : what === "cancel" ? "Cancel" : "Refund", built.ixs);
   await refreshView(true);
 }
@@ -519,6 +522,8 @@ async function fundVault(b) {
   const amt = parseUnits($("fundAmt").value, b.kind);
   if (!amt) { toast("Enter an amount", "", "bad"); return; }
   if (!user) return askWallet();
+  // what a contributor funds must be readable: the statement (Bounty.lean) shown, and every file shown hashing in
+  if (cur?.b.address === b.address && !cur.chain?.files?.ok) { toast("Not sent", `The statement's files shown here are not the statement on chain, or Bounty.lean is not shown${cur.chain?.files?.problems?.length ? `: ${cur.chain.files.problems.join("; ")}` : ""}. Nothing is funded that cannot be read.`, "bad"); return; }
   const me = user.toBase58();
   // the wallet's earlier receipt, as the backend lists it: the builder checks it on chain before it is used
   let mine = null;
@@ -1124,6 +1129,8 @@ $("tExpiry").value = new Date(Date.now() + 30 * 86400000 - new Date().getTimezon
 (async () => {
   oldLink(); // before anything is asked of the backend: the address bar shows the path at once
   try { C = { ...C, ...(await getJson("/api/config")) }; } catch (e) { toast("The backend did not answer", e.message, "bad"); }
+  // the cluster is this site's (config.js), not the backend's: a backend of another cluster is said, and not believed
+  if (cfg.cluster && C.cluster !== cfg.cluster) { toast("The backend serves another cluster", `It says ${C.cluster}; this site is for ${cfg.cluster}. The pages read and send on ${cfg.cluster} only; what the backend lists may not be there.`, "bad"); C.cluster = cfg.cluster; }
   // the market, its config and the $LEAN mint are the ones pinned in this site's config.js, whatever the backend
   // names (verify.js); every transaction this page builds uses them and the chain, never the backend's values
   {

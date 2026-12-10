@@ -305,20 +305,24 @@ export async function check(job, dir, { award = true } = {}) {
   // for anyone to check, so it does not wait for refuse_after.
   let bad = null;
   try { bad = await payeeRefused(job.bounty, ch.data, rec); } catch (e) { return done('error', `payee check: ${e.message}`); }
-  if (bad) { console.log(`job ${job.id}: the payee cannot be awarded: ${bad}`); return done('refused', 'bad-payee'); }
+  if (bad) { console.error(`job ${job.id}: the payee cannot be awarded: ${bad}`); return done('refused', 'bad-payee'); }
   return done('accepted', '');
 }
-// Would Award refuse this submission's payee? First by the program's rules read from the chain (a SOL bounty's
-// payee is not the bounty, its sponsor or its fee vault; a $LEAN bounty's is an account the System program owns, or
-// none yet); then by simulating the Award itself with this signer's key (which also catches an address the runtime
-// does not let be written: the program's error 11, BadPayee). Any other outcome of the simulation says nothing
-// about the payee. Answers the reason, or null. (Not checked against a chain fixture: tests.)
+// Would Award refuse this submission's payee? First by the program's rules (Award names the checker, the config and
+// the bounty beside the payee, and refuses any of them as the payee; a SOL bounty's payee is not its sponsor or its
+// fee vault either; a $LEAN bounty's is an account the System program owns, or none yet); then by simulating the
+// Award itself with this signer's key (which also catches an address the runtime does not let be written). Both are
+// the program's error 11, BadPayee; any other outcome of the simulation says nothing about the payee. Answers the
+// reason, or null. (The chain's part is not read against a chain fixture: tests.)
 async function payeeRefused(bounty, data, rec) {
-  if (!cfg.rpc || E.LPM_CHAIN_FIXTURE || data.length !== 464) return null;
-  const rpc = (m, p) => C.rpc(cfg.rpc, m, p), k = (o) => C.b58enc(data.subarray(o, o + 32));
-  if (data[9] === 0) {
-    if ([bounty, k(48), k(144)].includes(rec.payee)) return 'a SOL payee that is the bounty, its sponsor or its fee vault';
-  } else {
+  if (data.length !== 464) return null;
+  const k = (o) => C.b58enc(data.subarray(o, o + 32));
+  if (rec.payee === C.b58enc(C.loadKey(E.LPM_KEY).pub)) return 'the checker\'s own key, which Award names beside the payee';
+  if (rec.payee === bounty || rec.payee === k(16)) return 'the bounty or its config, which Award names beside the payee';
+  if (data[9] === 0 && [k(48), k(144)].includes(rec.payee)) return 'a SOL payee that is the bounty\'s sponsor or its fee vault';
+  if (!cfg.rpc || E.LPM_CHAIN_FIXTURE) return null;
+  const rpc = (m, p) => C.rpc(cfg.rpc, m, p);
+  if (data[9] !== 0) {
     const a = await rpc('getAccountInfo', [rec.payee, { encoding: 'base64', commitment: 'finalized', dataSlice: { offset: 0, length: 0 } }]);
     if (a?.value && a.value.owner !== '11111111111111111111111111111111') return `a $LEAN payee that is not a wallet (its account belongs to ${a.value.owner})`;
   }

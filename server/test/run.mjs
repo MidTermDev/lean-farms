@@ -288,7 +288,17 @@ try {
   cfgAcc.data = Buffer.from(encodeConfig({ ...cd, nextChecker: forged.key.publicKey, nextFrom: Math.floor(Date.now() / 1000) - 1 }));
   await sleep(1200);
   const c2 = (await api(h, "/api/config")).json;
-  check("a pending checker is not in force before next_from, and is after it", c1.checker === h.ck.key.publicKey && c1.next_checker === forged.key.publicKey && c2.checker === forged.key.publicKey);
+  check("a pending checker is not in force before next_from, and is after it", c1.checker === h.ck.key.publicKey && c1.next_checker === forged.key.publicKey && c2.checker === forged.key.publicKey && c2.next_checker === null && c2.next_from === null);
+  // the same of the admin (the third red team's M3): /api/config's admin is the one in force, with the pending one apart
+  const t1 = Math.floor(Date.now() / 1000);
+  cfgAcc.data = Buffer.from(encodeConfig({ ...cd, nextAdmin: addr("next-admin"), adminFrom: t1 + 3600 }));
+  await sleep(1200);
+  const c3 = (await api(h, "/api/config")).json;
+  cfgAcc.data = Buffer.from(encodeConfig({ ...cd, nextAdmin: addr("next-admin"), adminFrom: t1 - 1 }));
+  await sleep(1200);
+  const c4 = (await api(h, "/api/config")).json;
+  check("/api/config: the admin in force, a pending admin with its time until then; after it, the new admin in force and nothing pending", c3.admin === cd.admin && c3.next_admin === addr("next-admin") && c3.admin_from === t1 + 3600
+    && c4.admin === addr("next-admin") && c4.next_admin === null && c4.admin_from === null, JSON.stringify([c3.admin, c3.next_admin, c4.admin, c4.next_admin]));
   cfgAcc.data = cfg0;
   await sleep(1200);
 
@@ -604,9 +614,10 @@ try {
       const hundred = mk("v-burn", { kind: M.LEAN, state: M.REFUNDING, vault: addr("vault-burn"), vaultBump: M.vaultAuth(addr("v-burn"), W.market)[1], refundOwner: addr("burn-ro") }, Array.from({ length: 100 }, (_, i) => [`burner-${i}`, 1_000_000]));
       const n = node(new Map([[addr("vault-burn"), tokenAcct(addr("auth"), 100_000_000n)]])), state = {}, logs = [];
       let nowMs = Date.now();
-      for (let p = 0; p < 8; p++) { await crankPass({ ...world(hundred), RPC: n, crank: crankSettings({}) }, ckey, state, (m) => logs.push(m), { t: T, nowMs }); nowMs += 60000; }
+      const waited = new Map();
+      for (let p = 0; p < 8; p++) { await crankPass({ ...world(hundred), RPC: n, crank: crankSettings({}) }, ckey, state, (m) => logs.push(m), { t: T, nowMs }); for (const [k, v] of state.waits) waited.set(k, v); nowMs += 60000; }
       check("crank (the rent attack): 100 receipts whose owners have no $LEAN account: over eight passes it sends nothing, makes no account, spends nothing; the items wait for their recipients",
-        n.calls.filter((m) => m === "sendTransaction").length === 0 && state.spent === 0n && state.waits.size > 0 && [...state.waits.values()].every((w) => /makes none/.test(w.why)), `${n.calls.filter((m) => m === "sendTransaction").length} sends, spent ${state.spent}`);
+        n.calls.filter((m) => m === "sendTransaction").length === 0 && state.spent === 0n && waited.size === 100 && [...waited.values()].every((w) => /makes none/.test(w.why)), `${n.calls.filter((m) => m === "sendTransaction").length} sends, spent ${state.spent}, ${waited.size} waited`);
     }
     // M4: 96 receipts that always fail, of a bounty the backend met first; an honest Release and an honest bounty's refunds behind them
     {
@@ -663,18 +674,46 @@ try {
       const s = crankSettings({ CRANK_FLOOR: "7", CRANK_DAILY_BUDGET: "8", CRANK_MOST: "9", CRANK_TOPUP: "0" });
       check("crank: its limits come from CRANK_FLOOR, CRANK_DAILY_BUDGET, CRANK_MOST, CRANK_TOPUP", s.floor === 7n && s.budget === 8n && s.most === 9 && s.topup === false && crankSettings({}).topup === true && crankSettings({}).budget === 200_000_000n);
     }
-    // L8/L9 through a pass: the top-up and the Release are one transaction, and the top-up counts in the budget
+    // L8/L9 through a pass, with the third red team's M4: a top-up only for a payout of at least CRANK_TOPUP_MIN (half
+    // the rent of an empty account by default), within its own day's cap; below them the item waits and blocks nothing
     {
-      const dust2 = mk("v-dust2", { state: M.AWARDED, winner: addr("w-empty2"), feeVault: addr("fv-full"), awardTime: T - 100, delay: 50, base: 4_120_320 }); dust2.lamports = String(4_120_320 + 100_000);
-      const n = node(new Map([[addr("fv-full"), { owner: M.SYSTEM, lamports: 5_000_000n, data: Buffer.alloc(0) }]])), st = {}, txs = [];
+      const dustOf = (name, pay, winner) => { const d = mk(name, { state: M.AWARDED, winner: addr(winner), feeVault: addr("fv-full"), awardTime: T - 100, delay: 50, base: 4_120_320 }); d.lamports = String(4_120_320 + Math.ceil(pay * 20 / 19)); return d; };
+      const full = () => new Map([[addr("fv-full"), { owner: M.SYSTEM, lamports: 5_000_000n, data: Buffer.alloc(0) }]]);
+      const mid = dustOf("v-mid", 500_000, "w-empty-mid");
+      const n = node(full()), st = {}, txs = [];
       const orig = n.call; n.call = async (m, p) => { if (m === "sendTransaction") txs.push(Buffer.from(p[0], "base64")); return orig(m, p); };
-      const out = await crankPass({ ...world(dust2), RPC: n, crank: crankSettings({}) }, ckey, st, () => {}, { t: T });
-      check("crank (a payout below an empty account's rent): one transaction with a transfer of what is missing to the empty winner and the Release; the fee vault, which holds lamports, gets none; the top-up counts in the day's spending",
-        out.length === 1 && txs.length === 1 && out[0].ixs.length === 2 && out[0].ixs[0].programId === M.SYSTEM && out[0].ixs[0].keys[1].pubkey === addr("w-empty2") && out[0].topUp === 890_880n - 95_000n && st.spent === 5000n + out[0].topUp);
-      const off = await crankPass({ ...world(dust2), RPC: node(new Map()), crank: crankSettings({ CRANK_TOPUP: "0" }) }, ckey, {}, () => {}, { t: T });
+      const out = await crankPass({ ...world(mid), RPC: n, crank: crankSettings({}) }, ckey, st, () => {}, { t: T });
+      const got = BigInt(mid.lamports) - 4_120_320n, paid = got - got / 20n;
+      check("crank (a payout below an empty account's rent, above half of it): one transaction with a transfer of what is missing to the empty winner and the Release; the fee vault, which holds lamports, gets none; the top-up counts apart from the fees",
+        out.length === 1 && txs.length === 1 && out[0].ixs.length === 2 && out[0].ixs[0].programId === M.SYSTEM && out[0].ixs[0].keys[1].pubkey === addr("w-empty-mid") && out[0].topUp === 890_880n - paid && st.spent === 5000n && st.topped === out[0].topUp, `${out[0]?.topUp} ${st.spent} ${st.topped}`);
+      const off = await crankPass({ ...world(mid), RPC: node(full()), crank: crankSettings({ CRANK_TOPUP: "0" }) }, ckey, {}, () => {}, { t: T });
       check("crank: with CRANK_TOPUP=0 the Release is sent alone", off.length === 1 && off[0].ixs.length === 1);
-      const tight = await crankPass({ ...world(dust2), RPC: node(new Map()), crank: crankSettings({ CRANK_DAILY_BUDGET: "100000" }) }, ckey, {}, () => {}, { t: T });
-      check("crank: a top-up the day's budget does not cover is not sent", tight.length === 0);
+      // M4: 300 bounties of 1 lamport won to 300 fresh wallets, and one honest bounty's receipt behind them
+      const dust = Array.from({ length: 300 }, (_, i) => dustOf(`v-dust-${i}`, 1, `fresh-${i}`)), honest = mk("v-after-dust", { state: M.REFUNDING }, [["h9", 5]]);
+      const n3 = node(full()), st3 = {}, logs3 = [];
+      const first = await crankPass({ ...world(...dust, honest), RPC: n3, crank: crankSettings({}) }, ckey, st3, (m) => logs3.push(m), { t: T });
+      check("M4 crank (top-up farming): 300 SOL bounties of 1 lamport won to empty wallets: no top-up, no fee spent on them; the honest receipt behind them goes out in the first pass",
+        st3.topped === 0n && first.length === 1 && first[0].address === addr("v-after-dust") && st3.spent === 5000n, `${first.length} sent, topped ${st3.topped}, spent ${st3.spent}`);
+      const waits = (await (async () => { const s = {}; await crankPass({ ...world(dust[0]), RPC: node(full()), crank: crankSettings({}) }, ckey, s, () => {}, { t: T }); return [...s.waits.values()]; })());
+      check("M4 crank: such an item waits, with the reason the page shows (anyone sends that Release with the top-up)", waits.length === 1 && /below the rent of an empty account .*too small for a top-up: anyone sends this Release with the top-up from the page/.test(waits[0].why), JSON.stringify(waits));
+      // the day's cap of top-ups: payouts of 500,000 each (top-ups of 390,880): two fit in 1,000,000, the third waits
+      const mids = Array.from({ length: 3 }, (_, i) => dustOf(`v-mid-${i}`, 500_000, `w-mid-${i}`)), st4 = {};
+      const out4 = await crankPass({ ...world(...mids), RPC: node(full()), crank: crankSettings({ CRANK_TOPUP_DAILY: "1000000" }) }, ckey, st4, () => {}, { t: T });
+      check("M4 crank: CRANK_TOPUP_DAILY bounds a day's top-ups: two fit, the third waits ('today's top-ups are spent'); the fees are counted apart", out4.length === 2 && st4.topped <= 1_000_000n && st4.spent === 10_000n
+        && [...st4.waits.values()].some((w) => /today's top-ups are spent/.test(w.why)), `${out4.length} ${st4.topped} ${st4.spent}`);
+      const s = crankSettings({ CRANK_TOPUP_MIN: "123", CRANK_TOPUP_DAILY: "456" });
+      check("crank: CRANK_TOPUP_MIN and CRANK_TOPUP_DAILY are read; by default no minimum is set (half an empty account's rent) and the cap is 0.01 SOL", s.topupMin === 123n && s.topupBudget === 456n && crankSettings({}).topupMin === null && crankSettings({}).topupBudget === 10_000_000n);
+    }
+    // L3: a send the node refuses costs nothing and is not counted; a send that goes through clears the item's count
+    {
+      const many = mk("v-l3", { state: M.REFUNDING }, Array.from({ length: 4 }, (_, i) => [`l3-${i}`, 5]));
+      const refusing = node(new Map(), { failing: () => true }), st = {};
+      refusing.call = ((orig) => async (m, p) => { if (m === "sendTransaction") throw new Error("Transaction simulation failed"); return orig(m, p); })(refusing.call);
+      await crankPass({ ...world(many), RPC: refusing, crank: crankSettings({ CRANK_DAILY_BUDGET: "10000" }) }, ckey, st, () => {}, { t: T });
+      check("L3 crank: sends the node refused are not counted against the day's budget (four refused under a budget of two fees: all four tried, spent 0)", st.spent === 0n && st.fail.size === 4 && [...st.fail.values()].every((f) => f.n === 1), `${st.spent} ${st.fail.size}`);
+      const id = addr("v-l3-receipt-l3-0"), st2 = { fail: new Map([[id, { n: 9, until: 0 }]]) };
+      await crankPass({ ...world(many), RPC: node(new Map()), crank: crankSettings({}) }, ckey, st2, () => {}, { t: T });
+      check("L3 crank: an item that failed nine times and then goes through has its count cleared (a later failure waits 2 minutes, not 6 hours)", st2.fail.get(id)?.n === 0, JSON.stringify(st2.fail.get(id)));
     }
   }
   const { startFakeRpc } = await import("./fake-rpc.mjs");
@@ -1096,6 +1135,19 @@ try {
     const acc = w.w.accounts.get(s.bounty); acc.data = Buffer.from(encodeBounty({ ...M.decodeBounty(acc.data), state: M.AWARDED, winner: addr("thief"), commitment: s.commitment, verdictHash: "f".repeat(64), awardTime: Math.floor(Date.now() / 1000), awardIndex: 1 }));
     const r2 = await run();
     check("watchdog: an award to a payee nobody committed, with no published verdict: ALERT, Veto instruction, exit 1", r2.status === 1 && /payee .* is not the Submit's/.test(r2.stdout) && /no published verdict/.test(r2.stdout) && /veto window open/.test(r2.stdout), r2.stdout);
+    // the third red team's M3: a SetConfig naming another admin or checker is an ALERT (exit 1) with what cancels it;
+    // one that keeps the keys is a NOTICE; the Veto instruction names the admin in force now (a handover that came due)
+    const cfgAcct = w.w.accounts.get(w.config), cf = M.decodeConfig(cfgAcct.data), t0 = Math.floor(Date.now() / 1000);
+    const setCfg = (newAdmin, checker, time) => addTx(w.w, { ixs: [M.setConfig({ market: w.market, admin: cf.admin, config: w.config, newAdmin, checker, feeVault: cf.feeVault, delay: cf.delay, grace: cf.grace, minSol: 0, minLean: 0, term: 7776000 })], payer: cf.admin, time });
+    setCfg(cf.admin, cf.checker, t0 - 20);
+    const r3 = await run();
+    check("watchdog: a SetConfig that keeps the admin and the checker: a NOTICE, not an alert", /NOTICE +SetConfig .*the keys in force kept/.test(r3.stdout) && !/ALERT +SetConfig/.test(r3.stdout), r3.stdout);
+    setCfg(addr("thief-admin"), addr("thief-checker"), t0 - 10);
+    cfgAcct.data = Buffer.from(encodeConfig({ ...cf, nextAdmin: addr("handed-over-admin"), adminFrom: t0 - 5 }));
+    const r4 = await run();
+    check("watchdog: a SetConfig naming another admin and checker: ALERT, exit 1, with the admin in force that signed it and what cancels it; the Veto instruction names the admin in force now (the handover come due)",
+      r4.status === 1 && new RegExp(`ALERT +SetConfig .* names a new admin ${addr("thief-admin")} \\(the admin in force, ${cf.admin}, signed it\\) and a new checker ${addr("thief-checker")} \\(in force then: ${cf.checker}[,)]`).test(r4.stdout)
+      && /cancels both/.test(r4.stdout) && new RegExp(`the admin in force \\(${addr("handed-over-admin")}\\) can sign`).test(r4.stdout) && new RegExp(`"pubkey":"${addr("handed-over-admin")}","isSigner":true`).test(r4.stdout), r4.stdout);
   } finally { w.stop(); }
 }
 

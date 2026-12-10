@@ -1058,7 +1058,12 @@ puts its record's hash on chain. A weekly copy of the record log goes to IPFS (t
 The **watchdog** (`scripts/watch.mjs`, anyone can run it): for every Award, fetch the Submit record of that index and
 check commitment and payee match, fetch the verdict record by its hash and check that the Award's own signer signed
 it, its fields and the chain (records may be signed by any checker key the config has named); alert (and, for the
-owner, propose the Veto transaction) on any mismatch; report every SetConfig.
+owner, propose the Veto transaction) on any mismatch; report every SetConfig: one that names an admin or a checker
+other than the one in force then is an ALERT (exit 1 with `--once`; the admin in force is its signer, the checker in
+force is replayed from the config's history), printed with when the keys come due and what cancels them; the Veto it
+prints names the admin in force at that moment (`adminAt`). `--from` acknowledges what came before it. The backend's
+`/api/config` publishes the admin and checker in force (`admin`, `checker`) and a change still pending apart
+(`next_admin`, `admin_from`, `next_checker`, `next_from`; null once in force).
 
 ### 6.2 Vacuous or trivial statements
 
@@ -2069,8 +2074,11 @@ A fifth ground, `bad-payee`, needs no wait: the proof is accepted by the kernels
 refuse the submission's payee (the signer checks the program's rules on chain and simulates the Award before it
 signs "accepted"). Recorded as accepted, such an index could never be paid and would hold back every one after
 it; refused, it resolves. Since the program refuses such payees at Submit already, this is left for a payee that
-changed afterwards (a $LEAN winner's wallet given to a program). The watchdog confirms the ground itself (the
-payee is, on chain, an account Award refuses) and raises an ALERT if it cannot.
+changed afterwards (a $LEAN winner's wallet given to a program), and for the two the program cannot see at Submit:
+the checker's own key (it may change between Submit and Award) and, of a Submit made before the program refused it,
+the config (`checker/sign.mjs` refuses both before it asks the chain). The watchdog confirms the ground itself (the
+payee is the key that signed the record, the config or the bounty, or, on chain, an account Award refuses) and
+raises an ALERT if it cannot.
 
 Not covered: a submission to a bounty whose statement no invited wallet signed still waits (nothing on that bounty
 can be accepted, so it blocks no payout); `no-verdict` rests on the export that reached the signer, as `rejected`
@@ -2243,12 +2251,17 @@ red team's M3: it used to make token accounts for recipients, whose rent a recip
 the account, about 2 SOL per thousand receipts). It makes no account: a $LEAN amount is sent only into a token
 account the recipient already has; otherwise the item waits and the recipient sends it from the page, paying for
 its own account. Below `CRANK_FLOOR` (0.05 SOL) it sends nothing; `CRANK_DAILY_BUDGET` (0.2 SOL) bounds a day's
-fees and top-ups; both are logged when hit. A failing or waiting item is tried again after 2, 4, 8 … minutes (at
-most 6 h) and never ahead of items that have not failed; bounties take turns; Releases go first; `CRANK_MOST` (24)
-transactions a pass (M4: forty-eight receipts that always failed used to keep an honest Release from ever being
-sent). The one payment besides fees: when a SOL Release would leave an empty winner or an empty fee vault below
-the rent of an empty account, the missing lamports go in the same transaction, counted in the budget
-(`CRANK_TOPUP=0` turns it off). The treasury's Sweep is not cranked. The backend indexes one
+fees (a send the node refused, which costs nothing, is not counted); both are logged when hit. A failing or waiting
+item is tried again after 2, 4, 8 … minutes (at most 6 h; a send that goes through clears its count) and never
+ahead of items that have not failed; bounties take turns; Releases go first; `CRANK_MOST` (24) transactions a pass,
+items that wait not counted (M4: forty-eight receipts that always failed used to keep an honest Release from ever
+being sent). The one payment besides fees: when a SOL Release would leave an empty winner or an empty fee vault
+below the rent of an empty account, the missing lamports go in the same transaction, but only for a payout of at
+least `CRANK_TOPUP_MIN` (half that rent by default) and at most `CRANK_TOPUP_DAILY` (0.01 SOL) a day, apart from the
+fees (`CRANK_TOPUP=0` turns it off). Below them the Release waits and holds back nothing; the page sends it with
+the top-up from the wallet that presses it (`verify.js` `releaseTx`, asked first). The third red team's M4: 1-lamport
+bounties won to fresh empty wallets drew about 890,000 lamports each from the crank, the whole day's budget in 223
+Releases. The treasury's Sweep is not cranked. The backend indexes one
 cluster's market: serving mainnet bounties needs a backend of its own with `CLUSTER=mainnet-beta` (or a
 two-cluster indexer), which is part of the mainnet work.
 
@@ -2279,17 +2292,19 @@ for the loader's addresses by examples. Not proven: the entrypoint's account wal
 bytes: the bytecode prover was not run on these programs (§2.8: it exceeds this machine's memory), so both builds
 are "source proven in part, bytecode tested".
 
-### 10.11 What the page checks for itself (the red teams' F5, H1, M1, M2, L4, L5)
+### 10.11 What the page checks for itself (the red teams' F5, H1, M1, M2, M5, L4, L5)
 
 The backend is an index, and the page must not take its word where funds move or where a visitor decides to move
 them: a backend that lies could show the page of a hard statement, with a "canonical vault" chip, over a bounty
 whose statement on chain is a trivial one the attacker proves itself; or hand the page a program id of its own to
 build a "Cancel" for. So the page's anchors do not come from the backend. They are in the site's own `config.js`:
 per cluster the market program, its config and the $LEAN mint (`markets`), and the nodes the page asks directly,
-not through the backend's relay (`verify`, `verifyMin`). With them (`web/src/verify.js`):
+not through the backend's relay (`verify`, `verifyMin`), and the cluster itself (`cluster`: a backend that says
+another is told on the page and not believed). With them (`web/src/verify.js`):
 
 * **The read.** Every configured node is asked; at least two must answer on mainnet (devnet may allow one, and the
-  page then says so), and all that answer must give the same owner and bytes, else nothing is built (L5).
+  page then says so; a `verifyMin` that is not a count is two), and all that answer must give the same owner,
+  lamports and bytes, else nothing is built (L5).
 * **Every transaction the site builds** (Contribute, Cancel, Refund and the close, Release, RefundContribution,
   Submit, Post and the canonical Post) is built by one function of `verify.js` from that read and the pins alone:
   program, config, mint, sponsor, winner, vault and token accounts are the pinned ones or the account's; what the
@@ -2302,10 +2317,14 @@ not through the backend's relay (`verify`, `verifyMin`). With them (`web/src/ver
   and the config's base; in lists the chip appears once the page has read the accounts.
 * **The statement shown is the statement funded, and comes first** (M2): the file tabs lead, `Bounty.lean` in
   front, each file's text hashing to its line of the package's manifest, the manifest to the statement hash on
-  chain, `program.so` to the build hash; the title is the package's own `bounty.json`. The kernel's print, the
-  flags, the kind and the sanity results are called "signed by the checker" only when the preflight record's
-  signature verifies against the checker key of the config on chain and the record names this statement hash;
-  otherwise they are labelled as not checked by the page. For a standard slot (§3.12) `verifiedSlot` recomputes
+  chain, `program.so` to the build hash; the title is the package's own `bounty.json`. A file list without the text
+  of `Bounty.lean`, or with an entry whose path holds a line break (one entry standing for several manifest lines),
+  is not the statement, and the page funds nothing it cannot show (the third red team's M5). The kernel's print, the
+  flags, the kind and the sanity results are called "signed by the checker" only when the record's signature
+  verifies against the checker key in force of the config on chain (`checkerAt`: not a pending one), the record is
+  a preflight (a genuine check verdict, which carries no flags, cannot stand in for it and hide a TRIVIAL flag), and
+  it names this statement hash, the bounty's environment and build, and the site's cluster; otherwise they are
+  labelled as not checked by the page. For a standard slot (§3.12) `verifiedSlot` recomputes
   the statement hash from the descriptor; on a difference there is no slot label (the backend of this branch
   serves packages, not descriptors: the function is for the page of branch `export-proofs`).
 * **A payee is checked before Submit** as the program checks it: a $LEAN payee must be a wallet (an account the
@@ -2329,9 +2348,10 @@ Not covered: titles in the lists (the bounty's own page labels them); the enviro
 sponsor's page takes from the backend's list (a lie there makes the sponsor's own bounty unusable and
 cancellable, no loss to others); and `config.js` and the page's script themselves, which come from the site's
 host. Public nodes may refuse a browser or limit it: the two mainnet nodes in `config.js` are public ones and the
-owner should replace them with his own before mainnet. Tests: `web/test/verify.mjs` (94: a lying backend against
-each instruction the site builds, lying and silent nodes, the second red team's A1 to A5, B1, B2, C1, D1 with the
-opposite outcome).
+owner should replace them with his own before mainnet: with one of two refusing, the farm page shows what it read
+through the relay, says so, and sends nothing. Tests: `web/test/verify.mjs` (102: a lying backend against each
+instruction the site builds, lying and silent nodes, the second red team's A1 to A5, B1, B2, C1, D1 and the third's
+M5 and Q4 with the opposite outcome), `web/test/farm-verify.mjs` (44).
 
 ### 10.12 What a config change can do, and the floor of `delay` (the second red team's H2)
 

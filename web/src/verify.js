@@ -30,14 +30,15 @@ async function ask(url, addresses, fetchFn) {
   if (j.error || !Array.isArray(j.result?.value) || j.result.value.length !== addresses.length) throw new Error(j.error?.message || `the node answered ${r.status ?? 'nothing usable'}`);
   return j.result.value.map((v) => v && { owner: v.owner, lamports: BigInt(v.lamports), data: b64(v.data[0]) });
 }
-const agree = (x, y) => x.every((a, i) => (a === null) === (y[i] === null) && (a === null || (a.owner === y[i].owner && sameBytes(a.data, y[i].data))));
+const agree = (x, y) => x.every((a, i) => (a === null) === (y[i] === null) && (a === null || (a.owner === y[i].owner && a.lamports === y[i].lamports && sameBytes(a.data, y[i].data))));
 
 /** A chain reader over nodes asked directly: read(addresses) → for each, { owner, lamports, data } or null. Every
- * node is asked; at least `min` (default 2) must answer, and all that answer must give the same owner and bytes for
+ * node is asked; at least `min` (default 2) must answer, and all that answer must give the same owner, lamports and bytes for
  * every account (asked once more after `retryMs` if they differ: an account may have changed between two reads).
  * Otherwise it throws, and nothing is built: the check fails closed. `read.last`: { asked, answered } of the last read. */
 export function rpcReader(urls, fetchFn = fetch, { min = 2, retryMs = 1500 } = {}) {
   const list = [...new Set(urls || [])];
+  if (!(Number.isInteger(min) && min >= 1)) min = 2; // (a setting that is not a count is the safe one)
   const read = async (addresses) => {
     if (!list.length) fail('no node is configured for this page\'s own check of the chain');
     let why = '';
@@ -136,6 +137,10 @@ export async function verifyBounties({ read, market, config, items }) {
 export function checkStatementFiles(files, onchain) {
   const problems = [], enc = new TextEncoder();
   if (!Array.isArray(files) || !files.length) return { ok: false, problems: ['the backend gave no files for this statement'], meta: null };
+  // (a path is one line of the manifest: one with a line break or a control character could stand for several)
+  for (const f of files) if (typeof f.path !== 'string' || !f.path || /[\u0000-\u001f\u007f]/.test(f.path) || !/^[0-9a-f]{64}$/.test(f.sha256 || '')) problems.push(`a file entry is not one file (${JSON.stringify(String(f.path)).slice(0, 60)})`);
+  // the statement itself must be shown: a package whose Bounty.lean is withheld is not one a contributor can read
+  if (!files.some((f) => f.path === 'Bounty.lean' && typeof f.text === 'string')) problems.push('the statement itself (Bounty.lean) is not shown');
   for (const f of files) if (f.text != null && M.hex(M.sha256(enc.encode(f.text))) !== f.sha256) problems.push(`${f.path}: the text shown is not the file the statement hash covers`);
   const manifest = files.map((f) => `${f.sha256}  ${f.path}\n`).join('');
   if (M.hex(M.sha256(enc.encode(manifest))) !== onchain.statementHash) problems.push('the files shown are not the statement of this bounty: their hash is not the statement hash on chain');
@@ -146,20 +151,25 @@ export function checkStatementFiles(files, onchain) {
   return { ok: problems.length === 0, problems, meta };
 }
 
-/** A record of the checker (its exact text and signature, base58 or hex) against the checker key of the config on
- * chain: signed by the checker in force or the one before/after a rotation, and, for a preflight, about the
- * statement hash of the bounty on chain. → { ok, record (parsed), why }. Only then are the kernel's print, the
- * flags and the sanity results it carries the checker's word; otherwise they are the backend's. */
-export function checkRecord({ text, signature, config, statementHash = null }) {
+/** A record of the checker (its exact text and signature, base58 or hex) against the checker key in force of the
+ * config on chain (`checkerAt`: a pending key is not in force yet), of the `kind` asked for ("preflight": a check
+ * verdict is no preflight), about the statement hash of the bounty on chain, and, given the bounty (`onchain`) and
+ * the site's cluster, of its environment, its build and that cluster. → { ok, record (parsed), why }. Only then are
+ * the kernel's print, the flags and the sanity results it carries the checker's word; otherwise the backend's. */
+export function checkRecord({ text, signature, config, statementHash = null, kind = null, onchain = null, cluster = null, now = Math.floor(Date.now() / 1000) }) {
   try {
     const sig = /^[0-9a-f]{128}$/i.test(signature || '') ? Uint8Array.from(signature.match(/../g), (h) => parseInt(h, 16)) : M.b58decode(signature || '');
     if (sig.length !== 64) return { ok: false, record: null, why: 'no signature' };
     const hash = M.sha256(new TextEncoder().encode(text));
     const msg = Uint8Array.from([0xff, ...new TextEncoder().encode('lean-proof-market verdict v1\n'), ...hash]);
-    const keys = [config.checker, config.nextChecker].filter(Boolean);
-    if (!keys.some((k) => { try { return ed25519.verify(sig, msg, M.key(k)); } catch { return false; } })) return { ok: false, record: null, why: 'not signed by the checker key of the config on chain' };
+    const k = M.checkerAt(config, now);
+    if (!k || !(() => { try { return ed25519.verify(sig, msg, M.key(k)); } catch { return false; } })()) return { ok: false, record: null, why: 'not signed by the checker key in force of the config on chain' };
     const record = JSON.parse(text);
+    if (kind && record.kind !== kind) return { ok: false, record: null, why: `the record is a ${record.kind} record, not a ${kind}` };
     if (statementHash && record.statement_hash !== statementHash) return { ok: false, record: null, why: 'the record is about another statement' };
+    if (onchain && record.env_hash !== onchain.envHash) return { ok: false, record: null, why: 'the record is about another environment than the bounty\'s' };
+    if (onchain && (record.build_hash || null) !== (onchain.buildHash || null)) return { ok: false, record: null, why: 'the record is about another build than the bounty pins' };
+    if (cluster && record.cluster !== cluster) return { ok: false, record: null, why: `the record is of ${record.cluster}, not ${cluster}` };
     return { ok: true, record, why: null };
   } catch (e) { return { ok: false, record: null, why: e.message }; }
 }
@@ -229,12 +239,24 @@ export async function fundTx({ read, pin, address, claim, contributor, receipt, 
   return { ixs: [...pre, ix], newReceipt: !existing, onchain: b, canonical };
 }
 
-/** Release of an awarded bounty whose veto window is over (anyone): { ixs, onchain }. */
+/** Release of an awarded bounty whose veto window is over (anyone): { ixs, onchain, topUp }. A SOL payout (or fee)
+ * below the rent of an empty account, into an account that holds nothing, is refused by the runtime: the sender's
+ * wallet (`me`) then adds what is missing in the same transaction (`topUp`, lamports; the crank does not for small
+ * payouts: the third red team's M4). */
 export async function releaseTx({ read, pin, address, me, now = Math.floor(Date.now() / 1000) }) {
   const { b } = await readBounty({ read, pin, address });
   if (b.state !== M.AWARDED) fail('On chain this bounty is not awarded.');
   if (now < b.awardTime + b.delay) fail('The veto window is not over yet.');
-  if (b.kind === M.SOL) return { ixs: [M.releaseSol({ market: pin.market, bounty: address, winner: b.winner, feeVault: b.feeVault, sponsor: b.sponsor })], onchain: b };
+  if (b.kind === M.SOL) {
+    const [wa, fa] = await read([b.winner, b.feeVault]);
+    const a = BigInt(b.lamports) - BigInt(b.base), fee = a / 20n, pay = a - fee, min0 = M.rent(0), ups = [];
+    const empty = (x) => !x || BigInt(x.lamports) === 0n;
+    if (pay > 0n && pay < min0 && empty(wa)) ups.push({ to: b.winner, lamports: min0 - pay });
+    if (fee > 0n && fee < min0 && empty(fa)) ups.push({ to: b.feeVault, lamports: min0 - fee });
+    if (ups.length && !M.isKey(me)) fail('This payout needs a top-up from the wallet that sends it: connect a wallet.');
+    return { ixs: [...ups.map((u) => M.transfer({ from: me, to: u.to, lamports: u.lamports })), M.releaseSol({ market: pin.market, bounty: address, winner: b.winner, feeVault: b.feeVault, sponsor: b.sponsor })],
+      onchain: b, topUp: ups.reduce((n, u) => n + u.lamports, 0n) };
+  }
   const [vault, ata] = await read([b.vault, M.ataAddress(b.winner, pin.mint)]);
   if (!token(vault, pin.mint)) fail('the bounty\'s vault is not a $LEAN account');
   const d = leanDest({ pin, owner: b.winner, me, ata, owed: amountOf(vault), what: 'The payout' });

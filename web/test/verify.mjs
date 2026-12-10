@@ -142,7 +142,21 @@ put(fake, { sponsor: attacker, ...T });
   check("the checker's record about this statement, signed by the checker key of the config on chain: accepted, and its fields are the record's (a changed byte is not)", r.ok && r.record.flags[0] === "TRIVIAL"
     && !V.checkRecord({ text: real.replace("TRIVIAL", "NOTHING"), signature: signRecord(real), config: cfg, statementHash: TT.statementHash }).ok);
   const rotated = V.checkConfig(pin, { ...chain.get(config), data: configImage({ checker: addr("new-checker"), nextChecker: checker, nextFrom: NOW }) });
-  check("a record signed by the config's pending checker is the checker's too", V.checkRecord({ text: real, signature: signRecord(real), config: rotated, statementHash: TT.statementHash }).ok);
+  // the third red team's M5: only the checker in force, only a preflight, only of this bounty's environment, build and cluster
+  check("M5 a record signed by the config's PENDING checker is not the checker's word before the key is in force; from its time on it is", !V.checkRecord({ text: real, signature: signRecord(real), config: rotated, statementHash: TT.statementHash, now: NOW - 1 }).ok
+    && V.checkRecord({ text: real, signature: signRecord(real), config: rotated, statementHash: TT.statementHash, now: NOW }).ok);
+  const pf = (f) => JSON.stringify({ v: 1, kind: "preflight", cluster: "devnet", statement_hash: TT.statementHash, env_hash: TT.envHash, build_hash: "", kernel_print: "def Bounty.Target : Prop := True", flags: ["TRIVIAL"], result: "ok", ...f });
+  const rc = (text) => V.checkRecord({ text, signature: signRecord(text), config: cfg, statementHash: TT.statementHash, kind: "preflight", onchain: v.onchain, cluster: "devnet" });
+  check("M5 the real preflight of this bounty (its statement, environment, build and cluster): the checker's word", rc(pf({})).ok, rc(pf({})).why);
+  const verdict = JSON.stringify({ v: 1, kind: "check", cluster: "devnet", statement_hash: TT.statementHash, env_hash: TT.envHash, build_hash: "", result: "rejected" });
+  check("M5 a genuine signed CHECK verdict served as the preflight (it carries no flags): refused, so a TRIVIAL flag cannot be hidden by it", /not a preflight/.test(rc(verdict).why));
+  check("M5 a genuine preflight of the same statement in another environment, of another build, or of another cluster: refused", /environment/.test(rc(pf({ env_hash: H("other env") })).why)
+    && /build/.test(rc(pf({ build_hash: H("a build") })).why) && /mainnet-beta, not devnet/.test(rc(pf({ cluster: "mainnet-beta" })).why));
+  // the statement's files: Bounty.lean withheld, or one entry standing for several manifest lines
+  const withheld = tFiles.map((f) => (f.path === "Bounty.lean" ? { ...f, text: null } : f));
+  check("M5 the backend withholds the text of Bounty.lean: the files are not the statement shown (funding is refused)", !V.checkStatementFiles(withheld, v.onchain).ok && /Bounty\.lean\) is not shown/.test(V.checkStatementFiles(withheld, v.onchain).problems.join()));
+  const packed = [tFiles[0], { path: `bounty.json\n${H("x")}  README.md`, sha256: tFiles[1].sha256, text: null }];
+  check("M5 a file entry whose path holds a line break (it would stand for several manifest lines): refused", !V.checkStatementFiles(packed, v.onchain).ok && /not one file/.test(V.checkStatementFiles(packed, v.onchain).problems.join()));
   // the page itself: the files tab first, the unverified fields labelled (read from the page's source)
   const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
   check("the bounty page puts the statement's files first and the kernel's print last, labelled by whether its signature was checked", /const tabs = \[\.\.\.files\.filter[\s\S]{0,400}\["kernel", signed \? "Kernel's view \(checker's record\)" : "Kernel's view \(not checked\)"\]\];/.test(app)
@@ -222,6 +236,14 @@ put(fake, { sponsor: attacker, ...T });
   put(sw, { state: M.AWARDED, sponsor, winner, awardTime: NOW - 1000, delay: 60, ...X });
   const s = await V.releaseTx({ read, pin, address: sw, me, now: NOW });
   check("a SOL Release: bounty, winner, fee vault, sponsor, all from the account", s.ixs.length === 1 && s.ixs[0].programId === market && keysOf(s.ixs[0]).join() === [sw, winner, feeVault, sponsor].join());
+  // M4: a payout below the rent of an empty account, to a winner that holds nothing: the sender's wallet adds what is missing
+  const dw = addr("dust-won"), dwin = addr("dust-winner");
+  chain.set(feeVault, wallet(2_000_000n));
+  put(dw, { state: M.AWARDED, sponsor, winner: dwin, awardTime: NOW - 1000, delay: 60, base: 4_120_320, ...X }, market, 4_120_320n + 100_000n);
+  const d = await V.releaseTx({ read, pin, address: dw, me, now: NOW });
+  check("M4 a SOL payout of 95,000 lamports to an empty winner: the sender's wallet adds 890,880 − 95,000 in the same transaction (the fee vault, which holds lamports, nothing); the crank does not", d.ixs.length === 2 && d.ixs[0].programId === M.SYSTEM
+    && keysOf(d.ixs[0]).join() === [me, dwin].join() && d.topUp === M.rent(0) - 95_000n && d.ixs[1].programId === market, `${d.ixs.length} ${d.topUp}`);
+  chain.delete(feeVault);
 }
 // ---------------------------------------------------------------- 6. Contribute's own inputs
 {
@@ -315,6 +337,11 @@ put(fake, { sponsor: attacker, ...T });
   await refused("no node is configured: nothing is built", fund(canonX, apiView(canonX, X), { read: V.rpcReader([]) }), /no node is configured/);
   const short = V.rpcReader(["n1", "n2"], async () => answer([]), { retryMs: 1 });
   await refused("a node that answers with fewer accounts than asked is not an answer", fund(canonX, apiView(canonX, X), { read: short }), /none of the nodes/);
+  // the third red team's Q4: two nodes that differ only in an account's lamports do not agree; a least that is not a count is two
+  const richer = V.rpcReader(["n1", "n2"], nodes((u, ks) => answer(ks.map((k) => (chain.has(k) ? { ...image(k), lamports: image(k).lamports + (u === "n2" ? 1 : 0) } : null)))), { retryMs: 1 });
+  await refused("two nodes that differ only in the lamports of an account: they differ, nothing is built", fund(canonX, apiView(canonX, X), { read: richer }), /different answers/);
+  const nan = V.rpcReader(["n1", "down"], nodes((u, ks) => { if (u === "down") throw new Error("offline"); return honestNode(ks); }), { min: Number("x"), retryMs: 1 });
+  await refused("a least that is not a number (a config.js typo) counts as two, not as none", fund(canonX, apiView(canonX, X), { read: nan }), /only 1 of the 2 nodes/);
   const cfgJs = readFileSync(new URL("../config.js", import.meta.url), "utf8"), app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
   const lists = [...cfgJs.matchAll(/(devnet|"mainnet-beta"): \[([^\]]*)\]/g)].map((m) => m[2].split(",").filter((x) => /https:/.test(x)).length);
   check("config.js names two nodes for each cluster and pins a program, a config and a mint for devnet; the page never lets mainnet build on one answer", lists.length === 2 && lists.every((n) => n >= 2) && /devnet: \{ program: "[1-9A-HJ-NP-Za-km-z]{32,44}", config: "[1-9A-HJ-NP-Za-km-z]{32,44}", mint: "[1-9A-HJ-NP-Za-km-z]{32,44}" \}/.test(cfgJs)

@@ -379,10 +379,16 @@ const eventView = (e) => ({ name: e.name, sig: e.sig, time: e.time, slot: e.slot
 const recordView = (r) => ({ hash: r.hash, record: r.text, signature: r.signature, signed: r.signed, kind: r.kind, result: r.result ?? null, reason: r.reason ?? null,
   bounty: r.bounty ?? null, index: r.index ?? null, statement_hash: r.statement_hash ?? null, log_sha256: r.log_sha256 ?? null, at: r.at });
 
+/** `v` while a key change due at `from` is still pending; null once it is in force or when none is. */
+const pendingKey = (v, from) => (from && now() < from ? v ?? null : null);
 function configView() {
   const c = S.config;
   return { cluster: CLUSTER, market_program: MARKET, config: CONFIG, treasury_program: TREASURY || null, treasury_config: TCONFIG || null,
-    admin: c?.admin ?? null, checker: c ? M.checkerAt(c, now()) : null, next_checker: c?.nextChecker ?? null, next_from: c?.nextFrom || null, fee_vault: c?.feeVault ?? null, lean_mint: c?.leanMint ?? null, lean_decimals: c?.leanDecimals ?? 6,
+    // the keys in force now (a change that has come due counts: adminAt, checkerAt), and a change still pending
+    admin: c ? M.adminAt(c, now()) : null, next_admin: pendingKey(c?.nextAdmin, c?.adminFrom), admin_from: pendingKey(c?.adminFrom, c?.adminFrom),
+    checker: c ? M.checkerAt(c, now()) : null, next_checker: pendingKey(c?.nextChecker, c?.nextFrom), next_from: pendingKey(c?.nextFrom, c?.nextFrom),
+    // (a lowered delay holds key changes back until then: DESIGN §10.12)
+    key_hold_until: c?.hold && now() < c.hold ? c.hold : null, fee_vault: c?.feeVault ?? null, lean_mint: c?.leanMint ?? null, lean_decimals: c?.leanDecimals ?? 6,
     delay: c?.delay ?? null, grace: c?.grace ?? null, min_sol: str(c?.minSol ?? null), min_lean: str(c?.minLean ?? null), term: c?.term ?? null, reveal_window: R, refuse_after: REFUSE_AFTER,
     // the market by cluster: this backend's own, and the other cluster's once it is deployed there (null until then:
     // the pages then say so and send nothing there); and the earlier programs here, superseded

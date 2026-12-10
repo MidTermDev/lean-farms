@@ -3,8 +3,11 @@
 // reads the Submit of that index from the chain and checks the commitment and payee, fetches the verdict record by
 // its hash from the backend and checks the hash, the checker's signature, the fields and the record chain. It
 // alerts on any mismatch and, while the veto window is open, prints the Veto instruction for the admin to sign.
-// It also reports every SetConfig (admin or checker changes; a new checker is in force only from the config's
-// next_from, after the veto window). It trusts the backend for nothing it can check.
+// It also reports every SetConfig: one that names an admin or a checker other than the one in force at that time is
+// an ALERT (a key change is pending: the admin in force can take it back by naming the keys in force again before
+// it is due, which is printed), one that changes only the terms a NOTICE. The admin in force is the SetConfig's
+// signer (the program takes no other); the checker in force is replayed from the config's InitConfig and every
+// SetConfig as the program applies them. It trusts the backend for nothing it can check.
 //
 //   node scripts/watch.mjs --rpc URL --api URL --market PROGRAM --config CONFIG [--once] [--interval 60] [--webhook URL]
 //                          [--from UNIX_TIME] [--skew SECONDS]
@@ -39,7 +42,7 @@ const rpc = rpcClient(RPC_URL);
 const getJson = async (p) => { const r = await fetch(API + p, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw Object.assign(new Error(`${p}: ${r.status}`), { status: r.status }); return r.json(); };
 
 // what has been read from the chain so far (the program's transactions, oldest first)
-const seen = { cursor: null, submits: new Map(), awards: [], vetoes: [], setConfigs: [], checkers: new Set() };
+const seen = { cursor: null, submits: new Map(), awards: [], vetoes: [], configEvents: [], reported: new Set(), checkers: new Set() };
 
 async function readChain() {
   const sigs = [];
@@ -57,7 +60,7 @@ async function readChain() {
         if (e.name === "Submit" && e.index != null) seen.submits.set(`${e.accounts.bounty}:${e.index}`, e);
         if (e.name === "Award" && e.accounts.config === CONFIG) seen.awards.push(e);
         if (e.name === "Veto" && e.accounts.config === CONFIG) seen.vetoes.push(e);
-        if (e.name === "SetConfig" && e.accounts.config === CONFIG) seen.setConfigs.push(e);
+        if ((e.name === "SetConfig" || e.name === "InitConfig") && e.accounts.config === CONFIG) seen.configEvents.push(e);
         if ((e.name === "SetConfig" || e.name === "InitConfig") && e.accounts.config === CONFIG) seen.checkers.add(e.accounts.checker);
       }
     }
@@ -87,9 +90,33 @@ async function readRecords(checkers) {
   return { records: out, problems };
 }
 
+/** The config's history replayed as the program applies it (Market/Program.lean `setConfig`, `setDelayed`): for each
+ * SetConfig, the checker in force when it was sent and when the keys it named come in force: `max(time + max(old
+ * delay, new delay), hold)`, where a lowered delay holds key changes back until the old delay has passed. Without
+ * the InitConfig (a node that keeps no history that old) the replay starts from the config as read now (`seed`), and
+ * says so. */
+function replayConfig(events, seed) {
+  let k = events[0]?.name === "InitConfig" ? null : seed && { checker: seed.checker, next: seed.nextChecker, from: seed.nextFrom || 0, delay: seed.delay, hold: 0, guessed: true };
+  const out = [];
+  for (const e of events) {
+    if (e.name === "InitConfig") { k = { checker: e.accounts.checker, next: null, from: 0, delay: e.delay, hold: 0 }; continue; }
+    const t = e.time ?? 0;
+    if (!k) { out.push({ e, checker: null, due: null }); continue; }
+    if (k.from && t >= k.from) { k.checker = k.next; k.next = null; k.from = 0; }
+    const due = Math.max(t + Math.max(k.delay, e.delay), k.hold);
+    out.push({ e, checker: k.checker, due, guessed: !!k.guessed });
+    if (e.delay < k.delay) k.hold = Math.max(k.hold, t + k.delay);
+    const want = e.accounts.checker;
+    if (want === k.checker) { k.next = null; k.from = 0; } else if (!(want === k.next && k.from && t < k.from)) { k.next = want; k.from = due; }
+    k.delay = e.delay;
+  }
+  return out;
+}
+
 const decodeAny = (data, addr) => { try { return M.decodeBounty(data, addr); } catch { return null; } };
-async function vetoIx(bounty, config) {
-  return { programId: MARKET, keys: [{ pubkey: config.admin, isSigner: true, isWritable: true }, { pubkey: CONFIG, isSigner: false, isWritable: false }, { pubkey: bounty, isSigner: false, isWritable: true }], data: "BQ==" /* [5] */ };
+/** The Veto the admin in force at `now` signs (a handover that has come due counts: `adminAt`). */
+async function vetoIx(bounty, config, now = Math.floor(Date.now() / 1000)) {
+  return { programId: MARKET, keys: [{ pubkey: M.adminAt(config, now), isSigner: true, isWritable: true }, { pubkey: CONFIG, isSigner: false, isWritable: false }, { pubkey: bounty, isSigner: false, isWritable: true }], data: "BQ==" /* [5] */ };
 }
 
 async function checkOnce() {
@@ -100,8 +127,17 @@ async function checkOnce() {
   const { records, problems } = await readRecords([...new Set([config.checker, config.nextChecker, ...seen.checkers].filter(Boolean))]);
   const byHash = new Map(records.map((r) => [r.hash, r]));
   const alerts = [...problems.map((p) => ({ what: p }))];
-  for (const e of seen.setConfigs) alerts.push({ what: `SetConfig at ${e.sig}: admin ${e.accounts.newAdmin}, checker ${e.accounts.checker} (a new one is in force after the veto window), fee vault ${e.accounts.feeVault}, delay ${e.delay}, grace ${e.grace}`, notice: true });
-  seen.setConfigs = [];
+  for (const { e, checker, due, guessed } of replayConfig(seen.configEvents, config)) {
+    if (e.name !== "SetConfig" || seen.reported.has(e.sig)) continue;
+    seen.reported.add(e.sig);
+    const named = [e.accounts.newAdmin !== e.accounts.admin ? `a new admin ${e.accounts.newAdmin} (the admin in force, ${e.accounts.admin}, signed it)` : "",
+      e.accounts.checker !== checker ? `a ${checker ? "new " : ""}checker ${e.accounts.checker}${checker ? ` (in force then: ${checker}${guessed ? ", as far as the config read now tells: its InitConfig was not read" : ""})` : " (the checker in force then is not known)"}` : ""].filter(Boolean);
+    const terms = `fee vault ${e.accounts.feeVault}, delay ${e.delay}, grace ${e.grace}`;
+    const when = due ? ` in force from ${new Date(due * 1000).toISOString()}` : "";
+    if (named.length && !(FROM && e.time != null && e.time < FROM))
+      alerts.push({ what: `SetConfig at ${e.sig} names ${named.join(" and ")}${when}; ${terms}. If this was not the owner: before then, the admin in force signs a SetConfig naming the admin ${e.accounts.admin} and the checker ${checker ?? "in force"} again, which cancels both, and vetoes any award meanwhile` });
+    else alerts.push({ what: `SetConfig at ${e.sig}: ${named.length ? `named ${named.join(" and ")}${when} (before --from); ` : "the keys in force kept; "}${terms}`, notice: true });
+  }
   const now = Math.floor(Date.now() / 1000);
   let earlier = 0;
   // every refused record, whether or not an Award rests on it
@@ -113,12 +149,13 @@ async function checkOnce() {
     if (!s) bad.push("no Submit with that index on chain");
     else if (!Number.isFinite(refuseAfter)) bad.push("the time a refusal must wait is not known (--refuse-after)");
     else if (r.reason !== "bad-payee" && (s.time == null || r.started < s.time + refuseAfter)) bad.push(`signed ${s.time == null ? "at an unknown time" : `${r.started - s.time} s`} after the Submit, before the ${refuseAfter} s a refusal must wait`);
-    // a bad-payee refusal does not wait, so its ground is checked here: the payee of the Submit is, on chain now, an
-    // account the program's Award refuses ($LEAN: not a System account; SOL: the program refuses those at Submit, so
-    // a Submit that is on chain had none). A ground this watchdog cannot see is an ALERT: review it.
+    // a bad-payee refusal does not wait, so its ground is checked here: the payee of the Submit is one Award refuses:
+    // an account it names beside the payee (the checker that signed this record, the config, the bounty), or, on
+    // chain now, not a System account ($LEAN; a SOL bounty's sponsor and fee vault the program refuses at Submit, so
+    // a Submit on chain had none). A ground this watchdog cannot see is an ALERT: review it.
     if (r.reason === "bad-payee" && s) {
-      let ground = false;
-      try {
+      let ground = [x.signer, CONFIG, r.bounty].includes(s.accounts.payee);
+      if (!ground) try {
         const p = await rpc.call("getAccountInfo", [s.accounts.payee, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: 0 } }]);
         ground = !!p?.value && p.value.owner !== M.SYSTEM;
       } catch {}
@@ -170,7 +207,7 @@ async function checkOnce() {
       const d = b?.value ? decodeAny(Buffer.from(b.value.data[0], "base64"), a.accounts.bounty) : null;
       const open = d && d.state === M.AWARDED && d.awardIndex === a.index && now < d.awardTime + d.delay;
       alerts.push({ what: `${where}${vetoedSince ? " (vetoed since)" : ""}: ${over.join("; ")}${open ? ": review the refused submission before the veto window closes" : ""}`, warn: !!open, notice: !open,
-        veto: open ? { until: d.awardTime + d.delay, instruction: await vetoIx(a.accounts.bounty, config) } : null });
+        veto: open ? { until: d.awardTime + d.delay, instruction: await vetoIx(a.accounts.bounty, config, now) } : null });
       continue;
     }
     wrong.push(...over);
@@ -178,7 +215,7 @@ async function checkOnce() {
     const b = await rpc.call("getAccountInfo", [a.accounts.bounty, { encoding: "base64", commitment: "confirmed" }]);
     const d = b?.value ? M.decodeBounty(Buffer.from(b.value.data[0], "base64"), a.accounts.bounty) : null;
     const open = d && d.state === M.AWARDED && d.awardIndex === a.index && now < d.awardTime + d.delay;
-    alerts.push({ what: `${where}: ${wrong.join("; ")}`, veto: open ? { until: d.awardTime + d.delay, instruction: await vetoIx(a.accounts.bounty, config) } : null });
+    alerts.push({ what: `${where}: ${wrong.join("; ")}`, veto: open ? { until: d.awardTime + d.delay, instruction: await vetoIx(a.accounts.bounty, config, now) } : null });
   }
   return { alerts, awards: seen.awards.length - earlier, earlier, records: records.length, checker: M.checkerAt(config, now) + (config.nextChecker && now < config.nextFrom ? ` (pending: ${config.nextChecker} from ${new Date(config.nextFrom * 1000).toISOString()})` : "") };
 }
@@ -195,7 +232,7 @@ async function report(r) {
   console.log(`${t}  ${r.awards} awards${r.earlier ? ` (and ${r.earlier} before ${new Date(FROM * 1000).toISOString()}, not checked)` : ""}, ${r.records} records checked against checker ${r.checker}: ${summary(r.alerts)}`);
   for (const a of r.alerts) {
     console.log(`${a.warn ? "WARNING" : a.notice ? "NOTICE" : "ALERT "}  ${a.what}`);
-    if (a.veto) console.log(`        veto window open until ${new Date(a.veto.until * 1000).toISOString()}; the admin can sign:\n        ${JSON.stringify(a.veto.instruction)}`);
+    if (a.veto) console.log(`        veto window open until ${new Date(a.veto.until * 1000).toISOString()}; the admin in force (${a.veto.instruction.keys[0].pubkey}) can sign:\n        ${JSON.stringify(a.veto.instruction)}`);
   }
   if (WEBHOOK && r.alerts.length) await fetch(WEBHOOK, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ at: t, alerts: r.alerts }), signal: AbortSignal.timeout(10000) }).catch((e) => console.log("webhook:", e.message));
 }
