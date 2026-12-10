@@ -9,6 +9,7 @@ mod vaults;
 mod redteam;
 mod rt2;
 mod rt2b;
+mod rt3;
 
 use {
     litesvm::LiteSVM,
@@ -710,7 +711,7 @@ fn award_tests(r: &mut Report, c: &mut Chain) {
     r.refused("Award: index 2 of 2 submissions", award(c, &m, &b, &payee2, 2), &custom(12));
     r.refused("Award: payee = the sponsor", award(c, &m, &b, &b.sponsor.pubkey(), 1), &custom(11));
     r.refused("Award: payee = the fee vault", award(c, &m, &b, &m.fee_vault, 1), &custom(11));
-    r.refused("Award: payee = the bounty (a repeated account)", award(c, &m, &b, &b.key, 1), "InvalidAccountData");
+    r.refused("Award: payee = the bounty (a repeated account: BadPayee, as every payee Award never takes)", award(c, &m, &b, &b.key, 1), &custom(11));
     let mut ix = award_ix(c, &m.checker.pubkey(), &m.config, &b.key, &payee2, 1, &commit, &[9; 32]);
     ix.accounts[3].is_writable = false;
     r.refused("Award SOL: a payee not passed writable", c.send(&[ix], &[&m.checker]), &custom(11));
@@ -1264,6 +1265,8 @@ fn main() {
     redteam::run(&mut r, &mut c);
     // the second red team's tests (targeted cases, the alias matrix, the dispatch fuzz), with the outcomes of the fixed build
     rt2::run(&mut r, &mut c, &root.join("farm/tests/fixtures"));
+    // the third red team's cases, with the outcomes of the fixed build (M2, L1, the zero key), and a random run of SetConfigs
+    rt3::run(&mut r, &mut c, &root);
     if let Ok(path) = std::env::var("FIXTURES") {
         let body = format!("{{\"market\":\"{}\",\"treasury\":\"{}\",\"amm\":\"{}\",\"entries\":[\n{}\n]}}\n", c.market, c.treasury, c.amm, c.fx.join(",\n"));
         std::fs::write(&path, body).unwrap();

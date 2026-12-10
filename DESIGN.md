@@ -1951,8 +1951,9 @@ by v2). `Market/Program.lean` and `Treasury/Program.lean` carry the same text in
 
 Config, 296 bytes, magic `"LPMCONF3"`: as §2.3 plus `canon_bump` u8 at 137, `min_sol` u64 at 200, `min_lean` u64 at
 208, `term` u64 at 216 (`0 < term ≤ 2 years`), `next_admin` at 224 with `admin_from` u64 at 256 (a handover of the
-admin: from that time on `next_admin` is the admin; 0: none pending), and `canon_base` at 264. `delay` is at
-least the build's floor (§10.12).
+admin: from that time on `next_admin` is the admin; 0: none pending), `canon_base` at 264, and `hold` u32 at 140 (a
+key change named before this time is not in force before it: §10.12; 0 in a config that never lowered its delay, so
+the configs made before it read as they did). `delay` is at least the build's floor (§10.12).
 
 Bounty, 464 bytes, magic `"LPMBNTY2"`: as §2.3, with `state` 1 OPEN, 2 AWARDED, 3 REFUNDING, 4 PAID; the key at
 80 is `refund_owner` (the owner of the $LEAN accounts the sponsor's refund may go to; SOL: the sponsor);
@@ -1968,11 +1969,14 @@ balance) is at least `contributed`, which is the sum of the amounts of its `rece
 
 * **0 InitConfig / 1 SetConfig**: data `[tag] ‖ delay ‖ grace ‖ min_sol ‖ min_lean ‖ term` (41 bytes; InitConfig adds
   `[canon_bump]`, 42, and the accounts `canon_base (W)`, `system_program`: a zero-byte allocation signed with
-  `["cbs1", config, canon_bump]` proves the base, which is recorded). `delay` must be at least the build's floor
+  `["cbs1", config, canon_bump]` proves the base, which is recorded; the bump need not be the highest one, which the
+program cannot tell without a curve check: the site refuses a config whose base is not the canonical one,
+`verify.js` `checkConfig`). `delay` must be at least the build's floor
   and at most 30 days. The fee vault is passed writable, is not executable and is not the market program (else
   `BadConfig`: an account Release could not credit cannot be the fee vault). SetConfig is signed by the admin in
-  force; a new checker and a new admin are only recorded as pending, in force `max(old delay, new delay)` later
-  (§10.12); the fee vault, the times and the minimums change at once, for bounties posted afterwards. InitConfig
+  force; a new checker and a new admin are only recorded as pending, in force at `max(now + max(old delay, new
+  delay), hold)` (§10.12), and neither may be the zero key (`BadConfig`: nobody signs for it); the fee vault, the
+  times and the minimums change at once, for bounties posted afterwards. InitConfig
   also requires of the $LEAN mint: no freeze authority, and every extension one of types 18..23 (the farm's
   allow-list, `mintExts`), else `BadMint`.
 * **2 Post**: data `[2, kind, vault_bump] ‖ expiry u64 ‖ program_id ‖ build_hash ‖ statement_hash ‖ env_hash`
@@ -1991,12 +1995,15 @@ balance) is at least `contributed`, which is the sum of the amounts of its `rece
   cannot be written, so such a bounty could never be paid.
 * **3 Submit**: accounts `prover (S)`, `bounty (W)`, `payee (W)` (may be the prover again). The payee is checked as
   Award checks it (`checkPayee`), so that no submission is on chain that the checker could not award: SOL: not the
-  bounty, the sponsor or the fee vault, and passed writable; $LEAN: an account the System program owns (one that
+  bounty, the sponsor, the fee vault or the config, and passed writable; $LEAN: an account the System program owns (one that
   does not exist yet counts): a token account or another program's account named as the winner's "wallet" would
   leave the prize where nobody can sign for it (L4). Else `BadPayee`, and nothing is counted.
 * **4 Award**: accounts `checker (S)`, `config`, `bounty (W)`, `payee` (a SOL bounty's: `W`). What the payee is
-  depends on the kind. SOL: the account Release will credit; it must not be the bounty, the sponsor or the fee
-  vault, and it must be passed writable (else `BadPayee`): the runtime lets no reserved address (a sysvar, a
+  depends on the kind. SOL: the account Release will credit; it must not be the bounty, the sponsor, the fee vault
+  or the config, and it must be passed writable (else `BadPayee`); of either kind a payee that is another account of
+  the instruction (the checker's key, the config, the bounty) is `BadPayee` too, so that the signer's simulation and
+  its rules agree (the third red team's L1: it used to be `InvalidAccountData`, which the signer did not read as a
+  ground, and such an index, recorded as accepted, held back every later one): the runtime lets no reserved address (a sysvar, a
   built-in program) be passed writable, so an account that could never be credited cannot be recorded. $LEAN: a
   wallet's key and nothing more (no check): Release pays any $LEAN account that key owns. The commitment binds the
   payee as before; for a $LEAN bounty the prover now names its wallet, not a token account.
@@ -2078,12 +2085,29 @@ timeout there would need an account per submission. Tests: `checker/test/refuse.
 | Key | Where it lives | What it can do with other people's money | If stolen | If lost |
 |---|---|---|---|---|
 | **Upgrade authority** of the market and the treasury | a multisig (Squads) of the owner; or none once final | everything: new code can move any escrow | every vault, at once | no upgrades (the same as final) |
-| **Market admin** (`config.admin`) | a multisig | nothing directly. It names the checker and its own successor (each in force only `max(old delay, new delay)` later, never under the floor of two days; the admin in force can take both back until then), vetoes awards, sets `fee_vault`, `delay` (at least the floor), `grace`, `term` and the minimums for bounties posted afterwards | alone: it names its own checker and its own admin key; both are pending for at least two days, during which the rightful holder of the admin key (the thief has a copy; the owner still has his) sees it (the watchdog reports every SetConfig), names the keys in force again, which cancels both, and vetoes. Uncountered, the thief's checker awards after the config's `delay` and the vault is drained after that vault's own `delay` more: two delays, four days at the floor. No single transaction shortens this (H2: before, `SetConfig(delay = 0)` then `SetConfig(checker, admin)`, Submit and Award fitted in one transaction, and the old admin could no longer veto). **With the checker in force colluding (or stolen too) there is no first wait: an award now, no veto by the thief, and the vault is drained after 1 × that vault's `delay` unless the owner, who still holds the admin key, vetoes within it.** If the owner has lost the key as well, the only stop is the upgrade authority (new code) within that time: the admin and the upgrade authority should not be one key, and the checker key should be held apart from both | no veto and no checker rotation any more: a later theft of the checker key cannot be stopped; awards, payouts and refunds go on |
+| **Market admin** (`config.admin`) | a multisig | nothing directly. It names the checker and its own successor (each in force only `max(old delay, new delay)` later, and after a lowered delay not before the old one has passed, never under the floor of two days; the admin in force can take both back until then), vetoes awards, sets `fee_vault`, `delay` (at least the floor), `grace`, `term` and the minimums for bounties posted afterwards | alone: it names its own checker and its own admin key; both are pending for at least two days, during which the rightful holder of the admin key (the thief has a copy; the owner still has his) sees it (the watchdog reports every SetConfig), names the keys in force again, which cancels both, and vetoes. Uncountered, the thief's checker awards after the config's `delay` and the vault is drained after that vault's own `delay` more: two delays, four days at the floor. No single transaction shortens this (H2: before, `SetConfig(delay = 0)` then `SetConfig(checker, admin)`, Submit and Award fitted in one transaction, and the old admin could no longer veto). **With the checker in force colluding (or stolen too) there is no first wait: an award now, no veto by the thief, and the vault is drained after 1 × that vault's `delay` unless the owner, who still holds the admin key, vetoes within it.** If the owner has lost the key as well, the only stop is the upgrade authority (new code) within that time: the admin and the upgrade authority should not be one key, and the checker key should be held apart from both | no veto and no checker rotation any more: a later theft of the checker key cannot be stopped; awards, payouts and refunds go on |
 | **Checker key** | the signer host (not this box, not Railway) | signs Award: names the winner of any bounty that has a submission (it can submit itself) | awards to itself; nothing moves for `delay` (48 h): the watchdog alerts, the admin vetoes (again after each new award, at most once per `delay` and bounty) and rotates the key, which takes `delay` | no awards: every bounty expires and is refunded in full; the admin names a new key |
 | **Treasury admin** (`tconfig.admin`) | a multisig | never the vaults. Of the treasury's own funds: sets the buyback authority and its limits at once; sends treasury $LEAN into open $LEAN bounties whose refund owner is the treasury | makes itself buyback authority with no limit and swaps the fee SOL away against a pool it moved; funds a bounty about a statement it can prove and collects it through a normal award: the treasury's SOL and $LEAN, nothing else | the buyback limits freeze; treasury $LEAN can no longer be spent |
 | **Buyback authority** | the backend's crank (hot) | swaps at most `max_in` fee lamports per `interval` for $LEAN, with any `min_out > 0` | wastes at most `max_in` per `interval` to a sandwich | fees wait in the fee vault until the treasury admin names another |
 | Release crank, backend receipt key | the backend | none: the crank only pays transaction fees for permissionless instructions; the receipt key signs "uploaded at" | a forged receipt can make a late upload count as in time, or the reverse: a wrong `lapsed`; no funds | cranks stop (anyone can send the same instructions); uploads stop |
 | The Lean AMM's upgrade authority (`BpfwxNmc…`, the AMM's own) | the owner | of the market: nothing. A changed AMM could misprice a buyback down to its `min_out`, which the treasury checks itself | at most the buyback's tolerance per call | nothing |
+
+**A copy of the admin key against its owner: a stalemate, ended by the upgrade authority** (the third red team's
+M1). If a thief holds a copy of the admin key and the owner still holds it, both are "the admin in force" to the
+program, and neither can win: the owner names a fresh admin key, the thief names the admin in force again a second
+later (which cancels the handover), or names its own, which the owner cancels the same way; every handover waits the
+delay in force and either side can undo it until then. Meanwhile either can veto every award: the thief keeps the
+honest checker's awards from paying out, and cannot make one of its own, since the checker it names stays pending
+while the owner keeps cancelling it. So no vault of the config pays out and every one ends in refunds at `expiry +
+grace`: contributors get back exactly what they put in, and nothing moves to the thief. What ends it is the **upgrade authority** (the owner's Squads multisig, held apart from the admin):
+new program code that writes a fresh admin into the config, deployed while the stalemate lasts. The program offers
+no other way out on purpose: a second key that could name the admin or freeze the config (a "guardian") would be a
+third key with the same powers to guard, lose and have stolen, and the cases it would end, the stolen admin key, are
+exactly those in which the upgrade authority, which must be guarded as well as any key anyway, already can. So the
+admin is a multisig whose members are not the upgrade authority's, the watchdog raises an ALERT for any SetConfig
+that names another admin or checker (`scripts/watch.mjs`; exit 1, with what cancels it), and the owner's answer to a
+stolen admin key is: cancel the thief's pending keys and veto its awards (the watchdog prints both), then rotate the
+admin by an upgrade.
 
 Nobody else has any power: a sponsor can cancel only an unfunded bounty with no submission and otherwise only
 receives its own part back; a contributor only its own receipt; `Release`, `Refund`, `RefundContribution` and
@@ -2230,8 +2254,8 @@ two-cluster indexer), which is part of the mainnet work.
 
 ### 10.10 What is proven of the v2 programs
 
-Source theorems only (`make proofs`: `Market/Proofs.lean`, `Treasury/Proofs.lean`, 34 theorems on Lean's three
-standard axioms, 25 s and 2.5 GB). For a SOL bounty the accounting is proven per instruction: Contribute adds the
+Source theorems only (`make proofs`: `Market/Proofs.lean`, `Treasury/Proofs.lean`, 37 theorems on Lean's three
+standard axioms, 30 s and 2.5 GB). For a SOL bounty the accounting is proven per instruction: Contribute adds the
 same amount to a receipt of (bounty, contributor) and to `contributed` (`contribute_ok`); a receipt is settled only
 for its recorded contributor, is owed its amount exactly when the bounty is REFUNDING or OPEN past `expiry + grace`
 and nothing when PAID, and the bounty then pays exactly that (`settle_ok`, `refundContributionSol_ok`); the
@@ -2239,11 +2263,14 @@ sponsor's Refund pays exactly `lamports − base − contributed` while receipts
 (`refundSol_ok`); Release pays `a − ⌊a/20⌋` to the recorded winner and `⌊a/20⌋` to the fee vault only when AWARDED
 and past `award_time + delay`, keeping exactly `base` while receipts are left (`releaseSol_ok`); only Award, signed
 by the checker in force, writes AWARDED and the winner (`award_ok`: for a SOL bounty the payee is none of the
-accounts Release names beside it and was passed writable; `releaseLean_checks`: a $LEAN payout goes into a $LEAN
+accounts Release names beside it nor the config, and was passed writable; `releaseLean_checks`: a $LEAN payout goes into a $LEAN
 account the recorded winner owns). That an unawarded vault pays only its sponsor
 and its contributors, each at most what it put in, and that a payout goes to the winner of a checker-signed award
 after the window, follow from these by the argument in the file's header; they are not theorems about sequences of
-transactions (the random run of `tests/src/vaults.rs` checks the sequences). For $LEAN, and for every call of the
+transactions (the random run of `tests/src/vaults.rs` checks the sequences). Of SetConfig, `setConfig_ok` says when
+the keys it names come due and what it does to `hold`, and `keyWait_seq`, over the model those two facts give, that
+no sequence of SetConfigs brings a key change in force sooner than the delay in force when the first was sent (§10.12;
+`tests/src/rt3.rs` runs 300 random steps against the build). For $LEAN, and for every call of the
 System and token programs (the transfer into a SOL bounty, the token transfers, the closing of a vault), the
 theorems say what was checked before the call (`*_checks`); what the called programs do is tested against the real
 programs, mainnet's builds included, not proven. Post is proven for keypair bounties only: the canonical branch
@@ -2317,16 +2344,29 @@ force at once and removed the old admin's veto with the same stroke. Now:
   `Market.entrypoint`, `build/market.so`. InitConfig and SetConfig refuse a lower one (`BadConfig`). So no bounty
   records a veto window under two days, and Award and Release never fit in one transaction.
 * **A new checker and a new admin are in force only `max(old delay, new delay)` after the SetConfig that named
-  them**, both at least the floor. Until then the checker and the admin in force stay: the admin in force still
-  vetoes (`Veto` and `SetConfig` ask for the admin in force at that time, `adminAt`), and takes either change back
-  by naming the key in force again. The same change sent again keeps its time. A change that has come due takes
-  effect by itself (the program reads the key in force by the clock; the next SetConfig writes it into place).
+  them**, both at least the floor, **and never before `hold`**. Until then the checker and the admin in force stay:
+  the admin in force still vetoes (`Veto` and `SetConfig` ask for the admin in force at that time, `adminAt`), and
+  takes either change back by naming the key in force again. The same change sent again keeps its time. A change
+  that has come due takes effect by itself (the program reads the key in force by the clock; the next SetConfig
+  writes it into place). Neither may be the zero key (`BadConfig`).
+* **A lowered delay holds key changes back until the old delay has passed** (the third red team's M2: from a config
+  advertising thirty days, `SetConfig(delay = floor)` then `SetConfig(keys)`, in one transaction or two, made the
+  keys due in two days, since the second SetConfig's "old delay" was already the floor). A SetConfig that lowers the
+  delay sets `hold` to at least `now + old delay` (u32 at 140 of the config; `hold` never decreases), and every key
+  change is due at `max(now + max(old, new), hold)`. So no sequence of SetConfigs, in one transaction or several,
+  brings a key change in force sooner than `t + d`, `t` the time of the first of them and `d` the delay in force then
+  (`keyWait_seq` in `Market/Proofs.lean`, of the model `setConfig_ok` gives; `tests/src/rt3.rs`, 300 random steps).
+  The lowered delay itself is in force at once for bounties posted afterwards, as below. A raised delay is in force
+  at once for both. (A lowering that would hold past 2106, where the u32 ends, is refused.)
 * **Everything else SetConfig sets takes effect at once but only for bounties posted afterwards**, and none of it
   moves what a vault holds: `fee_vault` (where 5% of later SOL bounties' payouts go; copied into each bounty at
   Post), `grace`, `term`, the minimums. A hostile admin can make new bounties unattractive (a term of one second, a
-  minimum nobody can pay); it cannot change an open bounty's fee vault, expiry, grace or veto window. A `delay`
-  lowered to the floor shortens later waits to the floor: two days is what the program guarantees, whatever a
-  config advertises.
+  minimum nobody can pay); it cannot change an open bounty's fee vault, expiry, grace or veto window. The minimums
+  are the exception for bounties already open: Contribute reads them from the config (a bounty has no room to keep
+  its own copy without a new layout: 5 bytes are free in its 464), so a raised minimum stops further contributions to
+  open vaults too (the third red team's L2). It moves nothing in them: every receipt is still refunded or paid out as
+  before. A `delay` lowered to the floor shortens the veto window of later bounties to the floor at once, and later
+  key waits once the old delay has passed: two days is what the program guarantees, whatever a config advertises.
 
 **The two builds.** The devnet build is the same source with a floor of 30 s (`Market.entrypointDevnet`,
 `build/market-devnet.so`), so that test runs need not wait two days; nothing else differs (the two files have the

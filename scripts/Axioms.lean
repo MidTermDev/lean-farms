@@ -11,6 +11,9 @@ import Treasury.Proofs
 #print axioms Market.Proofs.postLean_pda
 #print axioms Market.Proofs.initConfig_ok
 #print axioms Market.Proofs.setConfig_ok
+#print axioms Market.Proofs.keyWait_seq
+#print axioms Market.Proofs.checkNamed_ok
+#print axioms Market.Proofs.holdKeys_ok
 #print axioms Market.Proofs.storeTerms_ok
 #print axioms Market.Proofs.setDelayed_ok
 #print axioms Market.Proofs.setDelayed_inForce

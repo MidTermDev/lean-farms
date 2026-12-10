@@ -22,7 +22,7 @@ export const encodeConfig = (f) => image(f.v1 ? V1.CONFIG_SIZE : f.v2 ? V2.CONFI
   put(8, f.admin); put(40, f.checker); put(72, f.feeVault); put(104, f.leanMint); b[136] = f.leanDecimals ?? 6;
   d.setBigUint64(144, BigInt(f.delay), true); d.setBigUint64(152, BigInt(f.grace), true);
   put(160, f.nextChecker); d.setBigUint64(192, BigInt(f.nextFrom ?? 0), true);
-  if (!f.v1 && !f.v2) { b[137] = f.canonBump ?? 255; put(224, f.nextAdmin); d.setBigUint64(256, BigInt(f.adminFrom ?? 0), true); put(264, f.canonBase); }
+  if (!f.v1 && !f.v2) { b[137] = f.canonBump ?? 255; put(224, f.nextAdmin); d.setBigUint64(256, BigInt(f.adminFrom ?? 0), true); put(264, f.canonBase); d.setUint32(140, Number(f.hold ?? 0), true); }
 });
 export const encodeTreasury = (f) => image(TREASURY_SIZE, "LPMTRSY1", (b, d, put) => {
   for (const [o, v] of [[8, f.admin], [40, f.buybackAuthority], [72, f.marketProgram], [104, f.ammProgram], [136, f.pool], [168, f.wsol], [200, f.leanAcct], [232, f.leanMint], [304, f.marketConfig]]) put(o, v);

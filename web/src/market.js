@@ -339,7 +339,7 @@ export function decodeConfig(data) {
   if (v1) return { ...c, v1: true, old: true };
   const c2 = { ...c, minSol: v.getBigUint64(200, true), minLean: v.getBigUint64(208, true), term: t64(v, 216) };
   if (v2) return { ...c2, v2: true, old: true };
-  return { ...c2, canonBump: d[137], nextAdmin: isZero(d, 224) ? null : k58(d, 224), adminFrom: t64(v, 256), canonBase: k58(d, 264) };
+  return { ...c2, canonBump: d[137], nextAdmin: isZero(d, 224) ? null : k58(d, 224), adminFrom: t64(v, 256), canonBase: k58(d, 264), hold: v.getUint32(140, true) };
 }
 /** The key Award accepts at unix time `now`: a pending checker counts from `nextFrom`. */
 export const checkerAt = (c, now) => (c.nextFrom && now >= c.nextFrom ? c.nextChecker : c.checker);

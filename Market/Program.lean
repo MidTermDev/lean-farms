@@ -35,6 +35,8 @@ Config (owned by this program, 296 bytes):
                                                   base of the config's canonical bounty addresses
     [224..256] next_admin              [256..264] admin_from: from this time on, next_admin is the admin
                                                   (0: no handover pending)
+    [140..144] hold (u32): a key change named before this time is not in force before it (a lowered delay
+               holds key changes back until the old delay has passed; 0 in a config that never lowered it)
 
 Bounty (owned by this program, 464 bytes):
 
@@ -122,6 +124,7 @@ abbrev cCanonBump   : UInt64 := 137
 abbrev cNextAdmin   : UInt64 := 224
 abbrev cAdminFrom   : UInt64 := 256
 abbrev cCanonBase   : UInt64 := 264
+abbrev cHold        : UInt64 := 140
 
 abbrev bState      : UInt64 := 8
 abbrev bKind       : UInt64 := 9
@@ -290,7 +293,9 @@ decreasing_by
 /-- What a payee must be, at Submit and again at Award (so that the checker is never asked to award what Award
 would refuse). A SOL bounty's is the account Release pays: none of the accounts Release names beside it (an
 account given twice is refused), and passed writable, which the runtime allows of no reserved address and of no
-program the transaction calls: so a Release can always name it and credit it. A $LEAN bounty's is a key, the
+program the transaction calls: so a Release can always name it and credit it. Nor is it the bounty's config, which
+Award names beside it. (The checker's key, which Award names too, can change between Submit and Award: Award
+refuses it, as any payee given twice, with `BadPayee`.) A $LEAN bounty's is a key, the
 winner's wallet: Release pays any $LEAN account that key owns; it must be an account the System program owns (one
 that does not exist yet counts), so that a token account or another program's account is not named by mistake,
 which would leave the prize in an account nobody can sign for. -/
@@ -300,6 +305,7 @@ which would leave the prize in an account nobody can sign for. -/
     requireNotKey payee bounty.keyPtr E.badPayee
     requireNotKey payee (d + bSponsor) E.badPayee
     requireNotKey payee (d + bFeeVault) E.badPayee
+    requireNotKey payee (d + bConfig) E.badPayee
     SolanaM.require (← AccountView.isWritable payee) E.badPayee
   else
     SolanaM.require (← isZeroKey payee.ownerPtr) E.badPayee
@@ -379,8 +385,34 @@ sent again does not start the wait anew, nor shorten it); any other key becomes 
       copyKey (d + next) want
       storeU64 d (next + 32) due
 
+/-- When the keys a SetConfig names come in force: `now + max(old delay, new delay)`, and never before `hold`, the
+time until which a delay lowered earlier still holds key changes back. Reads only. -/
+@[noinline] def keyDue (d : Ptr) (now old new : UInt64) : SolanaM UInt64 := do
+  let due ← checkedAdd64 now (if new > old then new else old)
+  let hold := (← loadU32 d cHold).toUInt64
+  return (if hold > due then hold else due)
+
+/-- A SetConfig that lowers the delay holds key changes back until the old delay has passed: `hold` becomes at
+least `now + old` (it never decreases; past 2106 a lowering is refused). So no sequence of SetConfigs, in one
+transaction or several, brings a key change in force sooner than the delay in force when the first of them was
+sent (the third red team's M2: from a delay of thirty days, `SetConfig(delay = floor)` then `SetConfig(keys)` made
+the keys due in two days). -/
+@[noinline] def holdKeys (d : Ptr) (now old new : UInt64) : SolanaM Unit := do
+  if new < old then
+    let t ← checkedAdd64 now old
+    SolanaM.require (t <= 0xFFFFFFFF) E.badConfig
+    if t > (← loadU32 d cHold).toUInt64 then
+      storeU32 d cHold t.toUInt32
+
+/-- Neither key a SetConfig names is the zero key (the System program's id), for which nobody can sign: naming it
+would end the config's admin, or every award, for good. -/
+@[noinline] def checkNamed (newAdmin checker : AccountView) : SolanaM Unit := do
+  SolanaM.require (!(← isZeroKey newAdmin.keyPtr)) E.badConfig
+  SolanaM.require (!(← isZeroKey checker.keyPtr)) E.badConfig
+
 /-- The admin in force changes the config. A new checker key and a new admin take effect only `max(old delay, new
-delay)` seconds later, and `delay` is never under the build's floor: until then the checker and the admin in
+delay)` seconds later (and not before `hold`: a delay lowered earlier holds them back until the old delay has
+passed), and `delay` is never under the build's floor: until then the checker and the admin in
 force stay, so that the admin in force can still veto and can take the change back (by naming the keys in force
 again), whatever else the same or a later instruction of the transaction sets. The fee vault, the times and the
 minimums change at once, for bounties posted afterwards: a bounty keeps the fee vault, delay and grace it was
@@ -393,13 +425,15 @@ posted with. -/
   requireSigner admin
   requireKey admin (← adminAt d now) E.wrongAdmin
   checkFeeVault feeVault progId
+  checkNamed newAdmin checker
   let old ← loadU64 d cDelay
   let new ← loadU64 ixPtr 1
-  let due ← checkedAdd64 now (if new > old then new else old)
+  let due ← keyDue d now old new
   setDelayed d cChecker cNextChecker checker.keyPtr now due
   setDelayed d cAdmin cNextAdmin newAdmin.keyPtr now due
   copyKey (d + cFeeVault) feeVault.keyPtr
   storeTerms d ixPtr floor
+  holdKeys d now old new
 
 /-! ## Post -/
 
@@ -922,7 +956,10 @@ contributor owns. -/
     SolanaM.require (ix.len == 69) Err.invalidInstructionData
     let a1 ← nextDistinct a0
     let a2 ← nextDistinct a1
-    let a3 ← nextDistinct a2
+    -- (a payee given twice, the checker's key or the config, is one Award never takes: `BadPayee`, as the signer's
+    -- simulation expects of a payee it must refuse)
+    let a3 ← AccountView.nextCursor a2
+    AccountView.requireNonDup a3 E.badPayee
     award a0 a1 a2 a3 progId ix.ptr now
   else if op == 5 then
     SolanaM.require (n == 3) Err.notEnoughAccountKeys
