@@ -6,5 +6,5 @@ window.LPM = {
   cluster: "devnet",
   // the published record log begins here (unix time): the watchdog checks the Awards from then on. The devnet
   // config's Awards before it were made by test runs against a local backend.
-  watchFrom: 1796783000,
+  watchFrom: 1796872600,
 };
