@@ -115,26 +115,45 @@ async function pool() {
     { programId: M.TOKEN, keys: [{ pubkey: ua, isSigner: false, isWritable: true }], data: Uint8Array.of(17) }, dep], [A]);
 }
 
-/** The official market config: its fee vault is the treasury config (made next). */
-async function market() {
-  const D = keypair(DEPLOYER), A = keypair(K('admin')), C = keypair(K('market-config'));
-  await send('market config', [M.createAccount({ from: D.pubkey, to: C.pubkey, space: M.CONFIG_SIZE, owner: pub('market') }),
-    M.initConfig({ market: pub('market'), admin: A.pubkey, config: C.pubkey, checker: pub('checker'),
-      feeVault: pub('treasury-config'), leanMint: pub('mint'), delay: DELAY, grace: GRACE, minSol: MIN_SOL, minLean: MIN_LEAN, term: TERM })], [A, C]);
-}
-
-/** The treasury config, with its authority's wSOL and $LEAN accounts. */
-async function treasury() {
-  const D = keypair(DEPLOYER), TA = keypair(K('treasury-admin')), T = keypair(K('treasury-config'));
+/** Both configs in ONE transaction: the treasury config's account is made (so the fee vault holds its rent), the
+ * market config is initialized naming it, and the treasury is initialized naming the market config. A market config
+ * therefore never names a fee vault that is empty or a treasury that is not initialized (Release pays the fee into
+ * it), and the treasury never counts a fee as its own rent. Refused unless the treasury's wSOL and $LEAN accounts
+ * exist, the deployed market is the build expected (DEVNET_BUILD=0: the mainnet build), and DELAY is at least that
+ * build's floor. */
+async function configs() {
+  const D = keypair(DEPLOYER), A = keypair(K('admin')), C = keypair(K('market-config')), TA = keypair(K('treasury-admin')), T = keypair(K('treasury-config'));
+  const floor = E.DEVNET_BUILD === '0' ? 172800 : 30;
+  if (DELAY < floor) throw new Error(`DELAY ${DELAY} is under the build's floor of ${floor} s: InitConfig would refuse it`);
   const [auth, bump] = M.treasuryAuth(T.pubkey, pub('treasury'));
   const wsol = M.ataAddress(auth, M.NATIVE_MINT, M.TOKEN), leanAcct = M.ataAddress(auth, pub('mint'));
+  for (const [what, a] of [['the treasury\'s wSOL account', wsol], ['the treasury\'s $LEAN account', leanAcct], ['the market program', pub('market')], ['the treasury program', pub('treasury')], ['the pool', pub('pool')]])
+    if (!(await exists(a))) throw new Error(`${what} (${a}) is not on chain: run the earlier steps first`);
+  if (await exists(C.pubkey) || await exists(T.pubkey)) throw new Error('a config account exists already: both are made together, with fresh keys');
+  const rentOf = async (n) => BigInt(await rpc('getMinimumBalanceForRentExemption', [n]));
+  const max = (a, b) => (a > b ? a : b);
+  await send('market config and treasury config (one transaction)', [
+    M.createAccount({ from: D.pubkey, to: T.pubkey, space: M.TREASURY_SIZE, owner: pub('treasury'), lamports: max(await rentOf(M.TREASURY_SIZE), M.rent(M.TREASURY_SIZE)) }),
+    M.createAccount({ from: D.pubkey, to: C.pubkey, space: M.CONFIG_SIZE, owner: pub('market'), lamports: max(await rentOf(M.CONFIG_SIZE), M.rent(M.CONFIG_SIZE)) }),
+    M.initConfig({ market: pub('market'), admin: A.pubkey, config: C.pubkey, checker: pub('checker'),
+      feeVault: T.pubkey, leanMint: pub('mint'), delay: DELAY, grace: GRACE, minSol: MIN_SOL, minLean: MIN_LEAN, term: TERM }),
+    M.treasuryInit({ treasury: pub('treasury'), admin: TA.pubkey, tconfig: T.pubkey, auth, wsol, leanAcct, leanMint: pub('mint'),
+      marketProgram: pub('market'), marketConfig: C.pubkey, ammProgram: pub('amm'), pool: pub('pool'),
+      buybackAuthority: pub('buyback'), bump, maxIn: MAX_IN, interval: INTERVAL })], [A, C, TA, T]);
+  // what was made is what was meant: the fee vault is the treasury's initialized config and holds its rent
+  const data = async (a) => Buffer.from((await rpc('getAccountInfo', [a, { encoding: 'base64', commitment: 'confirmed' }])).value.data[0], 'base64');
+  const c = M.decodeConfig(await data(C.pubkey)), t = M.decodeTreasury(await data(T.pubkey));
+  if (!c || !t || c.feeVault !== T.pubkey || t.marketConfig !== C.pubkey || c.delay !== DELAY) throw new Error('the configs on chain are not the ones sent');
+  console.log(`market config ${C.pubkey}: fee vault ${c.feeVault} (the treasury config, initialized), delay ${c.delay} s, canon_base ${c.canonBase}`);
+}
+
+/** The treasury's authority's wSOL and $LEAN accounts (before the configs). */
+async function treasuryAccounts() {
+  const D = keypair(DEPLOYER), T = keypair(K('treasury-config'));
+  const [auth] = M.treasuryAuth(T.pubkey, pub('treasury'));
   await send('treasury wSOL and $LEAN accounts', [
     M.createAta({ payer: D.pubkey, owner: auth, mint: M.NATIVE_MINT, tokenProgram: M.TOKEN }),
     M.createAta({ payer: D.pubkey, owner: auth, mint: pub('mint') })], []);
-  await send('treasury config', [M.createAccount({ from: D.pubkey, to: T.pubkey, space: M.TREASURY_SIZE, owner: pub('treasury') }),
-    M.treasuryInit({ treasury: pub('treasury'), admin: TA.pubkey, tconfig: T.pubkey, auth, wsol, leanAcct, leanMint: pub('mint'),
-      marketProgram: pub('market'), marketConfig: pub('market-config'), ammProgram: pub('amm'), pool: pub('pool'),
-      buybackAuthority: pub('buyback'), bump, maxIn: MAX_IN, interval: INTERVAL })], [TA, T]);
 }
 
 /** The addresses the backend's /api/config and the app need, and whether each account exists. */
@@ -166,7 +185,7 @@ solana transfer ${p('admin')} ${Number(POOL_SOL) / 1e9 + 0.1} --allow-unfunded-r
 
 # 3. the three programs (the AMM: mainnet's bytes, sha256 c4f6e7e8…, tests/programs/lean_amm.so)
 # (build/*.so are committed; make rebuilds them byte for byte)
-solana program deploy build/market.so --program-id ${K('market')} ${d} --upgrade-authority ${DEPLOYER} ${u}
+solana program deploy build/market-devnet.so --program-id ${K('market')} ${d} --upgrade-authority ${DEPLOYER} ${u}   # the devnet build: delay floor 30 s (mainnet: build/market.so, two days)
 solana program deploy build/treasury.so --program-id ${K('treasury')} ${d} --upgrade-authority ${DEPLOYER} ${u}
 solana program deploy tests/programs/lean_amm.so --program-id ${K('amm')} ${d} --upgrade-authority ${DEPLOYER} ${u}
 
@@ -180,17 +199,17 @@ spl-token mint ${p('mint')} 10000000 ${ready ? M.ataAddress(pub('admin'), pub('m
 # 5. the steps with no CLI: the pool (${Number(POOL_SOL) / 1e9} SOL / ${Number(POOL_LEAN) / 1e6} test $LEAN, 1% fee), the market config (delay ${DELAY} s,
 #    grace ${GRACE} s, least contribution ${MIN_SOL} lamports or ${MIN_LEAN} $LEAN units, canonical term ${TERM} s, fee vault = the treasury config), the treasury config (max_in ${MAX_IN}, interval ${INTERVAL} s)
 node scripts/devnet-setup.mjs pool
-node scripts/devnet-setup.mjs market
-node scripts/devnet-setup.mjs treasury
+node scripts/devnet-setup.mjs treasury-accounts
+node scripts/devnet-setup.mjs configs
 
 # 6. checks: the programs on chain are this commit's builds; the addresses for the backend (/api/config)
-make onchain PROGRAM=${p('market')} SO=build/market.so URL=devnet
+make onchain PROGRAM=${p('market')} SO=build/market-devnet.so URL=devnet
 make onchain PROGRAM=${p('treasury')} SO=build/treasury.so URL=devnet
 node scripts/devnet-setup.mjs show`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const steps = { pool, market, treasury, show };
+  const steps = { pool, 'treasury-accounts': treasuryAccounts, configs, show };
   const step = process.argv[2];
   if (!step) plan();
   else if (steps[step]) await steps[step]();

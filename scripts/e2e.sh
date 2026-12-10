@@ -50,7 +50,7 @@ if [ "$cluster" = local ]; then
   solana "${u[@]}" airdrop 100 "$(solana-keygen pubkey "$DEPLOYER")" > /dev/null
   solana "${u[@]}" transfer --allow-unfunded-recipient --keypair "$DEPLOYER" "$(solana-keygen pubkey "$KEYS/admin.json")" $((POOL_SOL / 1000000000 + 1)) > /dev/null
   log "deploy: market, treasury, Lean AMM (sBPF v3, Agave $(solana --version | cut -d' ' -f2))"
-  for p in market:build/market.so treasury:build/treasury.so amm:tests/programs/lean_amm.so; do
+  for p in market:build/market-devnet.so treasury:build/treasury.so amm:tests/programs/lean_amm.so; do   # (the devnet build: delay floor 30 s)
     for try in 1 2 3; do
       solana "${u[@]}" program deploy "$repo/${p#*:}" --program-id "$KEYS/${p%%:*}.json" --keypair "$DEPLOYER" --upgrade-authority "$DEPLOYER" \
         >> "$WORK/logs/deploy.log" 2>&1 && break
@@ -65,7 +65,7 @@ if [ "$cluster" = local ]; then
   spl-token "${u[@]}" create-account "$mint" --owner "$admin" --fee-payer "$DEPLOYER" > /dev/null
   spl-token "${u[@]}" mint "$mint" 10000000 --recipient-owner "$admin" --mint-authority "$KEYS/admin.json" --fee-payer "$DEPLOYER" > /dev/null
   log "pool, market config, treasury config"
-  (cd "$repo" && node scripts/devnet-setup.mjs pool && VAULT_TERM=$VAULT_TERM node scripts/devnet-setup.mjs market && node scripts/devnet-setup.mjs treasury) > "$WORK/logs/setup.log"
+  (cd "$repo" && node scripts/devnet-setup.mjs pool && node scripts/devnet-setup.mjs treasury-accounts && VAULT_TERM=$VAULT_TERM node scripts/devnet-setup.mjs configs) > "$WORK/logs/setup.log"
 else
   export KEYS=${KEYS:-$HOME/.config/lean-proof-market/devnet} RPC=${RPC:-https://api.devnet.solana.com}
   export DEPLOYER=${DEPLOYER:-$HOME/.config/lean-proof-market/devnet-deployer.json}
@@ -82,6 +82,7 @@ CLUSTER=devnet RPC_URL=$RPC PORT=$PORT MARKET_PROGRAM=$(pk market) MARKET_CONFIG
   TREASURY_PROGRAM=$(pk treasury) TREASURY_CONFIG=$(pk treasury-config) REVEAL_WINDOW=$REVEAL REFUSE_AFTER=$REFUSE DATA_DIR=$WORK/data \
   CHECKER_TOKEN=$token RECEIPT_KEY=$KEYS/receipt.json CRANK_KEY=$KEYS/cranker.json BUYBACK_KEY=$KEYS/buyback.json \
   RELEASE_EVERY=10 BUYBACK_EVERY=15 POLL_MS=${POLL_MS:-3000} LISTING_MIN_SOL=0 LISTING_MIN_LEAN=0 \
+  CRANK_FLOOR=${CRANK_FLOOR:-5000000} CRANK_DAILY_BUDGET=${CRANK_DAILY_BUDGET:-500000000} \
   nice node "$repo/server/index.mjs" > "$WORK/logs/backend.log" 2>&1 &
 pids+=($!)
 for _ in $(seq 60); do curl -sf "http://127.0.0.1:$PORT/health" > /dev/null && break; sleep 1; done

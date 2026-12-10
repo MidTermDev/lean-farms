@@ -122,7 +122,7 @@ await send('fund', [M.transfer({ from: payer.publicKey, to: A.sponsor.publicKey,
   ...(await Promise.all([['cranker', 50_000_000n], ['buyback', 20_000_000n], ['checker', 50_000_000n], ['treasury-admin', 20_000_000n]]
     .map(async ([n, min]) => [pub(n), min - await lamports(pub(n))]))).filter(([, d]) => d > 0n).map(([to, d]) => M.transfer({ from: payer.publicKey, to, lamports: d }))]);
 const ataL = M.ataAddress(A.sponsorL.publicKey, mint), ataY3 = M.ataAddress(A.y3.publicKey, mint), ataC1 = M.ataAddress(A.c1.publicKey, mint), LEAN_GIFT = 250_000_000n; // 250 $LEAN
-await send('$LEAN for the $LEAN sponsor', [M.createAta({ payer: payer.publicKey, owner: A.sponsorL.publicKey, mint }),
+await send('$LEAN for the $LEAN sponsor', [M.createAta({ payer: payer.publicKey, owner: A.sponsorL.publicKey, mint }), M.createAta({ payer: payer.publicKey, owner: A.y3.publicKey, mint }),
   M.createAta({ payer: payer.publicKey, owner: A.c1.publicKey, mint }),
   M.transferChecked({ source: M.ataAddress(admin.publicKey, mint), mint, dest: ataL, owner: admin.publicKey, amount: LEAN_REWARD, decimals: 6 }),
   M.transferChecked({ source: M.ataAddress(admin.publicKey, mint), mint, dest: ataC1, owner: admin.publicKey, amount: LEAN_GIFT, decimals: 6 })], [admin]);
@@ -313,7 +313,7 @@ async function closedAfterPayout(B, list, rents) {
   await closedAfterPayout(B1, [[r1a, A.c1], [r1b, A.c2]], RENT);
 }
 {
-  // (the payee of a $LEAN bounty is a wallet; it had no $LEAN account: the crank made its associated one with the Release)
+  // (the payee of a $LEAN bounty is a wallet; the crank pays into its associated $LEAN account, which exists: it makes none)
   const e = await released(B2, A.y3.publicKey), vaultRent = e.pre(B2.vault);
   check(`Release B2: the winner's $LEAN account +${LEAN_REWARD + LEAN_GIFT} (the reward and the contribution), the vault emptied, no fee`, e.tok(ataY3) === LEAN_REWARD + LEAN_GIFT && e.tok(B2.vault) === -(LEAN_REWARD + LEAN_GIFT) && e.sol(tconfig) === 0n && e.sol(A.sponsorL.publicKey) === 0n);
   await closedAfterPayout(B2, [[r2a, A.c1]], RENT + vaultRent);

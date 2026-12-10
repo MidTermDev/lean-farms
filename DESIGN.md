@@ -2100,8 +2100,16 @@ the page shows it as read from the bounty's account.
 
 ### 10.6 What mainnet needs
 
-Program ids: two fresh program keypairs, deployed by the owner from a fresh wallet (about 0.18 SOL of rent for the
-market's 24.8 kB and 0.12 SOL for the treasury's 16 kB, plus fees), then `set-upgrade-authority` to the multisig.
+Program ids: two fresh program keypairs, deployed by the owner from a fresh wallet (about 0.19 SOL of rent for the
+market's 27.3 kB and 0.12 SOL for the treasury's 16 kB, plus fees), then `set-upgrade-authority` to the multisig.
+The market deployed on mainnet is `build/market.so` (floor of `delay`: two days), never the devnet build.
+
+Order (`scripts/devnet-setup.mjs configs` does it for devnet and refuses otherwise): the treasury authority's wSOL
+and $LEAN accounts first; then, in ONE transaction, the treasury config's account is made (so the fee vault holds
+its rent), the market config is initialized naming it as fee vault, and the treasury is initialized naming the
+market config. So no market config ever names an empty fee vault or a treasury that is not initialized (the
+treasury's Init needs the market config, the market's the fee vault: neither can go first alone). The site's
+`config.js` then gets the program, the config and the mint pinned for the cluster, and two nodes of the owner's.
 
 Market `InitConfig` (the config account: a fresh keypair, 296 bytes, 2,951,040 lamports; `canon_base` and its
 bump are derived from the config's address):
@@ -2204,12 +2212,19 @@ view carries `chain_state`, `receipts`, `contributed`, `sponsor_part`, `refund_a
 Release or Refund, while `chain_state` says refunding or paid until its account is gone. Earlier market programs
 (`MARKET_SUPERSEDED=program:config,…`) are read with the v1 layouts, listed last and marked superseded; the relay
 passes only Release and Refund to them. The crank (`scripts/crank.mjs`, or in the backend with `CRANK_KEY`) sends
-what anyone may send: Release after the veto window (a $LEAN one into the winner's associated account, made first if
-it is not there); and once a bounty is unawarded past expiry + grace, REFUNDING
-or PAID, RefundContribution for each receipt (making the contributor's associated $LEAN account first when a $LEAN
-amount is owed, about 0.002 SOL of the crank's), the sponsor's Refund, and the Refund that closes the bounty when
-no receipt is left. Each is a transaction of its own, retried after two minutes, at most 24 a pass; recipients are
-the recorded ones, so the crank chooses nothing. The treasury's Sweep is not cranked. The backend indexes one
+what anyone may send, to the recorded recipients: Release after the veto window; and once a bounty is unawarded
+past expiry + grace, REFUNDING or PAID, RefundContribution for each receipt, the sponsor's Refund, and the Refund
+that closes the bounty when no receipt is left. It pays transaction fees and nothing else of anyone's (the second
+red team's M3: it used to make token accounts for recipients, whose rent a recipient could take back by closing
+the account, about 2 SOL per thousand receipts). It makes no account: a $LEAN amount is sent only into a token
+account the recipient already has; otherwise the item waits and the recipient sends it from the page, paying for
+its own account. Below `CRANK_FLOOR` (0.05 SOL) it sends nothing; `CRANK_DAILY_BUDGET` (0.2 SOL) bounds a day's
+fees and top-ups; both are logged when hit. A failing or waiting item is tried again after 2, 4, 8 … minutes (at
+most 6 h) and never ahead of items that have not failed; bounties take turns; Releases go first; `CRANK_MOST` (24)
+transactions a pass (M4: forty-eight receipts that always failed used to keep an honest Release from ever being
+sent). The one payment besides fees: when a SOL Release would leave an empty winner or an empty fee vault below
+the rent of an empty account, the missing lamports go in the same transaction, counted in the budget
+(`CRANK_TOPUP=0` turns it off). The treasury's Sweep is not cranked. The backend indexes one
 cluster's market: serving mainnet bounties needs a backend of its own with `CLUSTER=mainnet-beta` (or a
 two-cluster indexer), which is part of the mainnet work.
 
@@ -2237,40 +2252,45 @@ for the loader's addresses by examples. Not proven: the entrypoint's account wal
 bytes: the bytecode prover was not run on these programs (§2.8: it exceeds this machine's memory), so both builds
 are "source proven in part, bytecode tested".
 
-### 10.11 What the page checks for itself (the red team's F5)
+### 10.11 What the page checks for itself (the red teams' F5, H1, M1, M2, L4, L5)
 
-The backend is an index, and the page must not take its word where funds move: a backend that lies could show the
-page of a hard statement, with a "canonical vault" chip, over a bounty whose statement on chain is a trivial one
-the attacker proves itself. So the page has two anchors that do not come from the backend, both in the site's own
-`config.js`: the market program and its config for each cluster (`markets`; `/api/config`'s are ignored, and a
-difference is shown), and nodes it asks directly, not through the backend's relay (`verify`). With them
-(`web/src/verify.js`):
+The backend is an index, and the page must not take its word where funds move or where a visitor decides to move
+them: a backend that lies could show the page of a hard statement, with a "canonical vault" chip, over a bounty
+whose statement on chain is a trivial one the attacker proves itself; or hand the page a program id of its own to
+build a "Cancel" for. So the page's anchors do not come from the backend. They are in the site's own `config.js`:
+per cluster the market program, its config and the $LEAN mint (`markets`), and the nodes the page asks directly,
+not through the backend's relay (`verify`, `verifyMin`). With them (`web/src/verify.js`):
 
-* **Before the bounty page shows anything as "on chain"** it reads the bounty's account itself: it must be owned by
-  the pinned program, decode as a bounty, and be under the pinned config; its kind, sponsor, program id, build
-  hash, statement hash and environment hash must be the ones the backend showed. The page displays the four hashes
-  **as read from the account**, in full, and says through which node it read them. On any difference it shows what
-  differs, in place of the fund form.
-* **"Canonical" is the page's own conclusion**: the address is recomputed from the account's own kind and four
-  hashes (`canonicalBounty`) and the chip is shown only if it is this address. In lists the chip appears once the
-  page has read the accounts (one `getMultipleAccounts`); the backend's flag alone never shows it.
-* **The statement shown is the statement funded**: each file's text hashes to its line of the package's manifest,
-  the manifest to the statement hash on chain, and `program.so` to the build hash on chain; else no fund form. For
-  a standard slot (§3.12) `verifiedSlot` recomputes the statement hash from the descriptor, the standard's own
-  text of the statement, and requires the descriptor's program and code hash to be the bounty's: on a difference
-  there is no slot label. (The backend of this branch serves statement packages, not descriptors; the function is
-  for the page of branch `export-proofs`, and is tested here.)
-* **Contribute is built only from that read**, made again when the button is pressed (`fundInstruction`): the
-  pinned market, the bounty's address, the config and vault of the account. If the account is not what the page
-  showed, is not OPEN, or the node cannot be reached, nothing is built: the check fails closed.
+* **The read.** Every configured node is asked; at least two must answer on mainnet (devnet may allow one, and the
+  page then says so), and all that answer must give the same owner and bytes, else nothing is built (L5).
+* **Every transaction the site builds** (Contribute, Cancel, Refund and the close, Release, RefundContribution,
+  Submit, Post and the canonical Post) is built by one function of `verify.js` from that read and the pins alone:
+  program, config, mint, sponsor, winner, vault and token accounts are the pinned ones or the account's; what the
+  backend showed is only compared, and a difference refuses the transaction (H1). The page pays the rent of a token
+  account only for the connected wallet itself, or for the vault of a bounty that wallet posts (L10). It builds
+  nothing for a superseded program's bounty (the crank ends those).
+* **What a contributor reads is the account's**: the four hashes in full, the expiry, the grace and the veto
+  window are printed from the read, and a difference from the backend's refuses the funding (M1).
+* **"Canonical" is the page's own conclusion**: the address is recomputed from the account's kind and four hashes
+  and the config's base; in lists the chip appears once the page has read the accounts.
+* **The statement shown is the statement funded, and comes first** (M2): the file tabs lead, `Bounty.lean` in
+  front, each file's text hashing to its line of the package's manifest, the manifest to the statement hash on
+  chain, `program.so` to the build hash; the title is the package's own `bounty.json`. The kernel's print, the
+  flags, the kind and the sanity results are called "signed by the checker" only when the preflight record's
+  signature verifies against the checker key of the config on chain and the record names this statement hash;
+  otherwise they are labelled as not checked by the page. For a standard slot (§3.12) `verifiedSlot` recomputes
+  the statement hash from the descriptor; on a difference there is no slot label (the backend of this branch
+  serves packages, not descriptors: the function is for the page of branch `export-proofs`).
+* **A payee is checked before Submit** as the program checks it: a $LEAN payee must be a wallet (an account the
+  System program owns, or none yet), a SOL payee not the bounty, its sponsor or its fee vault (L4).
 
-What this does not cover: the kernel's print and the flags on the page are the checker's signed preflight record as
-the backend passes it on (the page does not verify that signature); Submit, Release and the refunds are built from
-the backend's view, where the worst a lie does is a transaction that fails or a commitment that wins nothing; and
-`config.js` and the page's script come from the site's host, which is trusted for all of this. A public node may
-refuse a browser: `verify` takes several, tried in order. Tests: `web/test/verify.mjs` (26: a look-alike page, a
-false canonical flag, a clone of the market program, another config, files changed or left out, a wrong slot, an
-unreachable node).
+Not covered: titles in the lists (the bounty's own page labels them); the environment hash at Post, which the
+sponsor's page takes from the backend's list (a lie there makes the sponsor's own bounty unusable and
+cancellable, no loss to others); and `config.js` and the page's script themselves, which come from the site's
+host. Public nodes may refuse a browser or limit it: the two mainnet nodes in `config.js` are public ones and the
+owner should replace them with his own before mainnet. Tests: `web/test/verify.mjs` (94: a lying backend against
+each instruction the site builds, lying and silent nodes, the second red team's A1 to A5, B1, B2, C1, D1 with the
+opposite outcome).
 
 ### 10.12 What a config change can do, and the floor of `delay` (the second red team's H2)
 
