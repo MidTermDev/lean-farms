@@ -355,7 +355,8 @@ deleted; the assignment, which then changes nothing, still proves the address. -
 
 /-- The common part of Post: the sponsor signed; the config is this program's; the bounty is a writable,
 uninitialized account of this program of 464 bytes holding its rent, which signed, or else is the canonical
-account of the statement and is made here; `now < expiry ≤ now + 2 years`, or for a canonical bounty `expiry = now + term`.
+account of the statement and is made here; neither the sponsor nor the bounty is the config's fee vault, and the sponsor is not
+the $LEAN mint; `now < expiry ≤ now + 2 years`, or for a canonical bounty `expiry = now + term`.
 Writes the bounty's record (the $LEAN fields are written by `postLean`). -/
 @[noinline] def postCommon (sponsor bounty config sysProg : AccountView) (progId ixPtr : Ptr) (now : UInt64) :
     SolanaM Unit := do
@@ -372,6 +373,10 @@ Writes the bounty's record (the $LEAN fields are written by `postLean`). -/
   SolanaM.require ((← AccountView.dataLen bounty) == bountySize) Err.invalidAccountData
   SolanaM.require ((← AccountView.readDataU64 bounty 0) == 0) Err.accountAlreadyInitialized
   SolanaM.require ((← AccountView.lamports bounty) >= bountyRent) Err.insufficientFunds
+  -- (so that Release and Refund never see one account twice: they name the sponsor beside the fee vault or the mint)
+  requireNotKey sponsor (c + cFeeVault) E.wrongAccount
+  requireNotKey sponsor (c + cLeanMint) E.wrongAccount
+  requireNotKey bounty (c + cFeeVault) E.wrongAccount
   let kind ← loadU8 ixPtr 1
   SolanaM.require (kind <= 1) E.badKind
   let term ← loadU64 c cTerm

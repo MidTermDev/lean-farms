@@ -628,6 +628,35 @@ fn canonical_tests(r: &mut Report, c: &mut Chain) {
     let res = c.send(&[post_canonical_sol_ix(c, &stranger.pubkey(), &m.config, &h)], &[&stranger]);
     r.check("canonical: and is posted again for its own, by anyone", res.is_ok() && c.key_at(&addr, 48) == stranger.pubkey() && state(c, &addr) == 1 && c.u64_at(&addr, 176) == rent(BOUNTY), format!("{res:?}"));
     r.refused("canonical: but not twice", c.send(&[post_canonical_sol_ix(c, &griefer.pubkey(), &m.config, &h)], &[&griefer]), "AccountAlreadyInitialized");
+    // an admin that names a statement's canonical address as the fee vault cannot make that vault unpayable (Release
+    // names the bounty and the fee vault): the Post is refused; so is a sponsor that is the fee vault or the mint
+    {
+        let h3: [[u8; 32]; 4] = [[9; 32], [8; 32], [7; 32], [6; 32]];
+        let (trap, _) = canonical(c, &m.config, 0, &h3);
+        let ix = set_config_ix(c, &m.admin.pubkey(), &m.config, &m.admin.pubkey(), &m.checker.pubkey(), &trap, DELAY, GRACE);
+        c.send(&[ix], &[&m.admin]).unwrap();
+        let w = c.wallet();
+        r.refused("Post canonical: at an address the config names as its fee vault", c.send(&[c.transfer(&w.pubkey(), &trap, rent(BOUNTY)), post_canonical_sol_ix(c, &w.pubkey(), &m.config, &h3)], &[&w]), &custom(7));
+        let fv = Keypair::new();
+        c.fund(&fv.pubkey(), 10 * SOL);
+        let ix = set_config_ix(c, &m.admin.pubkey(), &m.config, &m.admin.pubkey(), &m.checker.pubkey(), &fv.pubkey(), DELAY, GRACE);
+        c.send(&[ix], &[&m.admin]).unwrap();
+        let kp = Keypair::new();
+        let ixs = [c.create_account(&fv.pubkey(), &kp.pubkey(), BOUNTY, &c.market), post_sol_ix(c, &fv.pubkey(), &kp.pubkey(), &m.config, c.now() + DAY)];
+        r.refused("Post: a sponsor that is the config's fee vault", c.send(&ixs, &[&fv, &kp]), &custom(7));
+        // (a mint whose key signs: the test mint's image under a keypair's address)
+        let mk = Keypair::new();
+        let img = c.account(&m.mint);
+        c.svm.set_account(mk.pubkey(), img).unwrap();
+        let admin2 = c.wallet();
+        let cfg2 = make_config(c, &admin2, &m.checker.pubkey(), &m.fee_vault, &mk.pubkey()).unwrap().pubkey();
+        let kp = Keypair::new();
+        let p = c.payer.pubkey();
+        let ixs = [c.create_account(&p, &kp.pubkey(), BOUNTY, &c.market), post_sol_ix(c, &mk.pubkey(), &kp.pubkey(), &cfg2, c.now() + DAY)];
+        r.refused("Post: a sponsor that is the $LEAN mint", c.send(&ixs, &[&mk, &kp]), &custom(7));
+        let ix = set_config_ix(c, &m.admin.pubkey(), &m.config, &m.admin.pubkey(), &m.checker.pubkey(), &m.fee_vault, DELAY, GRACE);
+        c.send(&[ix], &[&m.admin]).unwrap();
+    }
     // different kind, config or hashes: different addresses
     let m2 = market(c, None);
     let mut h2 = h;
