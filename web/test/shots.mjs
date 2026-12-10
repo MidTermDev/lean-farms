@@ -146,6 +146,35 @@ for (const vp of ["desktop", "mobile"]) {
   await tab.waitForSelector("#subInfo .msg.ok", { timeout: 30000 }).catch(() => {});
   await shot(tab, `submit-revealed-${vp}`, false);
   check(`${vp}: commit then reveal: the archive is uploaded against its on-chain commitment`, /Revealed as #\d+/.test(await tab.locator("#subInfo").textContent()));
+  // fund a vault (DESIGN.md §10): an amount, one transaction with the receipt's account; the page then shows the
+  // wallet's receipt, the contributors and what happens at the end (the second pass tops the same receipt up)
+  await tab.goto(`${page0}/bounties/${B.counter}`); await tab.waitForTimeout(1200);
+  const before = Number((await tab.locator(".reward .big").textContent()).trim());
+  const terms = await tab.locator(".side .panel").first().textContent();
+  check(`${vp}: the vault says what funding means: no withdrawal before the end, the checker's verdict, the veto window, the refund`, /cannot be withdrawn before the bounty ends/.test(terms) && /checker signs a verdict/.test(terms) && /veto window/.test(terms) && /exactly what you put in/.test(terms)
+    && !/\b(safe|audited|risk free|risk-free|guaranteed)\b/i.test(terms), terms.slice(0, 300));
+  await tab.fill("#fundAmt", "0.25");
+  await tab.click("#fundGo");
+  await tab.waitForSelector("[data-receipt], .side .msg b", { timeout: 20000 }).catch(() => {});
+  await tab.waitForTimeout(2500); await tab.reload(); await tab.waitForTimeout(1500);
+  await shot(tab, `funded-${vp}`);
+  const side = await tab.locator(".side .panel").first().textContent(), after = Number((await tab.locator(".reward .big").textContent()).trim());
+  check(`${vp}: funding adds to the vault and shows the wallet's receipt and the contributor count`, Math.abs(after - before - 0.25) < 1e-9 && new RegExp(`You put in\\s*${vp === "desktop" ? "0.25" : "0.5"} SOL`).test(side) && /1 contributor\b/.test(side), `${before} → ${after}: ${side.slice(0, 400)}`);
+  // open a statement's canonical vault: the same package flow, the vault's address derived from the statement
+  await tab.goto(`${page0}/bounties/post`); await tab.waitForTimeout(800);
+  const pkg2 = pkgTar({ ...toyStatement(), "README.md": `# Addition is associative (${vp})\n\nFor all natural numbers.\n`, "Bounty.lean": `namespace Bounty\n\n-- ${vp}\ndef Target : Prop := ∀ a b c : Nat, a + b + c = a + (b + c)\n\nend Bounty\n` });
+  await tab.setInputFiles("#pkgFile", { name: "statement.tar.gz", mimeType: "application/gzip", buffer: pkg2 });
+  await tab.waitForSelector("#terms:not([hidden])", { timeout: 20000 }).catch(() => {});
+  await tab.click('#tVault button[data-v="canonical"]');
+  await tab.fill("#tAmount", "0.75");
+  await tab.waitForTimeout(600);
+  await shot(tab, `post-canonical-${vp}`);
+  check(`${vp}: a canonical vault has no expiry to choose and says so`, !(await tab.locator("#tExpiryField").isVisible()) && /not yours to choose/.test(await tab.locator("#tFacts").textContent()) && /Open the vault/.test(await tab.locator("#postGo").textContent()));
+  await tab.click("#postGo");
+  await tab.waitForURL(/\/bounties\/[1-9A-HJ-NP-Za-km-z]{32,44}$/, { timeout: 20000 }).catch(() => {});
+  await tab.waitForTimeout(2500); await tab.reload(); await tab.waitForTimeout(1500);
+  await shot(tab, `canonical-${vp}`);
+  check(`${vp}: the canonical vault is open at its derived address, 0.75 SOL, marked canonical`, (await tab.locator(".reward .big").textContent()).trim() === "0.75" && /canonical vault/.test(await tab.locator(".bhead").textContent()));
   await ctx.close();
 }
 
