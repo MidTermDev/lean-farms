@@ -150,7 +150,7 @@ node checker/test/api.mjs      # the checker's two processes against a mock back
 node checker/test/bind.mjs     # the binding program on real and crafted exports: every attack of DESIGN.md §3.12 refused (no Docker, no Lean)
 node checker/test/elf.mjs      # the strict decoder of a program's bytes against Agave's own loader (solana-sbpf), on real and mutated files
 node checker/test/data.mjs     # the data-only path through the sandbox, both kernels and the signer (--farm DIR: the farm's seven exports)
-node checker/test/refuse.mjs   # attack files through the binding program and both kernels in the sandbox: which layer refuses each (--real: the checker's own limits)
+node checker/test/attacks.mjs   # attack files through the binding program and both kernels in the sandbox: which layer refuses each (--real: the checker's own limits)
 node web/test/data.mjs         # the app's forms for a standard slot and an export upload, in a headless browser
 node server/test/data.mjs      # the backend's side of it: descriptors, export uploads, bounds, the directory
 checker/test/isolation.sh      # what the sandbox blocks

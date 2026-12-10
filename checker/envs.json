@@ -15,7 +15,7 @@
  {
   "name": "lean-4.36.0-kit-0.2.0-nanoda-0.4.33",
   "image": "ghcr.io/midtermdev/lean-proof-env:lean-4.36.0-kit-0.2.0-nanoda-0.4.33",
-  "digest": "sha256:fa69632e1d5ddc95bda97913c596fb7d4008fabe2654afee07748609b323e394",
+  "digest": "sha256:1e744e3eb0a3292222b2d34613924821c3e2d9fbbd59ce7adea05e3ebafc60df",
   "digest_kind": "local image id (checker/env/lean-4.36.0-kit-0.2.0-nanoda-0.4.33/local.sh on the devnet checker host: the first environment's image with nanoda_bin replaced); not deployed; replaced by the registry digest once CI builds the Dockerfile",
   "data": true,
   "contents": {

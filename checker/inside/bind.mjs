@@ -254,19 +254,19 @@ export async function read(path, { norm = null, maxBytes = LIMITS.bytes, maxLine
     if (kind === 'inductive') {
       if (!keysAre(d, ['ctors', 'recs', 'types']) || ![d.ctors, d.recs, d.types].every((a) => Array.isArray(a) && a.length <= 4096) || !d.types.length) refuse('inductive: {types, ctors, recs}');
       const part = (keys, x, what) => { if (!keysAre(x, keys)) refuse(`${what}: {${keys.join(', ')}}`); realName(x.name, what); ex(x.type, what); if (loose(x.type)) refuse(`${what}: a type with a loose bound variable`); safeDecl(x, what); return levelParams(x.levelParams, what); };
-      const block = [];
+      const block = [], group = { types: [], ctors: [], recs: [] };
       const types = d.types.map((x) => {
         const lps = part(['all', 'ctors', 'isRec', 'isReflexive', 'isUnsafe', 'levelParams', 'name', 'numIndices', 'numNested', 'numParams', 'type'], x, 'inductive type');
         const all = nameList(x.all, 'all'), ctors = nameList(x.ctors, 'ctors'); all.forEach(use); ctors.forEach(use);
         [x.numIndices, x.numNested, x.numParams].forEach((n) => num(n, 'inductive type')); bool(x.isRec, 'isRec'); bool(x.isReflexive, 'isReflexive');
-        block.push({ kind: 'induct', name: x.name, lps, type: x.type, members: [...all, ...ctors],
+        block.push({ kind: 'induct', name: x.name, lps, type: x.type, members: [...all, ...ctors], group, m: { numParams: x.numParams, numIndices: x.numIndices, numNested: x.numNested, isRec: x.isRec, isReflexive: x.isReflexive, ctors },
           hash: declHash(['induct', N(x.name), hNames(lps), H(x.type), x.numParams, x.numIndices, hNames(all), hNames(ctors), x.numNested, x.isRec, x.isReflexive]) });
         return `{"all":[${all.join(',')}],"ctors":[${ctors.join(',')}],"isRec":${x.isRec},"isReflexive":${x.isReflexive},"isUnsafe":false,"levelParams":[${lps.join(',')}],"name":${x.name},"numIndices":${x.numIndices},"numNested":${x.numNested},"numParams":${x.numParams},"type":${x.type}}`;
       });
       const ctors = d.ctors.map((x) => {
         const lps = part(['cidx', 'induct', 'isUnsafe', 'levelParams', 'name', 'numFields', 'numParams', 'type'], x, 'constructor');
         realName(x.induct, 'induct'); use(x.induct); [x.cidx, x.numFields, x.numParams].forEach((n) => num(n, 'constructor'));
-        block.push({ kind: 'ctor', name: x.name, lps, type: x.type, members: [x.induct], hash: declHash(['ctor', N(x.name), hNames(lps), H(x.type), N(x.induct), x.cidx, x.numParams, x.numFields]) });
+        block.push({ kind: 'ctor', name: x.name, lps, type: x.type, members: [x.induct], group, m: { induct: x.induct, cidx: x.cidx, numParams: x.numParams, numFields: x.numFields }, hash: declHash(['ctor', N(x.name), hNames(lps), H(x.type), N(x.induct), x.cidx, x.numParams, x.numFields]) });
         return `{"cidx":${x.cidx},"induct":${x.induct},"isUnsafe":false,"levelParams":[${lps.join(',')}],"name":${x.name},"numFields":${x.numFields},"numParams":${x.numParams},"type":${x.type}}`;
       });
       const recs = d.recs.map((x) => {
@@ -280,7 +280,7 @@ export async function read(path, { norm = null, maxBytes = LIMITS.bytes, maxLine
           realName(r.ctor, 'rule'); use(r.ctor); num(r.nfields, 'rule'); ex(r.rhs, 'rule'); if (loose(r.rhs)) refuse('rule: a loose bound variable'); rhs.push(r.rhs);
           return [`{"ctor":${r.ctor},"nfields":${r.nfields},"rhs":${r.rhs}}`, [N(r.ctor), r.nfields, H(r.rhs)]];
         });
-        block.push({ kind: 'rec', name: x.name, lps, type: x.type, rhs, members: [...all, ...x.rules.map((r) => r.ctor)],
+        block.push({ kind: 'rec', name: x.name, lps, type: x.type, rhs, members: [...all, ...x.rules.map((r) => r.ctor)], group, m: { numParams: x.numParams, numIndices: x.numIndices, numMotives: x.numMotives, numMinors: x.numMinors, k: x.k, rules: x.rules.map((r) => [r.ctor, r.nfields]) },
           hash: declHash(['rec', N(x.name), hNames(lps), H(x.type), hNames(all), x.numParams, x.numIndices, x.numMotives, x.numMinors, x.k, rules.map((r) => r[1])]) });
         return `{"all":[${all.join(',')}],"isUnsafe":false,"k":${x.k},"levelParams":[${lps.join(',')}],"name":${x.name},"numIndices":${x.numIndices},"numMinors":${x.numMinors},"numMotives":${x.numMotives},"numParams":${x.numParams},"rules":[${rules.map((r) => r[0]).join(',')}],"type":${x.type}}`;
       });
@@ -293,6 +293,7 @@ export async function read(path, { norm = null, maxBytes = LIMITS.bytes, maxLine
       for (const x of d.types) if (!same(x.all, B) || !same(x.ctors, d.ctors.filter((c) => c.induct === x.name).map((c) => c.name))) refuse(`an inductive block that is not self-contained: ${show(x.name)}`);
       for (const c of d.ctors) if (!B.includes(c.induct)) refuse(`a constructor of a type outside its block: ${show(c.name)}`);
       for (const r of d.recs) if (!same(r.all, B)) refuse(`a recursor of types outside its block: ${show(r.name)}`);
+      for (const m of block) group[m.kind === 'induct' ? 'types' : m.kind === 'ctor' ? 'ctors' : 'recs'].push(m);
       block.forEach(declare); inOrder();
       return emit(`{"inductive":{"ctors":[${ctors.join(',')}],"recs":[${recs.join(',')}],"types":[${types.join(',')}]}}`);
     }
@@ -369,6 +370,89 @@ function expressionsOnce(x) {
   idx.sort((a, b) => h.compare(h, 32 * b, 32 * b + 32, 32 * a, 32 * a + 32));
   for (let i = 1; i < n; i++) if (h.compare(h, 32 * idx[i], 32 * idx[i] + 32, 32 * idx[i - 1], 32 * idx[i - 1] + 32) === 0) refuse(`an expression written twice (records ${Math.min(idx[i], idx[i - 1])} and ${Math.max(idx[i], idx[i - 1])})`);
 }
+/** What a declaration's record says about it beyond its terms, recomputed (DESIGN.md §3.12, rule 14). A kernel
+ * checks a declaration it builds from the record's terms; several fields of the record it never reads, or reads in
+ * one kernel and not the other (Lean's replay regenerates an inductive type's flags; nanoda checks some of them).
+ * A record whose fields are not what the terms give is refused here, whatever a kernel would say. Recomputed, as
+ * Lean computes them, syntactically:
+ *   a definition's, theorem's or opaque constant's block list: it holds the declaration's own name;
+ *   an inductive type: numIndices (its binders less numParams), isRec (a constructor field mentions a type of the
+ *     block), isReflexive (a constructor binder is a function type that mentions one), numNested (0: a block
+ *     with a nested occurrence is refused, its auxiliary types are not rebuilt here), one list of universe
+ *     parameters and one numParams through the block;
+ *   a constructor: its type's place in the list (cidx), numParams, numFields (its binders less numParams);
+ *   a recursor: named `T.rec` for a type T of the block, T's numParams and numIndices, one motive a type, one minor
+ *     premise a constructor, a rule a constructor of T in order with its numFields, and k (one type, in Prop, one
+ *     constructor, no fields).
+ * A recursor's type and rules' right-hand sides are terms: both kernels rebuild and compare them.
+ * NOT recomputable from the terms, and left as the file gives them: a definition's reducibility hint (`abbrev`,
+ * `opaque`, `regular h`: Lean sets the height from the definition as written, before recursion is compiled away;
+ * 10,069 of the pinned environment's definitions carry another height than their kernel term gives) and the other
+ * names of a definition's block list. Both steer unfolding or record how a declaration was written; no kernel's
+ * answer about a term's type depends on them.
+ * `trusted(d)`: declarations of the pinned tables are not looked at (rule 8 holds them to the table).
+ * Returns null, or what is wrong. */
+export function metadata(x, d) {
+  const [kind, a, b] = x.exprs.c, nm = (i) => x.show(i);
+  const binders = (e) => { const doms = []; while (kind[e] === K.forallE) { doms.push(a[e]); e = b[e]; } return { doms, end: e }; };
+  const mentions = (root, set) => {
+    const seen = new Set(), stack = [root];
+    while (stack.length) {
+      const i = stack.pop(); if (seen.has(i)) continue; seen.add(i);
+      switch (kind[i]) { case K.const: if (set.has(a[i])) return true; break; case K.app: case K.lam: case K.forallE: stack.push(a[i], b[i]); break; case K.letE: stack.push(a[i], b[i], x.lits.get(i)); break; case K.proj: stack.push(b[i]); break; default: }
+    }
+    return false;
+  };
+  // a block type inside an argument of an application of something that is not a block type: a nested occurrence
+  const nested = (root, set) => {
+    const seen = new Set(), stack = [root];
+    while (stack.length) {
+      const i = stack.pop(); if (seen.has(i)) continue; seen.add(i);
+      if (kind[i] === K.app) {
+        const args = []; let f = i; while (kind[f] === K.app) { args.push(b[f]); f = a[f]; }
+        if (!(kind[f] === K.const && set.has(a[f])) && args.some((y) => mentions(y, set))) return true;
+        stack.push(f, ...args);
+      } else if (kind[i] === K.lam || kind[i] === K.forallE) stack.push(a[i], b[i]); else if (kind[i] === K.letE) stack.push(a[i], b[i], x.lits.get(i)); else if (kind[i] === K.proj) stack.push(b[i]);
+    }
+    return false;
+  };
+  // the block a definition, a theorem or an opaque constant names always holds its own name (the rest of that
+  // list, and a definition's reducibility hint, are not recomputable from the terms: see the note above)
+  if (d.all) return d.all.includes(d.name) ? null : `${nm(d.name)}: its block list does not hold its own name`;
+  if (!d.group) return null;
+  const g = d.group, T = new Set(g.types.map((t) => t.name)), same = (p, q) => p.length === q.length && p.every((v, i) => v === q[i]);
+  const ctorsOf = (t) => g.ctors.filter((c) => c.m.induct === t.name);
+  if (d.kind === 'induct') {
+    const { doms } = binders(d.type), cs = ctorsOf(d);
+    if (d.m.numParams !== g.types[0].m.numParams || !same(d.lps, g.types[0].lps)) return `${nm(d.name)}: the types of one block do not share their parameters`;
+    if (doms.length - d.m.numParams !== d.m.numIndices) return `${nm(d.name)}: declared with ${d.m.numIndices} indices, its type has ${doms.length - d.m.numParams}`;
+    let rec = false, refl = false, nest = false;
+    for (const c of g.ctors) { const bs = binders(c.type).doms; for (let i = 0; i < bs.length; i++) { const dom = bs[i]; if (!mentions(dom, T)) continue; if (i >= c.m.numParams) rec = true; if (kind[dom] === K.forallE) refl = true; if (nested(dom, T)) nest = true; } }
+    void cs;
+    if (nest !== (d.m.numNested !== 0)) return `${nm(d.name)}: declared with ${d.m.numNested} nested occurrences, its constructors say otherwise`;
+    if (nest) return `${nm(d.name)}: a block with a nested occurrence of its types (its auxiliary types are not rebuilt here: such a type is taken only from the pinned environment)`;
+    if (d.m.isRec !== rec) return `${nm(d.name)}: declared ${d.m.isRec ? '' : 'not '}recursive, its constructors say otherwise`;
+    if (d.m.isReflexive !== refl) return `${nm(d.name)}: declared ${d.m.isReflexive ? '' : 'not '}reflexive, its constructors say otherwise`;
+    return null;
+  }
+  if (d.kind === 'ctor') {
+    const t = g.types.find((y) => y.name === d.m.induct), n = binders(d.type).doms.length;
+    if (!same(d.lps, t.lps)) return `${nm(d.name)}: other universe parameters than its type`;
+    if (d.m.numParams !== t.m.numParams || d.m.numFields !== n - t.m.numParams) return `${nm(d.name)}: declared with ${d.m.numParams} parameters and ${d.m.numFields} fields, its type has ${n} binders and ${nm(t.name)} ${t.m.numParams} parameters`;
+    if (t.m.ctors[d.m.cidx] !== d.name) return `${nm(d.name)}: declared as constructor ${d.m.cidx}, which it is not in its type's list`;
+    return null;
+  }
+  // a recursor
+  if (g.types.some((t) => t.m.numNested !== 0)) return null; // (refused at its type)
+  const t = g.types.find((y) => key(sha(TAG.str, x.names.hash(y.name), Buffer.from('rec'))) === key(x.names.hash(d.name)));
+  if (!t) return `${nm(d.name)}: a recursor that is not T.rec for a type T of its block`;
+  const cs = ctorsOf(t), end = binders(t.type).end, total = g.ctors.length;
+  const k = g.types.length === 1 && kind[end] === K.sort && a[end] === 0 && cs.length === 1 && cs[0].m.numFields === 0;
+  if (d.m.numParams !== t.m.numParams || d.m.numIndices !== t.m.numIndices || d.m.numMotives !== g.types.length || d.m.numMinors !== total) return `${nm(d.name)}: its counts of parameters, indices, motives or minor premises are not its block's`;
+  if (!same(d.m.rules.map((r) => r[0]), t.m.ctors) || d.m.rules.some((r, i) => r[1] !== cs.find((c) => c.name === t.m.ctors[i])?.m.numFields)) return `${nm(d.name)}: its rules are not one a constructor of ${nm(t.name)}, in order, with that constructor's fields`;
+  if (d.m.k !== k) return `${nm(d.name)}: declared ${d.m.k ? 'with' : 'without'} K, which its type ${k ? 'has' : 'does not have'}`;
+  return null;
+}
 /** The table of one of our own exports. With `base`, only what `base` lacks; what both have must agree. */
 export function tableOf(x, base = null) {
   closed(x);
@@ -403,6 +487,9 @@ function fileRules(x, tables) {
     if (known) continue;
     if (d.kind === 'quot') refuse(`a quotient declaration that is not the pinned one: ${x.show(d.name)}`);
     if (special.has(k)) refuse(`declares ${x.show(d.name)}, a name a kernel gives a meaning of its own, which the pinned environment does not declare`);
+    // what the record says about the declaration beyond its terms is what the terms give (rule 14)
+    const wrong = metadata(x, d);
+    if (wrong) refuse(`a record that misdescribes its declaration: ${wrong}`);
     strangers++;
   }
   return strangers;

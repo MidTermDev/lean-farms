@@ -1,4 +1,4 @@
-// Crafting exports for the refusal tests (test/refuse.mjs): an export read into records that name each other by
+// Crafting exports for the refusal tests (test/attacks.mjs): an export read into records that name each other by
 // position in arrays, edited freely (a name changed in place changes it everywhere it is used; new names, levels
 // and expressions are appended in any order), and written out again the way the exporter writes: every record
 // just before its first use, with dense indices. What comes out is well formed unless an edit made it otherwise on

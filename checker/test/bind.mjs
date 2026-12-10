@@ -132,6 +132,28 @@ await crafted('an inductive type whose constructor list names a record that is n
 await crafted('a constructor that names a type of another block', /a constructor of a type outside its block|not self-contained/, (E) => { E.block('DemoSem.Adapter').ctors[0].induct = E.idx('Nat'); });
 await crafted('a recursor that lists types outside its block', /a recursor of types outside its block|is not the pinned/, (E) => { const b = E.block('DemoSem.Adapter'); if (!b.recs.length) throw new Error('no recursor in the fixture'); b.recs[0].all = [E.idx('Nat')]; });
 
+// a record that misdescribes its declaration (rule 14): on the proof with types of its own (fixtures/src/Cases/OwnTypes)
+{
+  const own = gunzipSync(readFileSync(fixture('case-OwnTypes')));
+  ok('honest: a proof that declares a structure and a recursive type of its own binds', (await bind(file(edit(() => {}, own)))).ok);
+  const mis = async (name, why, fn) => refused(name, file(edit(fn, own)), why);
+  const T = (E) => E.block('Demo.Tree'), type = (E) => T(E).types[0], ctor = (E, n) => T(E).ctors.find((c) => c.name === E.idx(n)), rec = (E) => T(E).recs[0];
+  await mis('a type declared reflexive that is not (neither kernel reads the flag)', /misdescribes its declaration: Demo\.Tree: declared reflexive/, (E) => { type(E).isReflexive = true; });
+  await mis('a recursive type declared not recursive', /Demo\.Tree: declared not recursive/, (E) => { type(E).isRec = false; });
+  await mis('a type declared with an index it does not have', /declared with 1 indices, its type has 0/, (E) => { type(E).numIndices = 1; });
+  await mis('a type declared with a nested occurrence it does not have', /declared with 1 nested occurrences/, (E) => { type(E).numNested = 1; });
+  await mis('a type declared with a parameter it does not have', /indices|parameters/, (E) => { type(E).numParams = 1; });
+  await mis('a constructor declared with a field more', /Demo\.Tree\.node: declared with 0 parameters and 3 fields/, (E) => { ctor(E, 'Demo.Tree.node').numFields = 3; });
+  await mis('two constructors with their indices exchanged', /declared as constructor 1, which it is not/, (E) => { ctor(E, 'Demo.Tree.leaf').cidx = 1; ctor(E, 'Demo.Tree.node').cidx = 0; });
+  await mis('a recursor declared with K', /Demo\.Tree\.rec: declared with K/, (E) => { rec(E).k = true; });
+  await mis('a recursor with a motive more', /counts of parameters, indices, motives or minor premises/, (E) => { rec(E).numMotives = 2; });
+  await mis('a recursor with a minor premise more', /counts of parameters/, (E) => { rec(E).numMinors = 3; });
+  await mis('a recursor rule with a field more', /its rules are not one a constructor/, (E) => { rec(E).rules[1].nfields = 3; });
+  await mis('a recursor with a rule left out', /its rules are not one a constructor/, (E) => { rec(E).rules.pop(); });
+  await mis('a recursor under another name than T.rec', /not T\.rec for a type T of its block|used before it is declared: Demo\.Tree\.rec/, (E) => { rec(E).name = E.name('Demo.Tree.recOn2'); });
+  await mis('a constructor with other universe parameters than its type', /other universe parameters than its type|do not share/, (E) => { ctor(E, 'Demo.Tree.leaf').levelParams = [E.name('u')]; });
+  await mis('a definition whose block list does not hold its own name', /its block list does not hold its own name/, (E) => { E.decl('def', 'Demo.Tree.size').all = [E.idx('Nat.add')]; });
+}
 // unsafe, partial, opaque, quotients, names a kernel treats specially
 await crafted('an unsafe definition', /not safe \(unsafe\)/, (E) => { E.decl('def', 'Demo.adapter').safety = 'unsafe'; });
 await crafted('a partial definition', /not safe \(partial\)/, (E) => { E.decl('def', 'Demo.adapter').safety = 'partial'; });
@@ -146,7 +168,7 @@ await crafted('the adapter made opaque', /the adapter depends on an opaque const
 await crafted('no Solution.target', /no declaration Solution\.target/, (E) => E.drop('thm', 'Solution.target'));
 await crafted('Solution.target as a definition', /Solution\.target is not a theorem/, (E) => { const t = E.take('thm', 'Solution.target'); E.add({ def: { all: t.all, hints: 'abbrev', levelParams: [], name: t.name, safety: 'safe', type: t.type, value: t.value } }); });
 await crafted('Solution.target as an opaque constant', /Solution\.target is not a theorem/, (E) => { const t = E.take('thm', 'Solution.target'); E.add({ opaque: { all: t.all, isUnsafe: false, levelParams: [], name: t.name, type: t.type, value: t.value } }); });
-await crafted('the theorem under a one-component name «Solution.target»', /no declaration Solution\.target/, (E) => { thm(E).name = E.name(['Solution.target']); });
+await crafted('the theorem under a one-component name «Solution.target»', /no declaration Solution\.target/, (E) => { const t = thm(E); t.name = E.name(['Solution.target']); t.all = [t.name]; });
 await crafted('a theorem of another proposition (True) under the name', /not a slot applied|not a slot of the standard/, (E) => { const t = thm(E); t.type = E.expr({ const: { name: E.name('True'), us: [] } }); });
 await crafted('Bounty.Target as an opaque constant', /Bounty\.Target is not a definition/, (E) => { const l = E.line('Bounty.Target'), d = l.def; delete l.def; l.opaque = { all: d.all, isUnsafe: false, levelParams: [], name: d.name, type: d.type, value: d.value }; });
 await crafted('Bounty.Target with a universe parameter', /Bounty\.Target is not a definition without universe parameters/, (E) => { target(E).levelParams = [E.name('u')]; });

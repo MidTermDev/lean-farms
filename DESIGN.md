@@ -892,7 +892,7 @@ for the checker (devnet beta: checking is by invitation)" until the checker has 
 *Built 2026-12-09 and revised 2026-12-10 after an independent review, on branch `export-proofs`; not deployed.
 `checker/inside/bind.mjs` (the binding program), `checker/elf.mjs` (the strict decoder), `checker/inside/data.sh`,
 `checker/data.mjs`, `checker/sign.mjs` (`preflightData`, `checkData`), `web/src/standard.js`, `server/index.mjs`,
-`scripts/lf-prove.mjs`; tests `checker/test/bind.mjs`, `elf.mjs`, `refuse.mjs`, `data.mjs`, `server/test/data.mjs`,
+`scripts/lf-prove.mjs`; tests `checker/test/bind.mjs`, `elf.mjs`, `attacks.mjs`, `data.mjs`, `server/test/data.mjs`,
 `web/test/data.mjs`.*
 
 Everywhere above, checking means building: a prover uploads Lean sources, and elaborating Lean is running code, so
@@ -1051,6 +1051,22 @@ file is read as a stream, never whole, and never with `eval` or an importer:
     expressions written so far is declared (by an earlier record, or by this one: a type and its constructors and
     recursors mention each other inside one record). nanoda checks a file in the order it is written and stops on a
     use before the declaration; Lean's replay sorts by dependency itself.
+14. A record does not misdescribe its declaration (`metadata`). A kernel checks what it builds from a record's
+    terms; several fields of a record it never reads, or one kernel reads and the other does not. For every
+    declaration that is not a pinned one (rule 8 holds those to the table), the binding program recomputes, the
+    way Lean computes them: an inductive type's `numIndices`, `isRec`, `isReflexive` and `numNested`, and one list
+    of universe parameters and one `numParams` through its block; a constructor's place in its type's list,
+    `numParams` and `numFields`; a recursor's name (`T.rec`), its four counts, its rules' constructors and field
+    counts, and `k`; and that a definition's, theorem's or opaque constant's block list holds its own name. A
+    record that says otherwise is refused. A block with a *nested* occurrence of its own types is refused too:
+    its auxiliary types are not rebuilt here, so such a type is taken only from the pinned environment. The
+    recomputation was held against all 180,635 declarations of the pinned environment's export: it agrees with
+    every record, the 55 nested blocks apart. Two things are **not** recomputable from the terms and are left as
+    the file gives them: a definition's reducibility hint (Lean sets `regular h` from the definition as written,
+    before recursion is compiled away: 10,069 of the pinned environment's definitions carry another height than
+    their kernel term gives) and the other names of a definition's block list. Both steer unfolding or record how
+    a declaration was written; no kernel's answer about a term's type depends on them, and for pinned names rule
+    8 fixes them.
 
 Rules 3, 12 and 13 exist because the two kernels' front ends differ there (found by the refusal tests, below):
 the binding program refuses those files itself, so that a verdict never rests on which reader was asked.
@@ -1118,8 +1134,10 @@ by `env_hash` on chain; the first environment stays in `envs.json` under its dig
 every environment listed, each in its own image (`useEnv`), so bounties posted with the first keep being checked
 by it, and their records stay valid as they are. New standard-slot bounties carry the new environment's hash.
 (Source-path bounties may name either.) *State of the image:* built here from the first environment's image and
-a nanoda binary compiled on this host from the pinned commit (`env/…/local.sh`; image id `sha256:fa69632e…`, in
-`envs.json` as a local id); the Dockerfile that builds it from nothing in CI is written and not yet run. Not
+a nanoda binary compiled on this host from the pinned commit (`env/…/local.sh`; image id `sha256:1e744e3e…`, in
+`envs.json` as a local id: two builds from different folders give the same binary, sha256 `b7bdb018…`, and the
+same image id); the Dockerfile that builds it from nothing in CI is written and not yet run (it needs downloads this
+machine does not have cached, and as written its digest would not be reproducible: apt from a moving mirror). Not
 deployed.
 
 **Sandboxes and limits.** Each of the three programs runs in a fresh container of §3.6 (no network, read-only
@@ -1265,18 +1283,16 @@ the checker, its key, the backend or Docker.
 * **Which second kernel is in force**: nanoda 0.4.33, in the environment marked `data`; its version is in every
   record of this path, and an image with an older one gets no verdict. The first environment's nanoda (0.4.17)
   is what source-path bounties of that environment are still checked with.
-* **Layers that stand alone** (the table below). 21 of the attack files are refused by the binding program only:
+* **Layers that stand alone** (the table below). 23 of the attack files are refused by the binding program only:
   both kernels accept them, because they are valid proofs of something else (a redefined slot, `ofBuild` or build;
   a look-alike name; `propext` redeclared with the statement as its type, which nanoda's list of axioms by name
-  lets through; the statement behind a let, a redex or a larger proposition). For those the binding program is
-  the whole defence. Three files are refused by nanoda only (a stranger's inductive type declared not recursive,
-  with an index, or with a nested occurrence it does not have): Lean's replay does not read those fields of a
-  file, it regenerates them.
-* **One file is accepted that states something false about itself**: a stranger's inductive type declared
-  `isReflexive` when it is not. Neither kernel reads that field (Lean regenerates the type's record and compares
-  constructors and recursors; nanoda checks `isRec`, `numIndices` and `numNested`, not this one), no rule of the
-  binding program depends on it, and the kernels check the proof against the type as they build it. It is kept
-  in the test as an accepted file, by name, so that a change of this is seen.
+  lets through; the statement behind a let, a redex or a larger proposition) or because the lie is in a field no
+  kernel reads (a type declared reflexive that is not; a block list without the declaration's own name). For
+  those the binding program is the whole defence.
+* **What a record says that nothing checks**: a stranger's definition's reducibility hint and the other names of
+  its block list (rule 14). A file with another height than Lean gave is accepted (kept in the suite as an
+  accepted file, by name). Neither can change what a kernel accepts as a proof; a hint can change how long a
+  kernel takes, which the limits bound.
 * *A name a kernel treats specially that is neither in the pinned environment nor on the list of rule 10.* A
   stranger could then declare it with a body of their choosing, and that kernel might compute with its built-in
   meaning. For nanoda the names were read out of its binary (`Nat` and its arithmetic, `String.ofList`,
@@ -1296,16 +1312,17 @@ the checker, its key, the backend or Docker.
   exercised on the farm's seven real exports under the test flag (each binds to its slot, one adapter hash, both
   kernels accept: `node checker/test/data.mjs --farm DIR`).
 
-**Refusals, layer by layer** (`node checker/test/refuse.mjs`: every file through the binding program, and through
-each kernel in the sandbox *on the file as it is*, so that it is known which layer stops what; a file the binding
-program passes also goes through the checker's own pipeline, whose verdict is what counts). 66 attack files and 4
-that are not attacks. No attack is accepted. 21 are refused by the binding program **only** (both kernels accept
-them); 3 by nanoda **only**; none by Lean's kernel only; 9 by the binding program and nanoda while Lean's kernel
-accepts (among them `sorry` and a new axiom: Lean's replay does not judge axioms; a stranger's quotient
-declaration; a skipped index; an `mdata` record); 15 by all three; 18 by both kernels where the binding program
-has nothing to say (a stranger's inductive block with wrong constructors or recursor rules, wrong proofs, the
-resource cases). nanoda 0.4.17, run on the inductive group as well, answers as 0.4.33 does on these files: the
-newer version matters for the cases upstream's changes name, which this suite does not reach.
+**Refusals, layer by layer** (`node checker/test/attacks.mjs`: every file through the binding program, and
+through each kernel in the sandbox *on the file as it is*, so that it is known which layer stops what; a file the
+binding program passes also goes through the checker's own pipeline, whose verdict is what counts). 69 attack
+files and 4 that are not attacks. No attack is accepted. 23 are refused by the binding program **only** (both
+kernels accept them); none by one kernel only; 12 by the binding program and nanoda while Lean's kernel accepts
+(among them `sorry` and a new axiom: Lean's replay does not judge axioms; a stranger's quotient declaration; a
+skipped index; an `mdata` record; a stranger's inductive type declared not recursive, with an index or with a
+nested occurrence it does not have); 26 by all three; 8 by both kernels where the binding program has nothing to
+say (wrong proofs, a recursor's wrong right-hand sides, the resource cases). nanoda 0.4.17, run on the inductive
+group as well, answers as 0.4.33 does on these files: the newer version matters for the cases upstream's changes
+name, which this suite does not reach.
 
 | group | file | binding program | Lean’s kernel | nanoda 0.4.33 | refused by |
 |---|---|---|---|---|---|
@@ -1356,21 +1373,24 @@ newer version matters for the cases upstream's changes name, which this suite do
 | arity | ofBuild applied to the build and to something more | refuses | reject | reject | bind, lean, nanoda |
 | arity | the slot with a universe level it does not take | refuses | reject | reject | bind, lean, nanoda |
 | inductive | NOT AN ATTACK: the honest proof with types of its own | passes | accept | accept | accepted (not an attack) |
-| inductive | a recursive type declared not recursive (isRec false) | passes | accept | reject | nanoda **only**; checker: reject |
-| inductive | a type declared with a parameter it does not have (numParams 1) | passes | reject | reject | lean, nanoda; checker: reject |
-| inductive | a type declared with an index it does not have (numIndices 1) | passes | accept | reject | nanoda **only**; checker: reject |
-| inductive | ACCEPTED, a flag no kernel reads: a type declared reflexive that is not | passes | accept | accept | accepted (not an attack) |
-| inductive | a type declared with a nested occurrence (numNested 1) | passes | accept | reject | nanoda **only**; checker: reject |
-| inductive | a constructor declared with a field more (numFields) | passes | reject | reject | lean, nanoda; checker: reject |
-| inductive | two constructors with their indices exchanged (cidx) | passes | reject | reject | lean, nanoda; checker: reject |
-| inductive | a constructor declared with a parameter (numParams 1) | passes | reject | reject | lean, nanoda; checker: reject |
-| inductive | a recursor declared to have large elimination by K (k true) | passes | reject | reject | lean, nanoda; checker: reject |
-| inductive | a recursor with a motive more (numMotives 2) | passes | reject | reject | lean, nanoda; checker: reject |
-| inductive | a recursor with a minor premise more (numMinors 3) | passes | reject | reject | lean, nanoda; checker: reject |
-| inductive | a recursor rule with a field more (nfields) | passes | reject | reject | lean, nanoda; checker: reject |
+| inductive | a recursive type declared not recursive (isRec false) | refuses | accept | reject | bind, nanoda |
+| inductive | a type declared with a parameter it does not have (numParams 1) | refuses | reject | reject | bind, lean, nanoda |
+| inductive | a type declared with an index it does not have (numIndices 1) | refuses | accept | reject | bind, nanoda |
+| inductive | a type declared reflexive that is not (a flag neither kernel reads) | refuses | accept | accept | bind **only** |
+| inductive | a type declared with the universe parameters of another (a parameter its constructors do not have) | refuses | reject | reject | bind, lean, nanoda |
+| inductive | a definition whose block list names another declaration and not itself | refuses | accept | accept | bind **only** |
+| inductive | ACCEPTED, a hint: a definition declared with another height than Lean gave it | passes | accept | accept | accepted (not an attack) |
+| inductive | a type declared with a nested occurrence (numNested 1) | refuses | accept | reject | bind, nanoda |
+| inductive | a constructor declared with a field more (numFields) | refuses | reject | reject | bind, lean, nanoda |
+| inductive | two constructors with their indices exchanged (cidx) | refuses | reject | reject | bind, lean, nanoda |
+| inductive | a constructor declared with a parameter (numParams 1) | refuses | reject | reject | bind, lean, nanoda |
+| inductive | a recursor declared to have large elimination by K (k true) | refuses | reject | reject | bind, lean, nanoda |
+| inductive | a recursor with a motive more (numMotives 2) | refuses | reject | reject | bind, lean, nanoda |
+| inductive | a recursor with a minor premise more (numMinors 3) | refuses | reject | reject | bind, lean, nanoda |
+| inductive | a recursor rule with a field more (nfields) | refuses | reject | reject | bind, lean, nanoda |
 | inductive | a recursor with its two rules' right-hand sides exchanged | passes | reject | reject | lean, nanoda; checker: reject |
-| inductive | a recursor with a rule left out | passes | reject | reject | lean, nanoda; checker: reject |
-| inductive | a recursor whose rule returns the first minor premise for every constructor (node computes as leaf) | passes | reject | reject | lean, nanoda; checker: reject |
+| inductive | a recursor with a rule left out | refuses | reject | reject | bind, lean, nanoda |
+| inductive | a recursor whose rule returns the first minor premise for every constructor (node computes as leaf) | refuses | reject | reject | bind, lean, nanoda |
 | inductive | a structure's recursor rule replaced by a constant function | passes | reject | reject | lean, nanoda; checker: reject |
 | resource | a lemma that needs the Ackermann function unfolded (ack 4 2) | passes | reject | reject | lean, nanoda; checker: reject |
 | resource | a lemma that needs 300 greatest common divisors of numbers of 26 and 39 million binary digits (time only) | passes | limit | limit | lean, nanoda; checker: reject |
@@ -1380,7 +1400,7 @@ newer version matters for the cases upstream's changes name, which this suite do
 | output | a wrong proof beside declarations named like the kernels' success lines, and a string literal of them | passes | reject | reject | lean, nanoda; checker: reject |
 | output | a definition of the wrong type named like a success line (the kernel's error names it) | passes | reject | reject | lean, nanoda; checker: reject |
 
-**Resource cases, observed** (`refuse.mjs --real`: the checker's own limits, 900 CPU seconds and 6 GB a kernel,
+**Resource cases, observed** (`attacks.mjs --real`: the checker's own limits, 900 CPU seconds and 6 GB a kernel,
 2,700 s of wall clock; files the binding program passes):
 
 | File | Lean's kernel | nanoda 0.4.33 | The checker's verdict |
@@ -1409,7 +1429,7 @@ canonical form under key order, repeated keys, number spellings and look-alike c
 another job, bounty, cluster, index, upload, market or config; an upgradeable program swapped after its proof was
 checked, whose slot turns stale and whose row falls to unproven at the next reading).
 
-**Tests.** `node checker/test/bind.mjs` (no Docker, no Lean; 104 cases): the honest export and three honest
+**Tests.** `node checker/test/bind.mjs` (no Docker, no Lean; 120 cases): the honest export and three honest
 variants bind; every attack below is refused for the reason expected. From Lean builds (`test/fixtures/src`):
 `sorry`; the statement as an axiom; `native_decide`; a slot of the same last names in another namespace; a
 one-component name that reads like the slot's; the slot inside a larger statement; `ofBuild` of the prover's own

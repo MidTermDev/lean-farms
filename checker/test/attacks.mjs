@@ -1,4 +1,4 @@
-// node test/refuse.mjs [--only WORD] [--real] [--old-nanoda] [--says]
+// node test/attacks.mjs [--only WORD] [--real] [--old-nanoda] [--says]
 // Refusal tests of the data-only path's verifier (DESIGN.md §3.12), layer by layer. Every file here is an attack or
 // a file made to cost: each must be REFUSED, and the test says which layer refuses it:
 //   bind    the binding program (inside/bind.mjs) with the stand-in standard's whole-environment table
@@ -130,10 +130,14 @@ add('inductive', 'NOT AN ATTACK: the honest proof with types of its own', own, {
 ind('a recursive type declared not recursive (isRec false)', (m) => { m.decl('Demo.Tree').d.isRec = false; });
 ind('a type declared with a parameter it does not have (numParams 1)', (m) => { m.decl('Demo.Tree').d.numParams = 1; });
 ind('a type declared with an index it does not have (numIndices 1)', (m) => { m.decl('Demo.Tree').d.numIndices = 1; });
-// (accepted, and marked so: neither kernel reads this flag of the file. Lean's replay builds the type from its
-// constructors and compares constructors and recursors, not the type's own flags; nanoda checks isRec, numIndices
-// and numNested and not this one. Nothing the binding program binds depends on it; DESIGN.md §3.12 says so.)
-ind('ACCEPTED, a flag no kernel reads: a type declared reflexive that is not', (m) => { m.decl('Demo.Tree').d.isReflexive = true; }, { harmless: true });
+// (neither kernel reads this flag of the file: Lean's replay builds the type from its constructors and compares
+// constructors and recursors, not the type's own flags; nanoda checks isRec, numIndices and numNested and not this
+// one. The binding program recomputes it, with the rest of a block's metadata: rule 14.)
+ind('a type declared reflexive that is not (a flag neither kernel reads)', (m) => { m.decl('Demo.Tree').d.isReflexive = true; });
+ind('a type declared with the universe parameters of another (a parameter its constructors do not have)', (m) => { m.decl('Demo.Tree').d.levelParams = [m.name('u')]; });
+ind('a definition whose block list names another declaration and not itself', (m) => { m.decl('Demo.Tree.size').d.all = [m.find('Nat.add')]; });
+// (what cannot be recomputed from the terms, and no kernel's answer depends on: kept here as an accepted file, by name)
+ind('ACCEPTED, a hint: a definition declared with another height than Lean gave it', (m) => { const d = m.decls.map((o) => o.def).find((x) => x && m.comps(x.name)[0] === 'Demo' && typeof x.hints === 'object'); if (!d) throw new Error('no regular definition of the prover\'s'); d.hints = { regular: d.hints.regular + 7 }; }, { harmless: true });
 ind('a type declared with a nested occurrence (numNested 1)', (m) => { m.decl('Demo.Tree').d.numNested = 1; });
 ind('a constructor declared with a field more (numFields)', (m) => { m.decl('Demo.Tree.node').d.numFields = 3; });
 ind('two constructors with their indices exchanged (cidx)', (m) => { m.decl('Demo.Tree.leaf').d.cidx = 1; m.decl('Demo.Tree.node').d.cidx = 0; });
