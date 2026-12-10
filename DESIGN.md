@@ -1969,7 +1969,12 @@ balance) is at least `contributed`, which is the sum of the amounts of its `rece
   (as before; `bounty_bump` unused). If it did not, it is canonical: `expiry` in the data must be 0, and the program
   allocates 464 bytes and assigns the account to itself, signing with the seeds above (the lamports for rent are
   sent to the address before, in the same transaction; `base` is what it holds at Post). The $LEAN vault must be
-  165 bytes, or 170 with the immutable-owner extension alone.
+  165 bytes, or 170 with the immutable-owner extension alone. Either way the bounty must hold at least 4,120,320
+  lamports at Post (its rent, so that it stays on chain while a receipt names it); an account at the canonical
+  address that has data but no record (a closed bounty that was sent lamports in the transaction that closed it)
+  is posted again without a new allocation; and Post refuses a sponsor that is the config's fee vault or the $LEAN
+  mint, and a bounty at the fee vault's address (`WrongAccount`): Release and Refund name them side by side, and
+  an account given twice is refused, so such a bounty could never be paid.
 * **4 Award**: unchanged (the payee is no longer compared with the key at 80).
 * **6 Release**: accounts unchanged. With `receipts > 0` the bounty is left PAID (`contributed` 0) and keeps its
   rent; else closed as before.
@@ -2060,7 +2065,7 @@ should not fund a vault whose window is short.
 ### 10.6 What mainnet needs
 
 Program ids: two fresh program keypairs, deployed by the owner from a fresh wallet (about 0.18 SOL of rent for the
-market's 24.6 kB and 0.12 SOL for the treasury's 16 kB, plus fees), then `set-upgrade-authority` to the multisig.
+market's 24.8 kB and 0.12 SOL for the treasury's 16 kB, plus fees), then `set-upgrade-authority` to the multisig.
 
 Market `InitConfig` (the config account: a fresh keypair, 224 bytes, 2,449,920 lamports):
 
