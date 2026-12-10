@@ -18,6 +18,13 @@
 // allow-list file, or "open"; common.mjs). Under an allow-list a statement is built only if a listed wallet signed
 // its upload (the job's statement_auth), and a submission is checked only if a listed wallet signed its Submit; a
 // lapsed record (nothing built) is signed for anyone.
+// A `refused` record ("the checker gives no verdict on this submission", DESIGN.md: the stalling fix) resolves an
+// index like rejected and lapsed do, so that a submission the checker will not or cannot judge does not hold back
+// the ones after it. It is signed only on grounds this process establishes itself, and never before
+// LPM_REFUSE_AFTER seconds (devnet 600, else 86400; at least R) after the Submit's block time, read at finalized:
+// not-invited (the Submit's signer is not in the allow-list file), no-verdict / over-budget (the kernels gave no
+// answer in LPM_REFUSE_ATTEMPTS (3) runs of this process at least LPM_REFUSE_GAP seconds (devnet 300, else 3600)
+// apart; over-budget when every one of them ran out of time). state/attempts.jsonl is that count.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, appendFileSync, mkdtempSync, rmSync, copyFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -30,8 +37,10 @@ const E = process.env;
 const cfg = {
   cluster: E.LPM_CLUSTER || 'devnet', rpc: E.LPM_RPC, market: E.LPM_MARKET || '', config: E.LPM_CONFIG || '',
   R: Number(E.LPM_REVEAL || 600), env: E.LPM_ENV || 'lean-4.36.0-kit-0.2.0', state: E.LPM_STATE || join(C.HERE, 'state'),
+  refuseAttempts: Number(E.LPM_REFUSE_ATTEMPTS || 3), refuseGap: Number(E.LPM_REFUSE_GAP || ((E.LPM_CLUSTER || 'devnet') === 'devnet' ? 300 : 3600)),
   kernelTimeout: Number(E.LPM_KERNEL_TIMEOUT || 1800), otherCluster: E.LPM_OTHER_CLUSTER || '', otherRpc: E.LPM_OTHER_RPC || '',
 };
+cfg.refuseAfter = Math.max(cfg.R, Number(E.LPM_REFUSE_AFTER || (cfg.cluster === 'devnet' ? 600 : 86400)));
 const ENV = JSON.parse(readFileSync(join(C.HERE, 'envs.json'), 'utf8')).find((e) => e.name === cfg.env) ?? C.fail(`unknown env ${cfg.env}`);
 const envHash = ENV.digest.replace(/^sha256:/, '');
 const ZERO = '0'.repeat(64);
@@ -82,9 +91,9 @@ const buildReason = (log) => `build: ${(log.split('\n').find((l) => /^(sandbox: 
 const lastLine = (s) => (s.trim().split('\n').filter((l) => l.trim()).pop() || '').slice(0, 300);
 
 // ---- the chain (S1): the bounty account and the Submit of an index; RPC, or a fixture for tests ----
-const MAGIC_BOUNTY = Buffer.from('LPMBNTY1');
+// (the v1 bounty of 448 bytes and the v2 one of 464, DESIGN.md §10.2: the fields read here are where they were)
 export function parseBounty(data) {
-  if (data.length !== 448 || !data.subarray(0, 8).equals(MAGIC_BOUNTY)) C.fail('not a bounty account');
+  if (!((data.length === 448 && data.subarray(0, 8).equals(Buffer.from('LPMBNTY1'))) || (data.length === 464 && data.subarray(0, 8).equals(Buffer.from('LPMBNTY2'))))) C.fail('not a bounty account');
   const k = (o) => C.b58enc(data.subarray(o, o + 32)), h = (o) => C.hex(data.subarray(o, o + 32)), u = (o) => Number(data.readBigUInt64LE(o));
   return { state: data[8], kind: data[9], submissions: data.readUInt32LE(12), config: k(16), sponsor: k(48), expiry: u(184), grace: u(192),
     program_id: h(208), build_hash: h(240), statement_hash: h(272), env_hash: h(304) };
@@ -219,6 +228,10 @@ export async function check(job, dir, { award = true } = {}) {
   const done = async (result, reason) => {
     Object.assign(rec, { result, reason: String(reason).slice(0, 500), finished: now(), prev: prevHash() });
     if (result === 'error') return { record: rec, signed: null }; // infrastructure fault: retried, not published
+    // an index this signer refused stays refused, and one it gave a verdict on is never refused afterwards
+    const mine = records().filter((x) => x.record.kind === 'check' && x.record.bounty === rec.bounty && x.record.index === rec.index).map((x) => x.record.result);
+    if (mine.includes('refused') || (result === 'refused' && mine.length))
+      return { record: { ...rec, result: 'error', reason: `index already resolved by this signer (${mine.join(', ')})` }, signed: null, waiting: true };
     const { signed } = publish(rec);
     return { record: rec, signed, award: award ? await awardIfDue(rec.bounty) : null };
   };
@@ -236,6 +249,8 @@ export async function check(job, dir, { award = true } = {}) {
   if (b.env_hash !== envHash) return done('error', `environment ${b.env_hash} is not this signer's`);
   if (job.index >= b.submissions || !ch.submit) return done('error', 'Submit transaction not found');
   rec.commitment = ch.submit.commitment; rec.payee = ch.submit.payee;
+  // a refusal: only `late` after the Submit, by the chain's own clock, and only with one of the fixed reasons
+  const late = ch.now >= ch.submit.blockTime + cfg.refuseAfter;
   if (!has('archive.tar.gz')) {
     return ch.now > ch.submit.blockTime + cfg.R ? done('lapsed', 'not uploaded within R') : done('error', 'not yet uploaded');
   }
@@ -251,7 +266,9 @@ export async function check(job, dir, { award = true } = {}) {
   // kernels, so both must come from listed wallets. Not a verdict: nothing is signed, the job waits.
   const wait = (reason) => ({ record: { ...rec, result: 'error', reason }, signed: null, waiting: true });
   const allow = C.allowList();
-  if (allow && !allow.has(ch.submit.prover)) return wait(`not checked: the Submit signer ${ch.submit.prover} is not on the allow-list`);
+  if (allow && !allow.has(ch.submit.prover)) return late ? done('refused', 'not-invited') : wait(`not checked: the Submit signer ${ch.submit.prover} is not on the allow-list`);
+  // (a job that asks for a refusal carries no build: for a listed wallet it is not a check)
+  if (job.refuse) return wait('not refused: the Submit signer is on the allow-list');
   if (allow && !(has('package.tar.gz') && C.statementWallet(job, readFileSync(f('package.tar.gz')), cfg.cluster))) return wait('not checked: no allow-listed wallet signed the statement package\'s upload');
   // S2: X_S, from the preflight cache (built now if missing)
   const xs = join(cfg.state, 'xs', `${b.statement_hash}.ndjson`);
@@ -271,17 +288,25 @@ export async function check(job, dir, { award = true } = {}) {
   const k = kernels(xs, f('solution.ndjson'));
   rec.tools = k.tools;
   writeFileSync(join(cfg.state, `${rec.export_sha256}.kernels.log`), k.log);
-  if (k.result === 'error') return done('error', k.reason);
+  if (k.result === 'error') {
+    // no answer from the kernels: counted here, at most once per refuseGap; after refuseAttempts of them, refused
+    const req = [k.tools.leanchecker, k.tools.nanoda, k.tools.compare], why = req.includes('timeout') && !req.includes('error') && k.reason !== 'the two kernels disagree' ? 'timeout' : 'error';
+    const af = join(cfg.state, 'attempts.jsonl'), all = existsSync(af) ? readFileSync(af, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    const tries = all.filter((x) => x.bounty === rec.bounty && x.index === rec.index && x.archive_sha256 === rec.archive_sha256);
+    if (!tries.length || now() >= tries.at(-1).at + cfg.refuseGap) { tries.push({ bounty: rec.bounty, index: rec.index, archive_sha256: rec.archive_sha256, at: now(), why }); appendFileSync(af, JSON.stringify(tries.at(-1)) + '\n'); }
+    if (late && tries.length >= cfg.refuseAttempts) return done('refused', tries.every((x) => x.why === 'timeout') ? 'over-budget' : 'no-verdict');
+    return done('error', k.reason);
+  }
   if (k.result !== 'accept') return done('rejected', k.reason);
   return done('accepted', '');
 }
-// S5: Award the lowest accepted index of a bounty once every lower index is resolved (rejected or lapsed by this
-// signer). Awards that landed are logged in state/awards.jsonl; this runs only for a bounty the check just read
+// S5: Award the lowest accepted index of a bounty once every lower index is resolved (rejected, lapsed or refused
+// by this signer; an index it refused is never awarded). Awards that landed are logged in state/awards.jsonl; this runs only for a bounty the check just read
 // OPEN, so an index awarded before was vetoed: it is never awarded again, and counts as resolved.
 const awardsFile = () => join(cfg.state, 'awards.jsonl');
 // The market config (200 bytes): the checker key in force at time t (a pending checker counts from next_from).
 export function checkerAt(data, t) {
-  if (data.length !== 200 || !data.subarray(0, 8).equals(Buffer.from('LPMCONF1'))) C.fail('not a market config');
+  if (!((data.length === 200 && data.subarray(0, 8).equals(Buffer.from('LPMCONF1'))) || (data.length === 224 && data.subarray(0, 8).equals(Buffer.from('LPMCONF2'))))) C.fail('not a market config');
   const from = Number(data.readBigUInt64LE(192));
   return C.b58enc(data.subarray(...(from && t >= from ? [160, 192] : [40, 72])));
 }
@@ -289,10 +314,11 @@ export async function awardIfDue(bounty) {
   const before = existsSync(awardsFile()) ? readFileSync(awardsFile(), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((a) => a.bounty === bounty) : [];
   const vetoed = new Set(before.map((a) => a.index));
   const mine = records().filter((x) => x.record.kind === 'check' && x.record.bounty === bounty);
-  const acc = mine.filter((x) => x.record.result === 'accepted' && !vetoed.has(x.record.index)).sort((x, y) => x.record.index - y.record.index)[0];
+  const refused = new Set(mine.filter((x) => x.record.result === 'refused').map((x) => x.record.index));
+  const acc = mine.filter((x) => x.record.result === 'accepted' && !vetoed.has(x.record.index) && !refused.has(x.record.index)).sort((x, y) => x.record.index - y.record.index)[0];
   if (!acc) return null;
   for (let j = 0; j < acc.record.index; j++)
-    if (!vetoed.has(j) && !mine.some((x) => x.record.index === j && ['rejected', 'lapsed'].includes(x.record.result))) return { status: 'waiting', index: acc.record.index, reason: `index ${j} unresolved` };
+    if (!vetoed.has(j) && !mine.some((x) => x.record.index === j && ['rejected', 'lapsed', 'refused'].includes(x.record.result))) return { status: 'waiting', index: acc.record.index, reason: `index ${j} unresolved` };
   const r = acc.record, key = C.loadKey(E.LPM_KEY), live = cfg.rpc && !E.LPM_CHAIN_FIXTURE, rpc = (m, p) => C.rpc(cfg.rpc, m, p);
   const blockhash = live ? (await rpc('getLatestBlockhash', [{ commitment: 'finalized' }])).value.blockhash : '11111111111111111111111111111111';
   const t = C.awardTx({ key, market: r.market, config: r.config, bounty, payee: r.payee, index: r.index, commitment: r.commitment, verdictHash: acc.verdict_hash, blockhash });
