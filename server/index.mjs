@@ -61,7 +61,7 @@ const OTHER_RPC_URL = env[OTHER === "mainnet-beta" ? "MAINNET_RPC_URL" : "DEVNET
 const OTHER_RPC = rpcClient(OTHER_RPC_URL, { timeout: 30000 });
 const MARKET = env.MARKET_PROGRAM || "", CONFIG = env.MARKET_CONFIG || "";
 // earlier market programs on this cluster (v1 accounts), read so that their bounties can be shown and ended
-const SUPERSEDED = String(env.MARKET_SUPERSEDED || "").split(",").map((x) => x.trim().split(":")).filter((x) => x.length === 2 && x.every(M.isKey)).map(([program, config]) => ({ program, config, v1: true }));
+const SUPERSEDED = String(env.MARKET_SUPERSEDED || "").split(",").map((x) => x.trim().split(":")).filter((x) => x.length === 2 && x.every(M.isKey)).map(([program, config]) => ({ program, config }));
 const MARKETS = MARKET && CONFIG ? [{ program: MARKET, config: CONFIG }, ...SUPERSEDED] : [];
 const CONFIGS = new Set(MARKETS.map((m) => m.config)), PROGRAMS = new Set(MARKETS.map((m) => m.program));
 const OTHER_MARKET = (() => { const k = OTHER === "mainnet-beta" ? "MAINNET" : "DEVNET", p = env[`MARKET_PROGRAM_${k}`], c = env[`MARKET_CONFIG_${k}`]; return M.isKey(p) && M.isKey(c) ? { program: p, config: c } : null; })();
@@ -221,7 +221,7 @@ async function indexOnce() {
   for (const m of MARKETS) {
     const c = await RPC.call("getAccountInfo", [m.config, { encoding: "base64", commitment: "confirmed" }]);
     const cfg = c?.value?.owner === m.program ? M.decodeConfig(b64(c.value.data[0])) : null;
-    if (cfg) { S.configs[m.config] = cfg; if (m.config === CONFIG) S.config = cfg; }
+    if (cfg) { S.configs[m.config] = cfg; if (m.config === CONFIG) S.config = cfg; m.v1 = !!cfg.v1; } // (a superseded program's layout is its config's)
     const receipts = m.v1 ? new Map() : await readReceipts(RPC, M, m.program);
     for (const x of await readBounties(RPC, M, m)) {
       live.add(x.address);
@@ -719,7 +719,7 @@ function marketTransaction(ixs, open) {
   if (ixs.some((x) => old(x) && !(x.data.length === 1 && (x.data[0] === 6 || x.data[0] === 7)))) return false;
   const posts = ixs.filter((x) => mine(x) && x.data[0] === 2), ours = ixs.some((x) => PROGRAMS.has(x.program) || (TREASURY && x.program === TREASURY));
   // what a Post makes: the bounty and (a $LEAN one) its vault; what a Contribute fills: its receipt
-  const posted = new Set(posts.flatMap((x) => [x.keys[1], x.keys[5]]).filter(Boolean));
+  const posted = new Set(posts.flatMap((x) => [x.keys[1], x.keys[6]]).filter(Boolean));
   const receipts = new Set(ixs.filter((x) => mine(x) && x.data[0] === 8).map((x) => x.keys[2]).filter(Boolean));
   let moves = 0;
   for (const x of ixs) {

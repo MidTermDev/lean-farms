@@ -1,9 +1,17 @@
 // The two cranks, each on only when its key is given (a keypair file; never logged). They run inside the backend
 // (startCranks) or apart from it, on a machine that holds the keys (scripts/crank.mjs: the public deployment):
-//   CRANK_KEY    pays for what anyone may send: Release once a bounty's veto window has passed, and, once a bounty
-//                is unawarded past expiry + grace (or cancelled, or paid), RefundContribution for each receipt,
-//                the sponsor's Refund and the close (payouts and refunds go to recorded keys; the crank chooses
-//                nothing); looks every RELEASE_EVERY seconds (60)
+//   CRANK_KEY    pays the fees of what anyone may send: Release once a bounty's veto window has passed, and, once a
+//                bounty is unawarded past expiry + grace (or cancelled, or paid), RefundContribution for each
+//                receipt, the sponsor's Refund and the close. Payouts and refunds go to recorded keys; the crank
+//                chooses nothing. It pays fees and nothing else of anyone's: it never makes a token account (a
+//                $LEAN amount is sent only into an account the recipient already has; otherwise the item waits and
+//                the recipient sends it itself from the page); the one exception is a top-up of at most the rent
+//                of an empty account, in the same transaction as a SOL Release that would otherwise leave the
+//                winner or the fee vault below it (CRANK_TOPUP=0 turns it off). Looks every RELEASE_EVERY seconds.
+//                CRANK_FLOOR (lamports, 50,000,000): below this balance it sends nothing.
+//                CRANK_DAILY_BUDGET (lamports, 200,000,000): fees and top-ups of one UTC day; then it stops.
+//                CRANK_MOST (24): transactions a pass. A failing item is tried again after 2, 4, 8 … minutes (at
+//                most 6 h) and never ahead of items that have not failed; bounties take turns; Releases go first.
 //   BUYBACK_KEY  the treasury's buyback authority: every BUYBACK_EVERY seconds (3600), swaps fee SOL for $LEAN with a min_out taken from the pool
 //                read just before and (on mainnet) Jupiter's price, the lower of the two less 1% (DESIGN.md §4.3)
 
@@ -32,55 +40,169 @@ export async function readReceipts(RPC, M, program) {
   for (const l of by.values()) l.sort((x, y) => (x.address < y.address ? -1 : 1));
   return by;
 }
-/** The bounties of one config of a market program (a superseded program's with `v1`), decoded, with their lamports. */
+/** The bounties of one config of a market program (a superseded v1 program's with `v1`), decoded, with their lamports. */
 export async function readBounties(RPC, M, { program, config, v1 = false }) {
   const list = await RPC.call("getProgramAccounts", [program, { ...at, filters: [{ dataSize: v1 ? M.V1.BOUNTY_SIZE : M.BOUNTY_SIZE },
     { memcmp: { offset: 0, bytes: M.b58encode(Buffer.from(v1 ? M.V1.BOUNTY_MAGIC : M.BOUNTY_MAGIC)) } }, { memcmp: { offset: 16, bytes: config } }] }]);
   return list.map((a) => ({ address: a.pubkey, lamports: BigInt(a.account.lamports), account: M.decodeBounty(Buffer.from(a.account.data[0], "base64"), a.pubkey) })).filter((b) => b.account && b.account.config === config);
 }
 
-/** Everything anyone may send now for the live bounties, each a transaction of its own:
+/** The crank's limits, from the environment. */
+export const crankSettings = (env = {}) => ({ most: Number(env.CRANK_MOST || 24), floor: BigInt(env.CRANK_FLOOR || 50_000_000), budget: BigInt(env.CRANK_DAILY_BUDGET || 200_000_000),
+  topup: env.CRANK_TOPUP !== "0", fee: 5000n });
+
+/** Everything anyone may send now for the live bounties, as items (nothing is read or sent here):
  *   release   an AWARDED bounty whose veto window has passed: the escrow to the recorded winner
  *   receipt   a receipt of a bounty that is REFUNDING, PAID, or OPEN past expiry + grace: its amount (PAID: its rent
- *             alone) back to its contributor; a $LEAN amount into the contributor's associated token account, made
- *             first if it is not there (the crank pays that account's rent)
+ *             alone) back to its contributor
  *   refund    the sponsor's part of an OPEN bounty past expiry + grace; and, once no receipt is left, the close
- * Recipients are the recorded ones in every case: the crank chooses nothing. `payer` is the crank's address (it pays
- * for token accounts it makes); `tried`: what was sent in the last two minutes is left out. At most `most` items. */
-export function dueWork({ S, M, MARKET }, tried = new Map(), payer = null, { t = now(), most = 24 } = {}) {
-  const out = [], fresh = (id) => Date.now() - (tried.get(id) || 0) >= 120000;
-  const add = (what, address, id, ixs) => { if (out.length < most && fresh(id)) out.push({ what, address, id, ixs }); };
+ * Each item: { what, address (the bounty), id, build(to) → instructions } and, when a $LEAN amount is to be paid,
+ * `lean`: { mint, vault, owner (whose $LEAN account is paid), contributed (what stays in the vault), unchecked (the
+ * program does not look at the destination when nothing is owed), legacy (a superseded program: the recorded key
+ * may be the token account itself) }; for a SOL Release `sol`: { winner, feeVault, base, lamports }. Recipients are
+ * the recorded ones in every case: the crank chooses nothing. */
+export function dueItems({ S, M, MARKET }, t = now()) {
+  const out = [], enc = (x) => Uint8Array.from(x, (c) => c.charCodeAt(0));
   for (const b of S.bounties.values()) {
     const a = b.account;
     if (!b.live || !a) continue;
-    const market = b.market || MARKET, mint = (S.configs?.[a.config] ?? S.config)?.leanMint, lean = a.kind === M.LEAN;
+    const market = b.market || MARKET, cfg = S.configs?.[a.config] ?? S.config, mint = cfg?.leanMint, lean = a.kind === M.LEAN;
     if (lean && !mint) continue;
-    if (a.state === M.AWARDED) { // (a $LEAN payout goes into the winner's associated token account, made first if it is not there)
-      if (t >= a.awardTime + a.delay) add("release", b.address, b.address, [...(lean && !a.v1 && payer ? [M.createAta({ payer, owner: a.winner, mint })] : []), M.release(market, b.address, a, mint)]); continue; }
+    const legacy = !!a.v1 || !!cfg?.old, bounty = b.address;
+    const auth = lean ? M.createProgramAddress([enc("vlt1"), M.key(bounty), [a.vaultBump]], market) : null;
+    if (lean && !auth) continue; // (a record whose bump derives no address: nothing can be built for it)
+    const L = (owner, more) => ({ mint, vault: a.vault, owner, legacy, contributed: 0n, unchecked: false, ...more });
+    if (a.state === M.AWARDED) {
+      if (t < a.awardTime + a.delay) continue;
+      out.push(lean ? { what: "release", address: bounty, id: bounty, lean: L(a.winner, { unchecked: !legacy }),
+        build: (to) => [M.releaseLean({ market, bounty, to, sponsor: a.sponsor, vault: a.vault, vaultAuth: auth, mint })] }
+        : { what: "release", address: bounty, id: bounty, sol: { winner: a.winner, feeVault: a.feeVault, base: BigInt(a.base), lamports: b.lamports != null ? BigInt(b.lamports) : null },
+          build: () => [M.releaseSol({ market, bounty, winner: a.winner, feeVault: a.feeVault, sponsor: a.sponsor })] });
+      continue;
+    }
     if (!M.refundDue(a, t)) continue;
     for (const r of b.receipts || []) {
-      const x = M.refundContribution({ market, bounty: b.address, b: a, r, mint, payer });
-      add("receipt", b.address, r.address, [...x.pre, x.ix]);
+      out.push(!lean || a.state === M.PAID ? { what: "receipt", address: bounty, id: r.address, build: () => [M.refundContributionSol({ market, bounty, receipt: r.address, contributor: r.contributor })] }
+        : { what: "receipt", address: bounty, id: r.address, lean: L(r.contributor, { contributed: -1n }),
+          build: (to) => [M.refundContributionLean({ market, bounty, receipt: r.address, contributor: r.contributor, to, vault: a.vault, vaultAuth: auth, mint })] });
     }
     if (a.state === M.OPEN || Number(a.receipts) === 0) {
-      // v1 (a superseded program): the refund goes to the recorded account itself
-      const ix = M.refund(market, b.address, a, mint, false, a.v1 ? a.refundOwner : null);
-      // (the sponsor's part and the later close are two sendings: each has its own two minutes)
-      add("refund", b.address, a.state === M.OPEN ? b.address : `${b.address}:close`, [...(lean && !a.v1 && payer ? [M.createAta({ payer, owner: a.refundOwner, mint })] : []), ix]);
+      // (the sponsor's part and the later close are two sendings, each with its own id)
+      const id = a.state === M.OPEN ? bounty : `${bounty}:close`;
+      out.push(!lean ? { what: "refund", address: bounty, id, build: () => [M.refundSol({ market, bounty, sponsor: a.sponsor })] }
+        : { what: "refund", address: bounty, id, lean: L(a.refundOwner, { contributed: BigInt(a.contributed || 0), unchecked: !legacy }),
+          build: (to) => [M.refundLean({ market, bounty, sponsor: a.sponsor, to, vault: a.vault, vaultAuth: auth, mint })] });
     }
   }
   return out;
 }
-/** The Release instructions due now (awarded, veto window over, not tried in the last two minutes). */
-export async function dueReleases(ctx, tried = new Map()) {
-  return dueWork(ctx, tried, null, { most: Infinity }).filter((w) => w.what === "release").map((w) => ({ address: w.address, ix: w.ixs.at(-1) }));
+
+/** Where a $LEAN item pays, from accounts read just now (`get(address)` → { owner, data, lamports } or null):
+ * { to } or { skip: why }. Only an account that is already there: the recipient's associated token account, or (a
+ * superseded program) the recorded token account itself. When the vault holds nothing above what stays in it and the
+ * program does not look at the destination then, the associated account's address is passed whether it exists or
+ * not. The crank never makes an account. */
+export function destination(M, item, get) {
+  const L = item.lean;
+  if (!L) return { to: null };
+  const ata = M.ataAddress(L.owner, L.mint);
+  const tok = (x, owner) => !!x && x.owner === M.TOKEN_2022 && x.data.length >= 165 && M.b58encode(x.data.subarray(0, 32)) === L.mint && x.data[108] === 1
+    && (owner == null || M.b58encode(x.data.subarray(32, 64)) === owner);
+  const v = get(L.vault);
+  if (L.unchecked && L.contributed >= 0n && tok(v) && Buffer.from(v.data).readBigUInt64LE(64) <= L.contributed) return { to: ata };
+  if (tok(get(ata), L.owner)) return { to: ata };
+  if (L.legacy && tok(get(L.owner))) return { to: L.owner };
+  return { skip: `${L.owner} has no $LEAN account: the crank makes none; the recipient sends this itself from the page` };
 }
-/** One pass of the release crank: sends what is due, one transaction each. */
-export async function crankPass(ctx, key, tried, log = console.log) {
-  for (const w of dueWork(ctx, tried, key.publicKey)) {
-    tried.set(w.id, Date.now());
-    try { log(`${w.what} ${w.address}${w.what === "receipt" ? ` (receipt ${w.id})` : ""}: ${await sendIxs(ctx.RPC, w.ixs, key)}`); } catch (e) { log(`${w.what} ${w.address}:`, e.message); }
+
+/** The transfers that go before a SOL Release in the same transaction, so that the runtime's rent rule does not
+ * refuse it: the winner or the fee vault holds nothing and would be paid less than the rent of an empty account
+ * (`min0`): each gets what is missing, never more than `min0`. → [{ to, lamports }]. */
+export function topUps(item, get, min0) {
+  const s = item.sol;
+  if (!s || s.lamports == null || min0 == null) return [];
+  const a = s.lamports - s.base, fee = a / 20n, pay = a - fee, out = [];
+  const empty = (k) => { const x = get(k); return !x || BigInt(x.lamports) === 0n; };
+  if (pay > 0n && pay < min0 && empty(s.winner)) out.push({ to: s.winner, lamports: min0 - pay });
+  if (fee > 0n && fee < min0 && empty(s.feeVault)) out.push({ to: s.feeVault, lamports: min0 - fee });
+  return out;
+}
+
+/** The items to try now, in order: none that failed and is still waiting out its time; Releases first; items that
+ * never failed before those that did; bounties in turn (the first item of each, then the second of each, …). */
+export function inOrder(items, fail = new Map(), nowMs = Date.now()) {
+  const rank = new Map(), seen = new Map();
+  for (const w of items) { const n = seen.get(w.address) || 0; seen.set(w.address, n + 1); rank.set(w, n); }
+  const key = (w) => [w.what === "release" ? 0 : 1, fail.get(w.id)?.n || 0, rank.get(w)];
+  return items.filter((w) => !(fail.get(w.id)?.until > nowMs)).map((w, i) => ({ w, k: key(w), i }))
+    .sort((x, y) => x.k[0] - y.k[0] || x.k[1] - y.k[1] || x.k[2] - y.k[2] || x.i - y.i).map((x) => x.w);
+}
+const BACKOFF = (n) => Math.min(120000 * 2 ** Math.max(0, n - 1), 6 * 3600 * 1000);
+
+/** What is due now with its instructions, for tests and tools that have no chain at hand: `get` answers for the
+ * accounts (default: none exist). → [{ what, address, id, ixs }] or, for an item that waits, { …, skip }. */
+export function dueWork(ctx, { t = now(), get = () => null, min0 = null, payer = null, fail = new Map(), most = Infinity } = {}) {
+  return inOrder(dueItems(ctx, t), fail).slice(0, most).map((w) => plan(ctx.M, w, get, min0, payer));
+}
+function plan(M, w, get, min0, payer) {
+  const d = destination(M, w, get);
+  if (d.skip) return { what: w.what, address: w.address, id: w.id, skip: d.skip, owner: w.lean.owner };
+  const ups = payer ? topUps(w, get, min0) : [];
+  return { what: w.what, address: w.address, id: w.id, topUp: ups.reduce((n, u) => n + u.lamports, 0n),
+    ixs: [...ups.map((u) => M.transfer({ from: payer, to: u.to, lamports: u.lamports })), ...w.build(d.to)] };
+}
+/** The Release instructions due now (awarded, veto window over), with no top-up. */
+export async function dueReleases(ctx) {
+  return dueWork(ctx).filter((w) => w.what === "release" && w.ixs).map((w) => ({ address: w.address, ix: w.ixs.at(-1) }));
+}
+
+/** One pass of the release crank: sends what is due, one transaction each, within its limits. `state` is kept
+ * between passes: { fail: Map(id → { n, until }), day, spent, waits: Map(id → { address, what, owner, why }) }. */
+export async function crankPass(ctx, key, state, log = console.log, { t = now(), nowMs = Date.now() } = {}) {
+  const { RPC, M } = ctx, lim = ctx.crank ?? crankSettings(ctx.env ?? process.env);
+  state.fail ??= new Map(); state.waits = new Map(); state.spent ??= 0n;
+  const day = Math.floor(nowMs / 86400000);
+  if (state.day !== day) { state.day = day; state.spent = 0n; state.said = {}; }
+  const say = (k, msg) => { if (!state.said?.[k]) { (state.said ??= {})[k] = true; log(msg); } };
+  const items = inOrder(dueItems(ctx, t), state.fail, nowMs).slice(0, lim.most);
+  if (!items.length) return [];
+  const balance = BigInt((await RPC.call("getBalance", [key.publicKey, { commitment: "confirmed" }])).value);
+  if (balance < lim.floor) { say("floor", `crank: the fee payer holds ${balance} lamports, below its floor of ${lim.floor}: nothing is sent`); return []; }
+  // the accounts the items pay into, read now: a $LEAN item's vault and destination, a SOL Release's winner and fee vault
+  const want = new Set();
+  for (const w of items) {
+    if (w.lean) { want.add(w.lean.vault); want.add(M.ataAddress(w.lean.owner, w.lean.mint)); if (w.lean.legacy) want.add(w.lean.owner); }
+    if (w.sol && lim.topup) { want.add(w.sol.winner); want.add(w.sol.feeVault); }
   }
+  const list = [...want], got = new Map();
+  for (let i = 0; i < list.length; i += 100) {
+    const r = await RPC.call("getMultipleAccounts", [list.slice(i, i + 100), at]);
+    r.value.forEach((v, j) => got.set(list[i + j], v && { owner: v.owner, lamports: v.lamports, data: Buffer.from(v.data[0], "base64") }));
+  }
+  const min0 = lim.topup && items.some((w) => w.sol) ? BigInt(await RPC.call("getMinimumBalanceForRentExemption", [0])) : null;
+  const sent = [];
+  for (const w of items) {
+    const p = plan(M, w, (a) => got.get(a) ?? null, min0, key.publicKey), f = state.fail.get(w.id) || { n: 0 };
+    if (p.skip) {
+      // (it waits like a failing item, and costs nothing)
+      state.waits.set(w.id, { address: w.address, what: w.what, owner: p.owner, why: p.skip });
+      state.fail.set(w.id, { n: f.n + 1, until: nowMs + BACKOFF(f.n + 1) });
+      continue;
+    }
+    const cost = lim.fee + p.topUp;
+    if (state.spent + cost > lim.budget) { say("budget", `crank: today's budget of ${lim.budget} lamports is spent (${state.spent}): nothing more is sent until tomorrow (UTC)`); break; }
+    state.spent += cost;
+    try {
+      const sig = await sendIxs(RPC, p.ixs, key);
+      state.fail.set(w.id, { n: f.n, until: nowMs + 120000 }); // (not again before the reader has seen it land)
+      sent.push({ ...p, sig });
+      log(`${w.what} ${w.address}${w.what === "receipt" ? ` (receipt ${w.id})` : ""}${p.topUp ? ` (with ${p.topUp} lamports so that the payout is not below an empty account's rent)` : ""}: ${sig}`);
+    } catch (e) {
+      state.fail.set(w.id, { n: f.n + 1, until: nowMs + BACKOFF(f.n + 1) });
+      log(`${w.what} ${w.address}: ${e.message} (again in ${Math.round(BACKOFF(f.n + 1) / 60000)} min)`);
+    }
+  }
+  return sent;
 }
 
 /** The Buyback to send now, or null: fees ≥ 0.005 SOL, the interval passed; amount = min(max_in, fees). */
@@ -115,9 +237,10 @@ async function jupiterRate(leanMint) {
 export function startCranks(ctx) {
   const { env } = ctx;
   if (env.CRANK_KEY) {
-    const key = signer(env.CRANK_KEY), tried = new Map();
+    const key = signer(env.CRANK_KEY), state = {};
     console.log(`release crank on, fee payer ${key.publicKey}`);
-    setInterval(() => crankPass(ctx, key, tried).catch((e) => console.log("release crank:", e.message)), 1000 * Number(env.RELEASE_EVERY || 60));
+    ctx.crankState = state;
+    setInterval(() => crankPass(ctx, key, state).catch((e) => console.log("release crank:", e.message)), 1000 * Number(env.RELEASE_EVERY || 60));
   }
   if (env.BUYBACK_KEY && ctx.TREASURY && ctx.TCONFIG) {
     const key = signer(env.BUYBACK_KEY);

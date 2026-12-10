@@ -1,4 +1,4 @@
-// The Lean Proofs market's on-chain interface (v2: open vaults, DESIGN.md §10) in JavaScript, with no dependencies (browser and Node): the market and
+// The Lean Proofs market's on-chain interface (v3: open vaults, DESIGN.md §10) in JavaScript, with no dependencies (browser and Node): the market and
 // treasury instructions as { programId, keys: [{ pubkey, isSigner, isWritable }], data: Uint8Array } (keys base58;
 // `new TransactionInstruction({ programId: new PublicKey(i.programId), keys: i.keys.map(k => ({ ...k, pubkey: new
 // PublicKey(k.pubkey) })), data: Buffer.from(i.data) })` for @solana/web3.js), decoders of the three accounts, the
@@ -13,15 +13,18 @@ export const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 export const TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 export const ATA = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 export const NATIVE_MINT = 'So11111111111111111111111111111111111111112';
-export const CONFIG_SIZE = 224, BOUNTY_SIZE = 464, RECEIPT_SIZE = 80, TREASURY_SIZE = 336;
+export const CONFIG_SIZE = 296, BOUNTY_SIZE = 464, RECEIPT_SIZE = 80, TREASURY_SIZE = 336;
 export const OPEN = 1, AWARDED = 2, REFUNDING = 3, PAID = 4, SOL = 0, LEAN = 1;
 export const STATES = { 1: 'open', 2: 'awarded', 3: 'refunding', 4: 'paid' };
 export const rent = (len) => BigInt((128 + len) * 6960);
 export const BOUNTY_RENT = 4_120_320, RECEIPT_RENT = 1_447_680, TWO_YEARS = 63_158_400;
-export const CONFIG_MAGIC = 'LPMCONF2', BOUNTY_MAGIC = 'LPMBNTY2', RECEIPT_MAGIC = 'LPMRCPT1';
-// the superseded programs' accounts (v1), read only so that their bounties can still be shown
+export const CONFIG_MAGIC = 'LPMCONF3', BOUNTY_MAGIC = 'LPMBNTY2', RECEIPT_MAGIC = 'LPMRCPT1';
+// the superseded programs' accounts, read only so that their bounties can still be shown and ended: v1 (448-byte
+// bounties) and v2 (the bounty of today under a 224-byte config; its canonical address and Post differ)
 export const V1 = { CONFIG_SIZE: 200, BOUNTY_SIZE: 448, CONFIG_MAGIC: 'LPMCONF1', BOUNTY_MAGIC: 'LPMBNTY1' };
+export const V2 = { CONFIG_SIZE: 224, CONFIG_MAGIC: 'LPMCONF2' };
 
+// (22 on: this round's; the program's header is the reference)
 export const MARKET_ERRORS = { 1: 'NotOpen', 2: 'NotAwarded', 3: 'TooLate', 4: 'TooEarly', 5: 'WrongChecker',
   6: 'WrongAdmin', 7: 'WrongAccount', 8: 'BadVault', 9: 'BadKind', 10: 'BadExpiry', 11: 'BadPayee', 12: 'BadIndex',
   13: 'HasSubmissions', 14: 'BadConfig', 18: 'BelowMin', 19: 'BadReceipt', 20: 'BadMint', 21: 'HasContributors' };
@@ -120,13 +123,18 @@ export function findProgramAddress(seeds, programId) {
 }
 /** A bounty's vault authority ["vlt1", bounty] and its bump. */
 export const vaultAuth = (bounty, market) => findProgramAddress([ascii('vlt1'), key(bounty)], market);
-/** The canonical bounty of a statement under `config`: the address of the seeds ["cbt1", sha256(config ‖ kind ‖
- * program_id ‖ build_hash ‖ statement_hash ‖ env_hash)] and its bump. Hashes as hex or base58; null is 32 zeros. */
+/** A config's canonical base ["cbs1", config] and its bump: the address every canonical bounty of the config is
+ * made from (the config records both: `canonBase`, `canonBump`). */
+export const canonBase = (config, market) => findProgramAddress([ascii('cbs1'), key(config)], market);
+/** The canonical bounty of a statement under `config`: { address, base, baseBump }. It has no bump of its own, so a
+ * statement has exactly one: with seed = sha256([kind] ‖ program_id ‖ build_hash ‖ statement_hash ‖ env_hash), the
+ * top bit of each byte cleared, the address is sha256(base ‖ seed ‖ market), System's address of an account made
+ * with a seed from `base`, the config's canonical base. Hashes as hex or base58; null is 32 zeros. */
 export function canonicalBounty({ market, config, kind, programId, buildHash, statementHash, envHash }) {
   const k32 = (h) => (h == null ? new Uint8Array(32) : key(h));
-  const seed = sha256(concat(key(config), [Number(kind)], k32(programId), k32(buildHash), k32(statementHash), k32(envHash)));
-  const [address, bump] = findProgramAddress([ascii('cbt1'), seed], market);
-  return { address, bump };
+  const [base, baseBump] = canonBase(config, market);
+  const seed = sha256(concat([Number(kind)], k32(programId), k32(buildHash), k32(statementHash), k32(envHash))).map((x) => x & 0x7f);
+  return { address: b58encode(sha256(concat(key(base), seed, key(market)))), base, baseBump };
 }
 /** The treasury's authority ["trs1", treasury config] and its bump. */
 export const treasuryAuth = (tconfig, treasury) => findProgramAddress([ascii('trs1'), key(tconfig)], treasury);
@@ -149,32 +157,37 @@ const ix = (programId, keys, ...data) => ({
 
 const terms = ({ delay, grace, minSol = 0, minLean = 0, term }) => [u64(delay), u64(grace), u64(minSol), u64(minLean), u64(term)];
 /** delay, grace, term in seconds; minSol (lamports) and minLean (base units): the least amount of one Contribute. */
-export const initConfig = ({ market, admin, config, checker, feeVault, leanMint, ...t }) =>
-  ix(market, [[admin, true, false], [config, true, true], [checker, false, false], [feeVault, false, true],
-    [leanMint, false, false]], u8(0), ...terms(t));
-/** `newAdmin` may be `admin`. A new checker takes effect `delay` seconds later (DESIGN.md §2.3). */
+export function initConfig({ market, admin, config, checker, feeVault, leanMint, ...t }) {
+  const [base, bump] = canonBase(config, market);
+  return ix(market, [[admin, true, false], [config, true, true], [checker, false, false], [feeVault, false, true],
+    [leanMint, false, false], [base, false, true], [SYSTEM, false, false]], u8(0), ...terms(t), u8(bump));
+}
+/** `newAdmin` may be `admin`. A new checker and a new admin take effect only after the longer of the config's delay
+ * before and after the call (DESIGN.md §10.5). */
 export const setConfig = ({ market, admin, config, newAdmin, checker, feeVault, ...t }) =>
   ix(market, [[admin, true, false], [config, false, true], [newAdmin, false, false], [checker, false, false],
     [feeVault, false, true]], u8(1), ...terms(t));
 /** kind 0 SOL; kind 1 $LEAN, with refundOwner (default: the sponsor), vault, vaultAuth and bump. programId may be
  * null (none). `canonical`: the bounty is the statement's canonical account (`canonicalBounty`), which does not sign
- * and is made by the program; `bountyBump` is its bump, and the expiry is the program's (`now + term`): 0 is sent. */
+ * and is made by the program from the config's canonical base; the expiry is the program's (`now + term`): 0 is sent. */
 export function post({ market, sponsor, bounty, config, kind, expiry = 0, programId, buildHash, statementHash, envHash,
-  refundOwner, vault, vaultAuth: auth, bump = 0, canonical = false, bountyBump = 0 }) {
-  const keys = [[sponsor, true, false], [bounty, !canonical, true], [config, false, false], [SYSTEM, false, false]];
+  refundOwner, vault, vaultAuth: auth, bump = 0, canonical = false }) {
+  const keys = [[sponsor, true, false], [bounty, !canonical, true], [config, false, false], [SYSTEM, false, false], [canonBase(config, market)[0], false, false]];
   if (Number(kind) === LEAN) keys.push([refundOwner ?? sponsor, false, false], [vault, false, false], [auth, false, true]);
   const k32 = (h) => (h == null ? new Uint8Array(32) : key(h));
   return ix(market, keys, u8(2), u8(kind), u8(Number(kind) === LEAN ? bump : 0), u64(canonical ? 0 : expiry), k32(programId),
-    k32(buildHash), k32(statementHash), k32(envHash), u8(canonical ? bountyBump : 0));
+    k32(buildHash), k32(statementHash), k32(envHash));
 }
 /** What a wallet signs (signMessage) when it uploads a statement package: these bytes. The backend and the checker
  * each verify the signature, and build the package only for a wallet on the allow-list (DESIGN.md §3.11). */
 export const uploadMessage = (cluster, statementHash) =>
   ascii(`Lean Proof Market (${cluster})\nI am uploading this statement package for the checker's preflight.\nstatement: ${statementHash}\n`);
 
-/** `payee` may be `prover`. */
+/** `payee` may be `prover`. It is passed writable: the program refuses here what Award would refuse (a SOL payee
+ * that is the bounty, the sponsor or the fee vault, or that the runtime would not let be written; a $LEAN payee,
+ * the winner's wallet, that is not a System-owned account). */
 export const submit = ({ market, prover, bounty, payee, commitment: c }) =>
-  ix(market, [[prover, true, false], [bounty, false, true], [payee, false, false]], u8(3), key(c));
+  ix(market, [[prover, true, false], [bounty, false, true], [payee, false, true]], u8(3), key(c));
 /** `payee`: a SOL bounty's is the account Release pays (the program requires it writable here: an address the
  * runtime would not let be written is refused); a $LEAN bounty's is the winner's wallet, whose $LEAN accounts
  * Release may pay. */
@@ -256,9 +269,9 @@ export function refundContribution({ market, bounty, b, r, mint, payer = null, t
  * the vault (the associated token account of its authority) is made first. The poster's own stake is a plain
  * transfer after these, as for any bounty. Returns { bounty, vault, ixs }. */
 export function postCanonical({ market, sponsor, config, kind, programId, buildHash, statementHash, envHash, mint, refundOwner }) {
-  const { address: bounty, bump: bountyBump } = canonicalBounty({ market, config, kind, programId, buildHash, statementHash, envHash });
+  const { address: bounty } = canonicalBounty({ market, config, kind, programId, buildHash, statementHash, envHash });
   const ixs = [transfer({ from: sponsor, to: bounty, lamports: BOUNTY_RENT })];
-  const common = { market, sponsor, bounty, config, kind, programId, buildHash, statementHash, envHash, canonical: true, bountyBump };
+  const common = { market, sponsor, bounty, config, kind, programId, buildHash, statementHash, envHash, canonical: true };
   if (Number(kind) === SOL) return { bounty, vault: null, ixs: [...ixs, post(common)] };
   const [auth, bump] = vaultAuth(bounty, market), vault = ataAddress(auth, mint);
   return { bounty, vault, ixs: [...ixs, createAta({ payer: sponsor, owner: auth, mint }), post({ ...common, refundOwner, vault, vaultAuth: auth, bump })] };
@@ -315,17 +328,23 @@ const isZero = (d, o) => d.slice(o, o + 32).every((x) => x === 0);
 const t64 = (v, o) => Number(v.getBigUint64(o, true)); // a time or a count of seconds
 const magic = (s) => new DataView(ascii(s).buffer).getBigUint64(0, true);
 
-/** The market's config (v2), or a superseded program's (v1: `v1: true`, no minimums and no term). */
+/** The market's config (v3), or a superseded program's: v1 (`v1: true`, no minimums and no term) or v2 (`v2: true`,
+ * no pending admin and no canonical base). `old` is true of both. */
 export function decodeConfig(data) {
-  const d = Uint8Array.from(data), v = view(d);
-  const v1 = d.length === V1.CONFIG_SIZE && v.getBigUint64(0, true) === magic(V1.CONFIG_MAGIC);
-  if (!v1 && (d.length !== CONFIG_SIZE || v.getBigUint64(0, true) !== magic(CONFIG_MAGIC))) return null;
+  const d = Uint8Array.from(data), v = view(d), is = (size, m) => d.length === size && v.getBigUint64(0, true) === magic(m);
+  const v1 = is(V1.CONFIG_SIZE, V1.CONFIG_MAGIC), v2 = is(V2.CONFIG_SIZE, V2.CONFIG_MAGIC);
+  if (!v1 && !v2 && !is(CONFIG_SIZE, CONFIG_MAGIC)) return null;
   const c = { admin: k58(d, 8), checker: k58(d, 40), feeVault: k58(d, 72), leanMint: k58(d, 104), leanDecimals: d[136],
     delay: t64(v, 144), grace: t64(v, 152), nextChecker: isZero(d, 160) ? null : k58(d, 160), nextFrom: t64(v, 192) };
-  return v1 ? { ...c, v1: true } : { ...c, minSol: v.getBigUint64(200, true), minLean: v.getBigUint64(208, true), term: t64(v, 216) };
+  if (v1) return { ...c, v1: true, old: true };
+  const c2 = { ...c, minSol: v.getBigUint64(200, true), minLean: v.getBigUint64(208, true), term: t64(v, 216) };
+  if (v2) return { ...c2, v2: true, old: true };
+  return { ...c2, canonBump: d[137], nextAdmin: isZero(d, 224) ? null : k58(d, 224), adminFrom: t64(v, 256), canonBase: k58(d, 264) };
 }
 /** The key Award accepts at unix time `now`: a pending checker counts from `nextFrom`. */
 export const checkerAt = (c, now) => (c.nextFrom && now >= c.nextFrom ? c.nextChecker : c.checker);
+/** The key Veto and SetConfig accept at unix time `now`: a pending admin counts from `adminFrom`. */
+export const adminAt = (c, now) => (c.adminFrom && now >= c.adminFrom ? c.nextAdmin : c.admin);
 
 /** A bounty's record; `address` (optional) is passed through. `receipts` is the number of receipts not yet settled
  * and `contributed` the sum of their amounts (0 once PAID). A superseded program's record (v1) has `v1: true`, no
@@ -391,18 +410,22 @@ const LEAN_CLOSE = ['bounty', 'to', 'sponsor', 'vault', 'vaultAuth', 'mint', 'to
  * if the data is not one of the ten. A superseded program's instructions (v1 lengths) are read too (`v1: true`). */
 export function decodeIx(data, keys) {
   const b = Uint8Array.from(data), v = view(b), tag = b[0];
-  const v1 = b.length === [17, 17, 139][tag];
-  if (!v1 && b.length !== [41, 41, 140, 33, 69, 1, 1, 1, 9, 1][tag]) return null;
+  // v1: 17, 17 and a Post of 139 bytes with 3 or 7 accounts; v2: InitConfig 41, Post 140 with 4 or 7; v3 (today's):
+  // InitConfig 42, Post 139 with 5 or 8
+  const v1 = b.length === [17, 17, 139][tag] && (tag !== 2 || keys.length === 3 || keys.length === 7);
+  const v2 = !v1 && ((tag === 0 && b.length === 41) || (tag === 2 && b.length === 140));
+  if (!v1 && !v2 && b.length !== [42, 41, 139, 33, 69, 1, 1, 1, 9, 1][tag]) return null;
   const name = TAGS[tag], a = (...ns) => names(keys, ...ns), h = (o) => (isZero(b, o) ? null : hex(b.slice(o, o + 32)));
   const terms = () => (v1 ? { delay: t64(v, 1), grace: t64(v, 9), v1: true }
     : { delay: t64(v, 1), grace: t64(v, 9), minSol: v.getBigUint64(17, true), minLean: v.getBigUint64(25, true), term: t64(v, 33) });
   switch (tag) {
-    case 0: return { name, ...terms(), accounts: a('admin', 'config', 'checker', 'feeVault', 'leanMint') };
+    case 0: return { name, ...terms(), ...(v1 || v2 ? {} : { canonBump: b[41] }), accounts: a('admin', 'config', 'checker', 'feeVault', 'leanMint', 'canonBase', 'system') };
     case 1: return { name, ...terms(), accounts: a('admin', 'config', 'newAdmin', 'checker', 'feeVault') };
     case 2: return { name, kind: b[1], bump: b[2], expiry: t64(v, 3), programId: isZero(b, 11) ? null : k58(b, 11),
-      buildHash: h(43), statementHash: hex(b.slice(75, 107)), envHash: hex(b.slice(107, 139)), ...(v1 ? { v1: true } : { bountyBump: b[139] }),
+      buildHash: h(43), statementHash: hex(b.slice(75, 107)), envHash: hex(b.slice(107, 139)), ...(v1 ? { v1: true } : v2 ? { v2: true, bountyBump: b[139] } : {}),
       accounts: v1 ? (b[1] === LEAN ? a('sponsor', 'bounty', 'config', 'refundOwner', 'vault', 'vaultAuth', 'system') : a('sponsor', 'bounty', 'config'))
-        : b[1] === LEAN ? a('sponsor', 'bounty', 'config', 'system', 'refundOwner', 'vault', 'vaultAuth') : a('sponsor', 'bounty', 'config', 'system') };
+        : v2 ? (b[1] === LEAN ? a('sponsor', 'bounty', 'config', 'system', 'refundOwner', 'vault', 'vaultAuth') : a('sponsor', 'bounty', 'config', 'system'))
+          : b[1] === LEAN ? a('sponsor', 'bounty', 'config', 'system', 'canonBase', 'refundOwner', 'vault', 'vaultAuth') : a('sponsor', 'bounty', 'config', 'system', 'canonBase') };
     case 3: return { name, commitment: hex(b.slice(1, 33)), accounts: a('prover', 'bounty', 'payee') };
     case 4: return { name, index: v.getUint32(1, true), commitment: hex(b.slice(5, 37)), verdictHash: hex(b.slice(37, 69)),
       accounts: a('checker', 'config', 'bounty', 'payee') };

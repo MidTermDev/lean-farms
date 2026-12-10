@@ -168,7 +168,7 @@ export async function buildWorld(T = Math.floor(Date.now() / 1000), { farm = fal
   const farmProgram = addr("farm-program"), farmSlots = farm ? ["P1", "P2", "P3", "P4", "P5", "P6", "P7"] : [];
   for (const n of farmSlots) { const gz = pkgTar(farmPackage(n, farmProgram, FARM_SO, hostile === "mainnet" ? "mainnet-beta" : "devnet")), p = await checkPackage(readTar(gunzipSync(gz))); pk[`farm${n}`] = { gz, statementHash: p.statementHash, buildHash: p.buildHash, meta: p.meta }; }
   const delay = 172800, grace = 604800, rentB = M.BOUNTY_RENT;
-  setAccount(w, config, { owner: market, lamports: M.rent(M.CONFIG_SIZE), data: encodeConfig({ admin, checker: ck.key.publicKey, feeVault: tconfig, leanMint, delay, grace }) });
+  setAccount(w, config, { owner: market, lamports: M.rent(M.CONFIG_SIZE), data: encodeConfig({ admin, checker: ck.key.publicKey, feeVault: tconfig, leanMint, delay, grace, canonBase: M.canonBase(config, market)[0], canonBump: M.canonBase(config, market)[1] }) });
   const tFees = 50_000_000n + 120_000_000n; // released fee + earlier fees
   setAccount(w, tconfig, { owner: treasury, lamports: BigInt(M.rent(336)) + tFees, data: encodeTreasury({ admin: tadmin, buybackAuthority: addr("buyback"), marketProgram: market,
     ammProgram: addr("amm-program"), pool: addr("pool"), wsol: addr("treasury-wsol"), leanAcct, leanMint, authBump: 253, leanDecimals: 6, base: M.rent(336), maxIn: 9_000_000, interval: 3600,

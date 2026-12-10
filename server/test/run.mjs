@@ -15,7 +15,7 @@ import * as M from "../../web/src/market.js";
 import { encodeBounty, encodeConfig, encodeReceipt, encodeTreasury } from "./encode.mjs";
 import { readTar, checkPackage, checkArchive } from "../../web/src/pkg.js";
 import { buildTransaction, checkRecord, signedBytes, verify58, sha256 } from "../chain.mjs";
-import { dueReleases, dueWork, buybackPlan } from "../crank.mjs";
+import { dueReleases, dueWork, dueItems, inOrder, crankPass, crankSettings, buybackPlan } from "../crank.mjs";
 import { boot, seed, api, gz, auth, TOKEN } from "./harness.mjs";
 import { api as checkerApi } from "../../checker/common.mjs";
 import { addr, keyOf, addTx, submitLogs, archiveOf, buildWorld, checker, ENV_HASH } from "./world.mjs";
@@ -46,25 +46,35 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     M.refundContributionSol({ market: k("p"), bounty: k("b"), receipt: k("r"), contributor: k("u") }),
     M.contributeLean({ market: k("p"), contributor: k("u"), bounty: k("b"), receipt: k("r"), config: k("c"), from: k("ut"), vault: k("v"), mint: k("m"), amount: 9 }),
     M.refundContributionLean({ market: k("p"), bounty: k("b"), receipt: k("r"), contributor: k("u"), to: k("ut"), vault: k("v"), vaultAuth: k("va"), mint: k("m") })].map((x) => [x.data[0], x.data.length, x.keys.length]);
-  check("instruction tags, data lengths and account counts (§10.3)", JSON.stringify(lens) === JSON.stringify([[0, 41, 5], [1, 41, 5], [2, 140, 4], [3, 33, 3], [4, 69, 4], [5, 1, 3], [6, 1, 4], [7, 1, 2], [8, 9, 5], [9, 1, 3], [8, 9, 8], [9, 1, 8]]), JSON.stringify(lens));
+  check("instruction tags, data lengths and account counts (§10.3)", JSON.stringify(lens) === JSON.stringify([[0, 42, 7], [1, 41, 5], [2, 139, 5], [3, 33, 3], [4, 69, 4], [5, 1, 3], [6, 1, 4], [7, 1, 2], [8, 9, 5], [9, 1, 3], [8, 9, 8], [9, 1, 8]]), JSON.stringify(lens));
   const ic = M.decodeIx(M.initConfig({ market: k("p"), admin: k("a"), config: k("c"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), ...T5 }).data, []);
-  check("InitConfig data: delay, grace, min_sol, min_lean, term", ic.delay === 1 && ic.grace === 2 && ic.minSol === 3n && ic.minLean === 4n && ic.term === 5);
+  check("InitConfig data: delay, grace, min_sol, min_lean, term, the canonical base's bump; its sixth account is that base", ic.delay === 1 && ic.grace === 2 && ic.minSol === 3n && ic.minLean === 4n && ic.term === 5 && ic.canonBump === M.canonBase(k("c"), k("p"))[1]
+    && M.initConfig({ market: k("p"), admin: k("a"), config: k("c"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), ...T5 }).keys[5].pubkey === M.canonBase(k("c"), k("p"))[0]);
+  // the superseded programs' instructions are still read: v1 (Post of 139 bytes, 3 or 7 accounts), v2 (Post of 140, 4 or 7)
+  {
+    const post139 = M.post({ market: k("p"), kind: 0, sponsor: k("s"), bounty: k("b"), config: k("c"), expiry: 5, statementHash: h, envHash: h }).data, post140 = Uint8Array.from([...post139, 254]);
+    check("decodeIx: a Post of today (139 bytes, 5 accounts), of v2 (140 bytes, 4 accounts: its bounty bump) and of v1 (139 bytes, 3 accounts) are told apart",
+      !M.decodeIx(post139, [k("s"), k("b"), k("c"), M.SYSTEM, k("cb")]).v1 && M.decodeIx(post139, [k("s"), k("b"), k("c"), M.SYSTEM, k("cb")]).accounts.canonBase === k("cb")
+      && M.decodeIx(post140, [k("s"), k("b"), k("c"), M.SYSTEM]).v2 === true && M.decodeIx(post140, [k("s"), k("b"), k("c"), M.SYSTEM]).bountyBump === 254 && M.decodeIx(post139, [k("s"), k("b"), k("c")]).v1 === true);
+  }
   const lp = M.post({ market: k("p"), kind: 1, sponsor: k("s"), bounty: k("b"), config: k("c"), refundOwner: k("r"), vault: k("v"), vaultAuth: k("va"), bump: 250, expiry: 99, programId: k("prog"), buildHash: h, statementHash: h, envHash: H("e") });
   const d = M.decodeIx(lp.data, lp.keys.map((x) => x.pubkey));
-  check("Post ($LEAN) encodes and decodes: 7 accounts, the system program fourth, vault_auth writable, the four hashes", lp.keys.length === 7 && lp.keys[3].pubkey === M.SYSTEM && lp.keys[6].isWritable && lp.keys[1].isSigner && d.kind === 1 && d.bump === 250 && d.expiry === 99 && d.programId === k("prog") && d.buildHash === h && d.envHash === H("e") && d.accounts.vault === k("v") && d.accounts.refundOwner === k("r"));
-  check("Post ($LEAN): the refund owner is the sponsor unless given", M.post({ market: k("p"), kind: 1, sponsor: k("s"), bounty: k("b"), config: k("c"), vault: k("v"), vaultAuth: k("va"), statementHash: h, envHash: h }).keys[4].pubkey === k("s"));
+  check("Post ($LEAN) encodes and decodes: 8 accounts, the system program fourth, the canonical base fifth, vault_auth writable, the four hashes", lp.keys.length === 8 && lp.keys[3].pubkey === M.SYSTEM && lp.keys[4].pubkey === M.canonBase(k("c"), k("p"))[0] && lp.keys[7].isWritable && lp.keys[1].isSigner && d.kind === 1 && d.bump === 250 && d.expiry === 99 && d.programId === k("prog") && d.buildHash === h && d.envHash === H("e") && d.accounts.vault === k("v") && d.accounts.refundOwner === k("r"));
+  check("Post ($LEAN): the refund owner is the sponsor unless given", M.post({ market: k("p"), kind: 1, sponsor: k("s"), bounty: k("b"), config: k("c"), vault: k("v"), vaultAuth: k("va"), statementHash: h, envHash: h }).keys[5].pubkey === k("s"));
   // the canonical bounty of a statement: its address from the config, the kind and the four hashes; it does not sign
   const st4 = { programId: k("prog"), buildHash: h, statementHash: H("s"), envHash: H("e") };
   const can = M.canonicalBounty({ market: k("p"), config: k("c"), kind: 0, ...st4 });
-  const seed = createHash("sha256").update(Buffer.concat([Buffer.from(M.b58decode(k("c"))), Buffer.from([0]), Buffer.from(M.b58decode(k("prog"))), Buffer.from(h, "hex"), Buffer.from(H("s"), "hex"), Buffer.from(H("e"), "hex")])).digest();
-  check("canonicalBounty: the address of [\"cbt1\", sha256(config ‖ kind ‖ four hashes), bump]", can.address === M.createProgramAddress([Buffer.from("cbt1"), seed, [can.bump]], k("p"))
-    && M.canonicalBounty({ market: k("p"), config: k("c"), kind: 1, ...st4 }).address !== can.address && M.canonicalBounty({ market: k("p"), config: k("c2"), kind: 0, ...st4 }).address !== can.address
-    && M.canonicalBounty({ market: k("p"), config: k("c"), kind: 0, ...st4, envHash: H("e2") }).address !== can.address);
+  const seed = Buffer.from(createHash("sha256").update(Buffer.concat([Buffer.from([0]), Buffer.from(M.b58decode(k("prog"))), Buffer.from(h, "hex"), Buffer.from(H("s"), "hex"), Buffer.from(H("e"), "hex")])).digest().map((x) => x & 0x7f));
+  const [cbase, cbump] = M.findProgramAddress([Buffer.from("cbs1"), M.b58decode(k("c"))], k("p"));
+  check("canonicalBounty: sha256(base ‖ seed ‖ market), base = [\"cbs1\", config], seed = sha256(kind ‖ four hashes) with each byte's top bit cleared: no bump of its own, one address a statement",
+    can.address === M.b58encode(createHash("sha256").update(Buffer.concat([Buffer.from(M.b58decode(cbase)), seed, Buffer.from(M.b58decode(k("p")))])).digest()) && can.base === cbase && can.baseBump === cbump && can.bump === undefined
+    && seed.every((x) => x < 128) && M.canonicalBounty({ market: k("p"), config: k("c"), kind: 1, ...st4 }).address !== can.address && M.canonicalBounty({ market: k("p"), config: k("c2"), kind: 0, ...st4 }).address !== can.address
+    && M.canonicalBounty({ market: k("p"), config: k("c"), kind: 0, ...st4, envHash: H("e2") }).address !== can.address && M.canonicalBounty({ market: k("p2"), config: k("c"), kind: 0, ...st4 }).address !== can.address);
   const pc = M.postCanonical({ market: k("p"), sponsor: k("s"), config: k("c"), kind: 0, ...st4 }), pcd = M.decodeIx(pc.ixs[1].data, pc.ixs[1].keys.map((x) => x.pubkey));
-  check("postCanonical: the rent sent to the address, then a Post it does not sign, expiry 0, its bump last", pc.bounty === can.address && pc.ixs.length === 2 && pc.ixs[0].programId === M.SYSTEM && pc.ixs[0].keys[1].pubkey === can.address
-    && Buffer.from(pc.ixs[0].data).readBigUInt64LE(4) === BigInt(M.BOUNTY_RENT) && !pc.ixs[1].keys[1].isSigner && pc.ixs[1].keys[1].isWritable && pcd.expiry === 0 && pcd.bountyBump === can.bump && pc.ixs[1].data.length === 140);
+  check("postCanonical: the rent sent to the address, then a Post it does not sign, expiry 0, the config's canonical base fifth", pc.bounty === can.address && pc.ixs.length === 2 && pc.ixs[0].programId === M.SYSTEM && pc.ixs[0].keys[1].pubkey === can.address
+    && Buffer.from(pc.ixs[0].data).readBigUInt64LE(4) === BigInt(M.BOUNTY_RENT) && !pc.ixs[1].keys[1].isSigner && pc.ixs[1].keys[1].isWritable && pcd.expiry === 0 && pc.ixs[1].keys[4].pubkey === cbase && pc.ixs[1].data.length === 139);
   const pcl = M.postCanonical({ market: k("p"), sponsor: k("s"), config: k("c"), kind: 1, ...st4, mint: k("m") });
-  check("postCanonical ($LEAN): the vault is the associated token account of the canonical bounty's authority", pcl.ixs.length === 3 && pcl.ixs[1].programId === M.ATA && pcl.vault === M.ataAddress(M.vaultAuth(pcl.bounty, k("p"))[0], k("m")) && pcl.ixs[2].keys[5].pubkey === pcl.vault && pcl.ixs[2].keys[4].pubkey === k("s"));
+  check("postCanonical ($LEAN): the vault is the associated token account of the canonical bounty's authority", pcl.ixs.length === 3 && pcl.ixs[1].programId === M.ATA && pcl.vault === M.ataAddress(M.vaultAuth(pcl.bounty, k("p"))[0], k("m")) && pcl.ixs[2].keys[6].pubkey === pcl.vault && pcl.ixs[2].keys[5].pubkey === k("s"));
   const aw = M.decodeIx(M.award({ market: k("p"), checker: k("k"), config: k("c"), bounty: k("b"), payee: k("y"), index: 7, commitment: h, verdictHash: H("v") }).data, [k("k"), k("c"), k("b"), k("y")]);
   check("Award data: index u32 at 1, commitment at 5, verdict hash at 37", aw.index === 7 && aw.commitment === h && aw.verdictHash === H("v"));
   const bytes = encodeBounty({ state: 2, kind: 1, vaultBump: 3, submissions: 9, config: k("c"), sponsor: k("s"), refundOwner: k("r"), vault: k("v"), base: 4_120_320, expiry: 1000, grace: 20, delay: 30,
@@ -98,8 +108,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check("vaultParts: the sponsor's part is what the escrow holds above the receipts' total", (({ total, contributed, sponsor }) => total === 100n && contributed === 30n && sponsor === 70n)(M.vaultParts(100n, { contributed: 30n })) && M.vaultParts(10n, { contributed: 30n }).sponsor === 0n);
   const sw = M.sweep({ treasury: k("t"), tconfig: k("tc"), auth: k("au"), from: k("x"), leanAcct: k("la"), leanMint: k("m") });
   check("treasury Sweep: tag 4, six accounts, from and the treasury's $LEAN account writable", sw.data.length === 1 && sw.data[0] === 4 && sw.keys.length === 6 && sw.keys[2].isWritable && sw.keys[3].isWritable && M.decodeTreasuryIx(sw.data, sw.keys.map((x) => x.pubkey)).name === "Sweep");
-  const cfg = encodeConfig({ admin: k("a"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 60, grace: 3600, minSol: 10_000_000, minLean: 5, term: 86400 });
-  check("config layout: 224 bytes, magic \"LPMCONF2\", min_sol at 200, min_lean at 208, term at 216", cfg.length === 224 && Buffer.from(cfg).readBigUInt64LE(0) === 0x32464e4f434d504cn && M.decodeConfig(cfg).checker === k("k") && M.decodeConfig(cfg).grace === 3600
+  const cfg = encodeConfig({ admin: k("a"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 60, grace: 3600, minSol: 10_000_000, minLean: 5, term: 86400, canonBase: k("cb"), canonBump: 253, nextAdmin: k("a2"), adminFrom: 2000 });
+  const dc = M.decodeConfig(cfg), v2c = M.decodeConfig(encodeConfig({ v2: true, admin: k("a"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 60, grace: 3600, term: 9 }));
+  check("config layout: the canonical base's bump at 137, the pending admin at 224 and its time at 256, the canonical base at 264; a v2 config (224 bytes) is read as superseded",
+    dc.canonBump === 253 && dc.nextAdmin === k("a2") && dc.adminFrom === 2000 && dc.canonBase === k("cb") && !dc.old && M.adminAt(dc, 1999) === k("a") && M.adminAt(dc, 2000) === k("a2")
+    && v2c.v2 === true && v2c.old === true && v2c.term === 9 && v2c.canonBase === undefined);
+  check("config layout: 296 bytes, magic \"LPMCONF3\", min_sol at 200, min_lean at 208, term at 216", cfg.length === 296 && Buffer.from(cfg).readBigUInt64LE(0) === 0x33464e4f434d504cn && M.decodeConfig(cfg).checker === k("k") && M.decodeConfig(cfg).grace === 3600
     && M.decodeConfig(cfg).minSol === 10_000_000n && M.decodeConfig(cfg).minLean === 5n && M.decodeConfig(cfg).term === 86400 && M.decodeConfig(encodeConfig({ v1: true, admin: k("a"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 60, grace: 3600 })).v1 === true);
   check("rent: bounty 4,120,320, receipt 1,447,680, config 2,449,920, treasury 3,229,440", M.BOUNTY_RENT === 4_120_320 && M.rent(464) === 4_120_320n && M.RECEIPT_RENT === 1_447_680 && M.rent(80) === 1_447_680n && M.rent(224) === 2_449_920n && M.rent(336) === 3_229_440n);
   const pend = encodeConfig({ admin: k("a"), checker: k("k"), feeVault: k("f"), leanMint: k("m"), delay: 60, grace: 3600, nextChecker: k("k2"), nextFrom: 1000 });
@@ -478,7 +492,7 @@ try {
   const kf = pathM.join(mkdtempSync(pathM.join(process.env.SCRATCH || os.tmpdir(), "lpm-key-")), "crank.json");
   writeFileSync(kf, JSON.stringify([...createHash("sha256").update("crank-seed").digest(), ...Buffer.alloc(32)]), { mode: 0o600 });
   Object.assign(W.w, { apply: true, market: W.market, configAddr: W.config, sent: [] });
-  const b = await boot({ port: 18472, world: W, env: { ...env, CRANK_KEY: kf, RELEASE_EVERY: "1" } });
+  const b = await boot({ port: 18472, world: W, env: { ...env, CRANK_KEY: kf, RELEASE_EVERY: "1", CRANK_FLOOR: "0" } });
   try {
     for (let i = 0; i < 100 && (W.w.accounts.has(can.address) || W.w.accounts.has(paid)); i++) await sleep(200);
     const sentNames = W.w.txs.slice(-W.w.sent.length).flatMap((t) => t.tx.transaction.message.instructions.map((ix) => ({ p: t.keys[ix.programIdIndex], d: M.decodeIx(M.b58decode(ix.data), ix.accounts.map((k) => t.keys[k])) })).filter((x) => x.p === W.market).map((x) => `${x.d.name}:${x.d.accounts.bounty === can.address ? "can" : x.d.accounts.bounty === paid ? "paid" : "other"}`));
@@ -509,33 +523,159 @@ try {
     const T = Math.floor(Date.now() / 1000), mint = S.config.leanMint, plain = (x) => JSON.parse(JSON.stringify(x, (_, v) => (typeof v === "bigint" ? v.toString() : v)));
     const mk = (name, f, receipts = []) => ({ address: addr(name), live: true, market: W.market, receipts: receipts.map(([who, amount]) => ({ address: addr(`${name}-receipt-${who}`), bounty: addr(name), contributor: addr(who), amount: String(amount) })),
       account: plain(M.decodeBounty(encodeBounty({ config: W.config, sponsor: addr("sp"), expiry: T - 1000, grace: 100, delay: 50, statementHash: H("s"), envHash: H("e"), receipts: receipts.length,
-        contributed: receipts.reduce((n, r) => n + BigInt(r[1]), 0n), ...f }), addr(name))) });
+        contributed: receipts.reduce((n, r) => n + BigInt(r[1]), 0n), ...f, ...(f.kind === M.LEAN ? { vaultBump: M.vaultAuth(addr(name), f.mkt ?? W.market)[1] } : {}) }), addr(name))) });
     const world = (...bs) => ({ S: { bounties: new Map(bs.map((b) => [b.address, b])), config: S.config }, M, MARKET: W.market });
-    const names = (l) => l.map((w) => `${w.what}:${w.ixs.map((i) => (i.programId === M.ATA ? "ata" : i.data[0])).join("+")}:${w.ixs.at(-1).keys.length}`).join(" ");
+    const names = (l) => l.map((w) => (w.skip ? `${w.what}:waits` : `${w.what}:${w.ixs.map((i) => (i.programId === M.ATA ? "ata" : i.programId === M.SYSTEM ? "transfer" : i.data[0])).join("+")}:${w.ixs.at(-1).keys.length}`)).join(" ");
     const crank = addr("crank");
+    // a fake chain for what the crank reads before it sends: token accounts by address
+    const tokenAcct = (owner, amount = 0n, m = mint) => { const d = Buffer.alloc(170); d.set(M.key(m), 0); d.set(M.key(owner), 32); d.writeBigUInt64LE(BigInt(amount), 64); d[108] = 1; return { owner: M.TOKEN_2022, lamports: 2_074_080, data: d }; };
+    const chainOf = (m) => (a) => m.get(a) ?? null;
     const open = mk("v-open", { expiry: T + 1000 }, [["u1", 5]]);
-    check("crank: an open, unexpired vault with receipts: nothing to send", dueWork(world(open), new Map(), crank).length === 0);
-    const expired = mk("v-expired", {}, [["u1", 5], ["u2", 7]]), ew = dueWork(world(expired), new Map(), crank);
+    check("crank: an open, unexpired vault with receipts: nothing to send", dueWork(world(open)).length === 0);
+    const expired = mk("v-expired", {}, [["u1", 5], ["u2", 7]]), ew = dueWork(world(expired));
     check("crank: past expiry + grace, each receipt's RefundContribution (bounty, receipt, contributor) and the sponsor's Refund", names(ew) === "receipt:9:3 receipt:9:3 refund:7:2"
       && ew[0].ixs[0].keys.map((k) => k.pubkey).join() === [addr("v-expired"), addr("v-expired-receipt-u1"), addr("u1")].join() && ew[2].ixs[0].keys[1].pubkey === addr("sp") && !ew[2].ixs[0].keys[1].isSigner);
-    check("crank: inside the grace period nothing is refunded", dueWork(world(mk("v-grace", { expiry: T - 50, grace: 100 }, [["u1", 5]])), new Map(), crank).length === 0);
+    check("crank: inside the grace period nothing is refunded", dueWork(world(mk("v-grace", { expiry: T - 50, grace: 100 }, [["u1", 5]]))).length === 0);
     const refunding = mk("v-refunding", { state: M.REFUNDING }, [["u1", 5]]);
-    check("crank: a refunding vault with a receipt left: the receipt, not yet the close", names(dueWork(world(refunding), new Map(), crank)) === "receipt:9:3");
-    check("crank: a refunding vault with no receipt left: the Refund that closes it", names(dueWork(world(mk("v-done", { state: M.REFUNDING })), new Map(), crank)) === "refund:7:2");
+    check("crank: a refunding vault with a receipt left: the receipt, not yet the close", names(dueWork(world(refunding))) === "receipt:9:3");
+    check("crank: a refunding vault with no receipt left: the Refund that closes it", names(dueWork(world(mk("v-done", { state: M.REFUNDING })))) === "refund:7:2");
     const paid = mk("v-paid", { state: M.PAID, kind: M.LEAN, vault: addr("vault-x"), vaultBump: 250 }, [["u1", 5]]); paid.account.contributed = "0";
-    check("crank: a paid $LEAN vault's receipt is closed with three accounts (its rent back), no token account made", names(dueWork(world(paid), new Map(), crank)) === "receipt:9:3");
-    const lean = mk("v-lean", { kind: M.LEAN, vault: addr("vault-y"), vaultBump: 251, refundOwner: addr("ro") }, [["u1", 5]]), lw = dueWork(world(lean), new Map(), crank);
-    check("crank: an expired $LEAN vault: the contributor's and the refund owner's associated token accounts are made first, by the crank", names(lw) === "receipt:ata+9:8 refund:ata+7:7"
-      && lw[0].ixs[0].keys[0].pubkey === crank && lw[0].ixs[0].keys[2].pubkey === addr("u1") && lw[0].ixs[1].keys[3].pubkey === M.ataAddress(addr("u1"), mint)
-      && lw[1].ixs[0].keys[2].pubkey === addr("ro") && lw[1].ixs[1].keys[2].pubkey === M.ataAddress(addr("ro"), mint) && lw[1].ixs[1].keys[3].pubkey === addr("vault-y"));
+    check("crank: a paid $LEAN vault's receipt is closed with three accounts (its rent back), no token account needed", names(dueWork(world(paid))) === "receipt:9:3");
+    // $LEAN: the crank pays only into accounts that are there, and makes none (the red team's M3)
+    const lean = mk("v-lean", { kind: M.LEAN, vault: addr("vault-y"), vaultBump: 251, refundOwner: addr("ro") }, [["u1", 5]]);
+    const vaultY = [addr("vault-y"), tokenAcct(addr("some-authority"), 105n)];
+    const none = dueWork(world(lean), { get: chainOf(new Map([vaultY])), payer: crank });
+    check("crank: an expired $LEAN vault whose contributor and refund owner have no $LEAN account: both items wait; the crank makes no account for anyone", names(none) === "receipt:waits refund:waits"
+      && none[0].owner === addr("u1") && none[1].owner === addr("ro") && /makes none/.test(none[0].skip));
+    const both = dueWork(world(lean), { get: chainOf(new Map([vaultY, [M.ataAddress(addr("u1"), mint), tokenAcct(addr("u1"))], [M.ataAddress(addr("ro"), mint), tokenAcct(addr("ro"))]])), payer: crank });
+    check("crank: …with their associated accounts there: RefundContribution and Refund into them, one instruction each, no account made", names(both) === "receipt:9:8 refund:7:7"
+      && both[0].ixs[0].keys[3].pubkey === M.ataAddress(addr("u1"), mint) && both[1].ixs[0].keys[2].pubkey === M.ataAddress(addr("ro"), mint) && both[1].ixs[0].keys[3].pubkey === addr("vault-y")
+      && both.every((w) => w.ixs.every((i) => i.programId === W.market)));
+    const wrong = dueWork(world(lean), { get: chainOf(new Map([vaultY, [M.ataAddress(addr("u1"), mint), tokenAcct(addr("someone-else"))], [M.ataAddress(addr("ro"), mint), tokenAcct(addr("ro"), 0n, addr("other-mint"))]])), payer: crank });
+    check("crank: an account at the associated address that is another owner's, or of another mint, is not paid into", names(wrong) === "receipt:waits refund:waits");
+    // (L6) a $LEAN bounty that owes its sponsor nothing is closed with no token account of the refund owner's
+    const owesNothing = mk("v-lean-done", { kind: M.LEAN, state: M.REFUNDING, vault: addr("vault-z"), vaultBump: 252, refundOwner: addr("ro2") });
+    const cl = dueWork(world(owesNothing), { get: chainOf(new Map([[addr("vault-z"), tokenAcct(addr("some-authority"), 0n)]])), payer: crank });
+    check("crank: a $LEAN bounty whose vault owes nothing is closed though its refund owner has no $LEAN account (the destination is not looked at)", names(cl) === "refund:7:7" && cl[0].ixs.length === 1);
+    const owes = dueWork(world(owesNothing), { get: chainOf(new Map([[addr("vault-z"), tokenAcct(addr("some-authority"), 9n)]])), payer: crank });
+    check("crank: …and waits when a stray amount is owed and there is no account to take it", names(owes) === "refund:waits");
     const awarded = mk("v-awarded", { state: M.AWARDED, winner: addr("w"), feeVault: addr("fv"), awardTime: T - 10, delay: 50 }, [["u1", 5]]);
-    check("crank: an awarded vault inside its veto window: nothing, whatever its expiry; after it: the Release, never a refund", dueWork(world(awarded), new Map(), crank).length === 0
-      && names(dueWork(world(awarded), new Map(), crank, { t: T + 41 })) === "release:6:4");
-    const tried = new Map([[addr("v-expired-receipt-u1"), Date.now()]]);
-    check("crank: what was sent in the last two minutes is left out; at most `most` a pass", names(dueWork(world(expired), tried, crank)) === "receipt:9:3 refund:7:2" && dueWork(world(expired), new Map(), crank, { most: 1 }).length === 1);
-    const v1 = mk("v-old", { v1: true, kind: M.LEAN, vault: addr("vault-o"), refundOwner: addr("the-refund-account") }); v1.market = addr("old-market");
-    const ow = dueWork({ ...world(v1), MARKET: W.market }, new Map(), crank);
+    check("crank: an awarded vault inside its veto window: nothing, whatever its expiry; after it: the Release, never a refund", dueWork(world(awarded)).length === 0
+      && names(dueWork(world(awarded), { t: T + 41 })) === "release:6:4");
+    const leanWon = mk("v-lean-won", { kind: M.LEAN, state: M.AWARDED, winner: addr("winner-wallet"), vault: addr("vault-w"), vaultBump: 249, awardTime: T - 100, delay: 50 });
+    const vaultW = [addr("vault-w"), tokenAcct(addr("some-authority"), 50n)];
+    check("crank: a $LEAN Release waits while the winner has no $LEAN account, and goes into its associated account once it is there", names(dueWork(world(leanWon), { get: chainOf(new Map([vaultW])), payer: crank })) === "release:waits"
+      && names(dueWork(world(leanWon), { get: chainOf(new Map([vaultW, [M.ataAddress(addr("winner-wallet"), mint), tokenAcct(addr("winner-wallet"))]])), payer: crank })) === "release:6:7");
+    // (L8/L9) a SOL payout below the rent of an empty account, to an empty winner or fee vault: topped up in the same transaction
+    const dust = mk("v-dust", { state: M.AWARDED, winner: addr("w-empty"), feeVault: addr("fv-empty"), awardTime: T - 100, delay: 50, base: 4_120_320 });
+    dust.lamports = String(4_120_320 + 100_000);
+    const min0 = 890_880n, du = dueWork(world(dust), { payer: crank, min0 });
+    check("crank: a SOL Release that would leave an empty winner and an empty fee vault below the rent of an empty account: two transfers of what is missing, then the Release, in one transaction",
+      names(du) === "release:transfer+transfer+6:4" && du[0].ixs[0].keys[0].pubkey === crank && du[0].ixs[0].keys[1].pubkey === addr("w-empty") && Buffer.from(du[0].ixs[0].data).readBigUInt64LE(4) === min0 - 95_000n
+      && du[0].ixs[1].keys[1].pubkey === addr("fv-empty") && Buffer.from(du[0].ixs[1].data).readBigUInt64LE(4) === min0 - 5_000n && du[0].topUp === 2n * min0 - 100_000n && du[0].topUp <= 2n * min0);
+    const funded = new Map([[addr("w-empty"), { owner: M.SYSTEM, lamports: 1, data: Buffer.alloc(0) }], [addr("fv-empty"), { owner: M.SYSTEM, lamports: 5, data: Buffer.alloc(0) }]]);
+    check("crank: no top-up when the accounts hold something, when the payout is above that rent, or for a tool that names no payer", names(dueWork(world(dust), { payer: crank, min0, get: chainOf(funded) })) === "release:6:4"
+      && names(dueWork(world({ ...dust, lamports: String(4_120_320 + 40_000_000) }), { payer: crank, min0 })) === "release:6:4" && names(dueWork(world(dust), { min0 })) === "release:6:4");
+    // order and waiting (the red team's M4)
+    const fail = new Map([[addr("v-expired-receipt-u1"), { n: 1, until: Date.now() + 60000 }]]);
+    check("crank: an item that failed is left out until its time; at most `most` a pass", names(dueWork(world(expired), { fail })) === "receipt:9:3 refund:7:2" && dueWork(world(expired), { most: 1 }).length === 1);
+    const v1 = mk("v-old", { v1: true, mkt: addr("old-market"), kind: M.LEAN, vault: addr("vault-o"), refundOwner: addr("the-refund-account") }); v1.market = addr("old-market");
+    const oldChain = chainOf(new Map([[addr("vault-o"), tokenAcct(addr("x"), 3n)], [addr("the-refund-account"), tokenAcct(addr("its-owner"))]]));
+    const ow = dueWork({ ...world(v1), MARKET: W.market }, { get: oldChain, payer: crank });
     check("crank: a superseded program's expired bounty is refunded by its own program, into its recorded refund account", ow.length === 1 && ow[0].ixs.length === 1 && ow[0].ixs[0].programId === addr("old-market") && ow[0].ixs[0].keys[2].pubkey === addr("the-refund-account"));
+
+    // ---- the crank's passes against a chain in memory (the red team's M3, M4, L8/L9) ----
+    const ckey = keyOf("cranker");
+    /** A node in memory: `accounts` (address → account), `failing(ixs)` says which sends are refused. */
+    const node = (accounts, { balance = 10n ** 9n, failing = () => false } = {}) => {
+      const n = { sent: [], refused: 0, calls: [], call: async (method, params) => {
+        n.calls.push(method);
+        if (method === "getBalance") return { value: Number(balance) };
+        if (method === "getMultipleAccounts") return { value: params[0].map((k) => { const x = accounts.get(k); return x ? { owner: x.owner, lamports: Number(x.lamports), data: [Buffer.from(x.data).toString("base64"), "base64"] } : null; }) };
+        if (method === "getMinimumBalanceForRentExemption") return 890_880;
+        if (method === "getLatestBlockhash") return { value: { blockhash: addr("bh") } };
+        if (method === "sendTransaction") { const ixs = n.pending; if (failing(ixs)) { n.refused++; throw new Error("custom program error: 0x7"); } n.sent.push(ixs); return `sig${n.sent.length}`; }
+        throw new Error(`no ${method}`);
+      } };
+      return n;
+    };
+    // M3: a bounty with 100 receipts of 100 owners that have no $LEAN account, and a refund owner without one
+    {
+      const hundred = mk("v-burn", { kind: M.LEAN, state: M.REFUNDING, vault: addr("vault-burn"), vaultBump: M.vaultAuth(addr("v-burn"), W.market)[1], refundOwner: addr("burn-ro") }, Array.from({ length: 100 }, (_, i) => [`burner-${i}`, 1_000_000]));
+      const n = node(new Map([[addr("vault-burn"), tokenAcct(addr("auth"), 100_000_000n)]])), state = {}, logs = [];
+      let nowMs = Date.now();
+      for (let p = 0; p < 8; p++) { await crankPass({ ...world(hundred), RPC: n, crank: crankSettings({}) }, ckey, state, (m) => logs.push(m), { t: T, nowMs }); nowMs += 60000; }
+      check("crank (the rent attack): 100 receipts whose owners have no $LEAN account: over eight passes it sends nothing, makes no account, spends nothing; the items wait for their recipients",
+        n.calls.filter((m) => m === "sendTransaction").length === 0 && state.spent === 0n && state.waits.size > 0 && [...state.waits.values()].every((w) => /makes none/.test(w.why)), `${n.calls.filter((m) => m === "sendTransaction").length} sends, spent ${state.spent}`);
+    }
+    // M4: 96 receipts that always fail, of a bounty the backend met first; an honest Release and an honest bounty's refunds behind them
+    {
+      const N = 96, evil = mk("v-evil", { kind: M.LEAN, state: M.REFUNDING, vault: addr("vault-evil"), vaultBump: M.vaultAuth(addr("v-evil"), W.market)[1], refundOwner: addr("evil-ro") }, Array.from({ length: N }, (_, i) => [`memo-wallet-${i}`, 1_000_000]));
+      const good = mk("v-good", { state: M.AWARDED, winner: addr("gw"), feeVault: addr("gf"), awardTime: T - 1000, delay: 50 }); good.lamports = String(4_120_320 + 5_000_000_000);
+      const honest = mk("v-honest", { state: M.REFUNDING }, [["h1", 5], ["h2", 6], ["h3", 7]]);
+      const accounts = new Map([[addr("vault-evil"), tokenAcct(addr("auth"), BigInt(N) * 1_000_000n)], [addr("gw"), { owner: M.SYSTEM, lamports: 1n, data: Buffer.alloc(0) }], [addr("gf"), { owner: M.SYSTEM, lamports: 1n, data: Buffer.alloc(0) }]]);
+      for (let i = 0; i < N; i++) accounts.set(M.ataAddress(addr(`memo-wallet-${i}`), mint), tokenAcct(addr(`memo-wallet-${i}`)));
+      const sends = [], state = {}, ctx = world(evil, good, honest);
+      const RPC = node(accounts);
+      const origCall = RPC.call;
+      let landed = [];
+      // every send is decoded from its transaction: the evil bounty's fail, the others land
+      RPC.call = async (m, p) => {
+        if (m !== "sendTransaction") return origCall(m, p);
+        const tx = Buffer.from(p[0], "base64"), evilKey = Buffer.from(M.b58decode(addr("v-evil")));
+        const isEvil = tx.includes(evilKey);
+        sends.push(isEvil);
+        if (isEvil) throw new Error("custom program error: 0x7 (the destination needs a memo)");
+        landed.push(tx);
+        return `sig${sends.length}`;
+      };
+      let nowMs = Date.now(), firstPass = null, releasedIn = null, honestIn = null;
+      for (let pass = 1; pass <= 120; pass++) {
+        const before = landed.length;
+        const out = await crankPass({ ...ctx, RPC, crank: crankSettings({}) }, ckey, state, () => {}, { t: T, nowMs });
+        if (pass === 1) firstPass = out.map((w) => `${w.what}:${w.address === addr("v-good") ? "good" : w.address === addr("v-honest") ? "honest" : "evil"}`);
+        if (releasedIn === null && out.some((w) => w.address === addr("v-good"))) { releasedIn = pass; ctx.S.bounties.delete(addr("v-good")); }
+        const hs = out.filter((w) => w.address === addr("v-honest") && w.what === "receipt");
+        if (hs.length) { honestIn ??= pass; const h = ctx.S.bounties.get(addr("v-honest")); h.receipts = h.receipts.filter((r) => !hs.some((w) => w.id === r.address)); }
+        void before; nowMs += 60000;
+      }
+      const failingSends = sends.filter(Boolean).length;
+      check("crank (starvation): 96 always-failing receipts of a bounty met first: the honest Release and the honest bounty's refunds go out in the first pass, ahead of them",
+        releasedIn === 1 && honestIn === 1 && firstPass[0] === "release:good" && firstPass.filter((x) => x === "receipt:honest").length === 3, `released in pass ${releasedIn}, honest receipts in pass ${honestIn}; first pass ${firstPass.join(" ")}`);
+      check("crank (starvation): a failing item waits 2, 4, 8 … minutes between tries: over two hours each is tried at most 7 times (2,880 failing sends before; now a quarter of that or less)",
+        failingSends <= N * 7 && failingSends >= N && [...state.fail.values()].some((f) => f.n >= 5), `${failingSends} failing sends of ${sends.length}; waits ${state.waits.size}: ${[...state.waits.values()][0]?.why}`);
+      const order = inOrder(dueItems(world(evil, good, mk("v-honest2", { state: M.REFUNDING }, [["h1", 5], ["h2", 6]])), T), new Map([[addr("v-evil-receipt-memo-wallet-0"), { n: 3, until: 0 }]]));
+      check("crank (order): Releases first, then items that never failed before those that did, the bounties taking turns", order[0].what === "release" && order[1].address !== order[2].address
+        && order.findIndex((w) => w.id === addr("v-evil-receipt-memo-wallet-0")) === order.length - 1, order.slice(0, 4).map((w) => `${w.what}:${w.id.slice(0, 4)}`).join(" ") + ` last at ${order.findIndex((w) => w.id === addr("v-evil-receipt-memo-wallet-0"))} of ${order.length}`);
+    }
+    // the balance floor and the day's budget
+    {
+      const many = mk("v-many", { state: M.REFUNDING }, Array.from({ length: 10 }, (_, i) => [`m${i}`, 5]));
+      const low = node(new Map(), { balance: 49_999_999n }), logs = [], st = {};
+      await crankPass({ ...world(many), RPC: low, crank: crankSettings({}) }, ckey, st, (m) => logs.push(m), { t: T });
+      await crankPass({ ...world(many), RPC: low, crank: crankSettings({}) }, ckey, st, (m) => logs.push(m), { t: T });
+      check("crank (floor): below its balance floor (0.05 SOL by default) it sends nothing, and says so once a day", !low.calls.includes("sendTransaction") && logs.length === 1 && /below its floor/.test(logs[0]), logs.join(" | "));
+      const n2 = node(new Map()), logs2 = [], st2 = {};
+      const out = await crankPass({ ...world(many), RPC: n2, crank: crankSettings({ CRANK_DAILY_BUDGET: "15000" }) }, ckey, st2, (m) => logs2.push(m), { t: T });
+      const again = await crankPass({ ...world(many), RPC: n2, crank: crankSettings({ CRANK_DAILY_BUDGET: "15000" }) }, ckey, st2, (m) => logs2.push(m), { t: T, nowMs: Date.now() + 300000 });
+      const tomorrow = await crankPass({ ...world(many), RPC: n2, crank: crankSettings({ CRANK_DAILY_BUDGET: "15000" }) }, ckey, st2, () => {}, { t: T, nowMs: Date.now() + 86400000 + 300000 });
+      check("crank (budget): a day's budget of three fees: three transactions, then nothing more that day (said once), and again the next day", out.length === 3 && again.length === 0 && st2.spent === 15000n - 0n && logs2.filter((m) => /budget/.test(m)).length === 1 && tomorrow.length === 3, `${out.length} ${again.length} ${tomorrow.length}`);
+      const s = crankSettings({ CRANK_FLOOR: "7", CRANK_DAILY_BUDGET: "8", CRANK_MOST: "9", CRANK_TOPUP: "0" });
+      check("crank: its limits come from CRANK_FLOOR, CRANK_DAILY_BUDGET, CRANK_MOST, CRANK_TOPUP", s.floor === 7n && s.budget === 8n && s.most === 9 && s.topup === false && crankSettings({}).topup === true && crankSettings({}).budget === 200_000_000n);
+    }
+    // L8/L9 through a pass: the top-up and the Release are one transaction, and the top-up counts in the budget
+    {
+      const dust2 = mk("v-dust2", { state: M.AWARDED, winner: addr("w-empty2"), feeVault: addr("fv-full"), awardTime: T - 100, delay: 50, base: 4_120_320 }); dust2.lamports = String(4_120_320 + 100_000);
+      const n = node(new Map([[addr("fv-full"), { owner: M.SYSTEM, lamports: 5_000_000n, data: Buffer.alloc(0) }]])), st = {}, txs = [];
+      const orig = n.call; n.call = async (m, p) => { if (m === "sendTransaction") txs.push(Buffer.from(p[0], "base64")); return orig(m, p); };
+      const out = await crankPass({ ...world(dust2), RPC: n, crank: crankSettings({}) }, ckey, st, () => {}, { t: T });
+      check("crank (a payout below an empty account's rent): one transaction with a transfer of what is missing to the empty winner and the Release; the fee vault, which holds lamports, gets none; the top-up counts in the day's spending",
+        out.length === 1 && txs.length === 1 && out[0].ixs.length === 2 && out[0].ixs[0].programId === M.SYSTEM && out[0].ixs[0].keys[1].pubkey === addr("w-empty2") && out[0].topUp === 890_880n - 95_000n && st.spent === 5000n + out[0].topUp);
+      const off = await crankPass({ ...world(dust2), RPC: node(new Map()), crank: crankSettings({ CRANK_TOPUP: "0" }) }, ckey, {}, () => {}, { t: T });
+      check("crank: with CRANK_TOPUP=0 the Release is sent alone", off.length === 1 && off[0].ixs.length === 1);
+      const tight = await crankPass({ ...world(dust2), RPC: node(new Map()), crank: crankSettings({ CRANK_DAILY_BUDGET: "100000" }) }, ckey, {}, () => {}, { t: T });
+      check("crank: a top-up the day's budget does not cover is not sent", tight.length === 0);
+    }
   }
   const { startFakeRpc } = await import("./fake-rpc.mjs");
   const rpcS = await startFakeRpc(W.w), { rpcClient } = await import("../chain.mjs");
