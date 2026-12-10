@@ -12,6 +12,9 @@ import Treasury.Proofs
 #print axioms Market.Proofs.initConfig_ok
 #print axioms Market.Proofs.setConfig_ok
 #print axioms Market.Proofs.storeTerms_ok
+#print axioms Market.Proofs.setDelayed_ok
+#print axioms Market.Proofs.setDelayed_inForce
+#print axioms Market.Proofs.checkPayee_ok
 #print axioms Market.Proofs.contribute_ok
 #print axioms Market.Proofs.settle_ok
 #print axioms Market.Proofs.refundContributionSol_ok
@@ -19,6 +22,7 @@ import Treasury.Proofs
 #print axioms Market.Proofs.releaseSol_ok
 #print axioms Market.Proofs.fee_split
 #print axioms Market.Proofs.releaseLean_checks
+#print axioms Market.Proofs.payOutLean_checks
 #print axioms Market.Proofs.refundLean_checks
 #print axioms Market.Proofs.refundContributionLean_checks
 #print axioms Market.Proofs.contributeLean_checks
@@ -30,6 +34,7 @@ import Treasury.Proofs
 #print axioms Market.Proofs.refund_layout_example
 #print axioms Market.Proofs.settle_layout_example
 #print axioms Market.Proofs.contribute_layout_example
+#print axioms Market.Proofs.setConfig_layout_example
 #print axioms Market.Proofs.stack_example
 #print axioms Market.Proofs.award_layout_example
 #print axioms Treasury.Proofs.buyback_ok
