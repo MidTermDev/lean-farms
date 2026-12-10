@@ -55,7 +55,8 @@ export function dueWork({ S, M, MARKET }, tried = new Map(), payer = null, { t =
     if (!b.live || !a) continue;
     const market = b.market || MARKET, mint = (S.configs?.[a.config] ?? S.config)?.leanMint, lean = a.kind === M.LEAN;
     if (lean && !mint) continue;
-    if (a.state === M.AWARDED) { if (t >= a.awardTime + a.delay) add("release", b.address, b.address, [M.release(market, b.address, a, mint)]); continue; }
+    if (a.state === M.AWARDED) { // (a $LEAN payout goes into the winner's associated token account, made first if it is not there)
+      if (t >= a.awardTime + a.delay) add("release", b.address, b.address, [...(lean && !a.v1 && payer ? [M.createAta({ payer, owner: a.winner, mint })] : []), M.release(market, b.address, a, mint)]); continue; }
     if (!M.refundDue(a, t)) continue;
     for (const r of b.receipts || []) {
       const x = M.refundContribution({ market, bounty: b.address, b: a, r, mint, payer });
@@ -72,7 +73,7 @@ export function dueWork({ S, M, MARKET }, tried = new Map(), payer = null, { t =
 }
 /** The Release instructions due now (awarded, veto window over, not tried in the last two minutes). */
 export async function dueReleases(ctx, tried = new Map()) {
-  return dueWork(ctx, tried, null, { most: Infinity }).filter((w) => w.what === "release").map((w) => ({ address: w.address, ix: w.ixs[0] }));
+  return dueWork(ctx, tried, null, { most: Infinity }).filter((w) => w.what === "release").map((w) => ({ address: w.address, ix: w.ixs.at(-1) }));
 }
 /** One pass of the release crank: sends what is due, one transaction each. */
 export async function crankPass(ctx, key, tried, log = console.log) {

@@ -93,7 +93,8 @@ check('decodeBounty: the bounty Award made', ba && ba.state === M.AWARDED && ba.
   && ba.verdictHash === aw.verdictHash && ba.awardIndex === aw.index && ba.submissions === 2);
 const r = M.release(market, aw.bounty, ba, c.leanMint);
 check('release(): built from the awarded record', eq(r.keys.map((k) => k.pubkey), [aw.bounty, ba.winner, ba.feeVault, ba.sponsor]) && r.data[0] === 6);
-const rl = M.release(market, pl.bounty, { ...bl, winner: pl.vault }, pl.leanMint);
+const rl = M.release(market, pl.bounty, { ...bl, winner: pl.sponsor }, pl.leanMint);
+check('release(): a $LEAN payout goes into the winner wallet\'s associated token account', rl.keys[1].pubkey === M.ataAddress(pl.sponsor, pl.leanMint));
 check('release(): a $LEAN record gives its vault authority from the stored bump', rl.keys[4].pubkey === pl.vaultAuth && rl.keys.length === 7);
 check('solPayout: 5% rounded down', eq(M.solPayout(M.rent(464) + 21n, { base: M.rent(464) }), { reward: 21n, fee: 1n, winner: 20n }));
 // receipts and the vault's parts

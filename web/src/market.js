@@ -150,12 +150,12 @@ const ix = (programId, keys, ...data) => ({
 const terms = ({ delay, grace, minSol = 0, minLean = 0, term }) => [u64(delay), u64(grace), u64(minSol), u64(minLean), u64(term)];
 /** delay, grace, term in seconds; minSol (lamports) and minLean (base units): the least amount of one Contribute. */
 export const initConfig = ({ market, admin, config, checker, feeVault, leanMint, ...t }) =>
-  ix(market, [[admin, true, false], [config, true, true], [checker, false, false], [feeVault, false, false],
+  ix(market, [[admin, true, false], [config, true, true], [checker, false, false], [feeVault, false, true],
     [leanMint, false, false]], u8(0), ...terms(t));
 /** `newAdmin` may be `admin`. A new checker takes effect `delay` seconds later (DESIGN.md §2.3). */
 export const setConfig = ({ market, admin, config, newAdmin, checker, feeVault, ...t }) =>
   ix(market, [[admin, true, false], [config, false, true], [newAdmin, false, false], [checker, false, false],
-    [feeVault, false, false]], u8(1), ...terms(t));
+    [feeVault, false, true]], u8(1), ...terms(t));
 /** kind 0 SOL; kind 1 $LEAN, with refundOwner (default: the sponsor), vault, vaultAuth and bump. programId may be
  * null (none). `canonical`: the bounty is the statement's canonical account (`canonicalBounty`), which does not sign
  * and is made by the program; `bountyBump` is its bump, and the expiry is the program's (`now + term`): 0 is sent. */
@@ -175,15 +175,19 @@ export const uploadMessage = (cluster, statementHash) =>
 /** `payee` may be `prover`. */
 export const submit = ({ market, prover, bounty, payee, commitment: c }) =>
   ix(market, [[prover, true, false], [bounty, false, true], [payee, false, false]], u8(3), key(c));
+/** `payee`: a SOL bounty's is the account Release pays (the program requires it writable here: an address the
+ * runtime would not let be written is refused); a $LEAN bounty's is the winner's wallet, whose $LEAN accounts
+ * Release may pay. */
 export const award = ({ market, checker, config, bounty, payee, index, commitment: c, verdictHash }) =>
-  ix(market, [[checker, true, false], [config, false, false], [bounty, false, true], [payee, false, false]],
+  ix(market, [[checker, true, false], [config, false, false], [bounty, false, true], [payee, false, true]],
     u8(4), u32(index), key(c), key(verdictHash));
 export const veto = ({ market, admin, config, bounty }) =>
   ix(market, [[admin, true, false], [config, false, false], [bounty, false, true]], u8(5));
 export const releaseSol = ({ market, bounty, winner, feeVault, sponsor }) =>
   ix(market, [[bounty, false, true], [winner, false, true], [feeVault, false, true], [sponsor, false, true]], u8(6));
-export const releaseLean = ({ market, bounty, winner, sponsor, vault, vaultAuth: auth, mint }) =>
-  ix(market, [[bounty, false, true], [winner, false, true], [sponsor, false, true], [vault, false, true],
+/** `to`: any $LEAN token account that the bounty's recorded winner (a wallet) owns. */
+export const releaseLean = ({ market, bounty, to, sponsor, vault, vaultAuth: auth, mint }) =>
+  ix(market, [[bounty, false, true], [to, false, true], [sponsor, false, true], [vault, false, true],
     [auth, false, false], [mint, false, false], [TOKEN_2022, false, false]], u8(6));
 /** The sponsor's refund, and the close once no receipt is left. A cancel when the sponsor signs (no submission and
  * no receipt yet), else after expiry + grace, or on a REFUNDING or PAID bounty (anyone). */
@@ -211,10 +215,12 @@ export const refundContributionLean = ({ market, bounty, receipt, contributor, t
     [vault, false, true], [auth, false, false], [mint, false, false], [TOKEN_2022, false, false]], u8(9));
 
 /** Release of a bounty from its decoded record (`decodeBounty`); `mint` is the config's $LEAN mint. */
-export function release(market, bounty, b, mint) {
+export function release(market, bounty, b, mint, to = null) {
   if (b.kind === SOL) return releaseSol({ market, bounty, winner: b.winner, feeVault: b.feeVault, sponsor: b.sponsor });
   const auth = createProgramAddress([ascii('vlt1'), key(bounty), [b.vaultBump]], market);
-  return releaseLean({ market, bounty, winner: b.winner, sponsor: b.sponsor, vault: b.vault, vaultAuth: auth, mint });
+  // a $LEAN payout goes into `to`, by default the winner's associated token account (make it first if it is not
+  // there: createAta is idempotent); a superseded program's winner is the token account itself
+  return releaseLean({ market, bounty, to: to ?? (b.v1 ? b.winner : ataAddress(b.winner, mint)), sponsor: b.sponsor, vault: b.vault, vaultAuth: auth, mint });
 }
 /** Refund (or, with sponsorSigns, cancel) of a bounty from its decoded record; a $LEAN refund goes to `to`, by
  * default the associated token account of the bounty's refund_owner (make it first if it is not there:
@@ -379,7 +385,7 @@ export const submitIndices = (logs) => (logs || []).map(submitIndex).filter((i) 
 export const TAGS = ['InitConfig', 'SetConfig', 'Post', 'Submit', 'Award', 'Veto', 'Release', 'Refund', 'Contribute', 'RefundContribution'];
 export const TREASURY_TAGS = ['Init', 'Set', 'Buyback', 'Fund', 'Sweep'];
 const names = (keys, ...ns) => Object.fromEntries(ns.map((n, i) => [n, keys[i] ?? null]));
-const LEAN_CLOSE = ['bounty', 'winner', 'sponsor', 'vault', 'vaultAuth', 'mint', 'tokenProgram'];
+const LEAN_CLOSE = ['bounty', 'to', 'sponsor', 'vault', 'vaultAuth', 'mint', 'tokenProgram'];
 
 /** A market instruction's data and account keys (base58, in order) read back: { name, ...fields, accounts }, or null
  * if the data is not one of the ten. A superseded program's instructions (v1 lengths) are read too (`v1: true`). */

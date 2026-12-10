@@ -255,12 +255,13 @@ export function sbpfScan(b) {
 // ---- the Award transaction (§3.8), legacy message serialized by hand ----
 const shortvec = (n) => { const o = []; do { let b = n & 0x7f; n >>= 7; if (n) b |= 0x80; o.push(b); } while (n); return Buffer.from(o); };
 export function awardTx({ key, market, config, bounty, payee, index, commitment, verdictHash, blockhash }) {
-  // keys: signer-writable, then writable, then read-only: checker, bounty | config, payee, market
-  const keys = [key.pub, b58dec(bounty), b58dec(config), b58dec(payee), b58dec(market)];
+  // keys: signer-writable, then writable, then read-only: checker, bounty, payee | config, market (the program
+  // requires a SOL bounty's payee writable: it is the account Release will credit)
+  const keys = [key.pub, b58dec(bounty), b58dec(payee), b58dec(config), b58dec(market)];
   const data = Buffer.alloc(69); data[0] = 4; data.writeUInt32LE(index, 1);
   Buffer.from(commitment, 'hex').copy(data, 5); Buffer.from(verdictHash, 'hex').copy(data, 37);
-  const ix = Buffer.concat([Buffer.from([4]), shortvec(4), Buffer.from([0, 2, 1, 3]), shortvec(data.length), data]);
-  const msg = Buffer.concat([Buffer.from([1, 0, 3]), shortvec(keys.length), ...keys, b58dec(blockhash), shortvec(1), ix]);
+  const ix = Buffer.concat([Buffer.from([4]), shortvec(4), Buffer.from([0, 3, 1, 2]), shortvec(data.length), data]);
+  const msg = Buffer.concat([Buffer.from([1, 0, 2]), shortvec(keys.length), ...keys, b58dec(blockhash), shortvec(1), ix]);
   const sig = key.sign(msg);
   return { tx: Buffer.concat([shortvec(1), sig, msg]), signature: b58enc(sig) };
 }

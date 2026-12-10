@@ -463,7 +463,11 @@ async function releaseOrRefund(b, what) {
   if (!user) return askWallet();
   const lean = b.kind === "lean", bb = recordOf(b), market = b.market || C.market_program, mint = C.lean_mint;
   const ixs = [];
-  if (what === "release") ixs.push(M.release(market, b.address, bb, mint));
+  if (what === "release") {
+    // a $LEAN payout goes into the winner's associated token account, made first if it is not there
+    if (lean && !bb.v1) ixs.push(M.createAta({ payer: user.toBase58(), owner: bb.winner, mint }));
+    ixs.push(M.release(market, b.address, bb, mint));
+  }
   else {
     // a $LEAN refund goes into the refund owner's associated token account, made first if it is not there
     // (a superseded program's: into the account its record names)
@@ -514,7 +518,7 @@ function openSubmit(b, index = null) {
   $("subTitle").textContent = index == null ? "Submit a proof" : `Upload the archive of #${index}`;
   $("arcInfo").innerHTML = ""; $("subInfo").innerHTML = ""; $("arcFile").value = "";
   $("payeeField").hidden = index != null;
-  $("payee").value = user ? (b.kind === "lean" ? ataOf(user, C.lean_mint).toBase58() : user.toBase58()) : "";
+  $("payee").value = user ? user.toBase58() : ""; // ($LEAN: the wallet whose $LEAN accounts the payout may go to)
   if (user && invited === false) $("subInfo").innerHTML = `<div class="msg warn">This wallet is not invited to the devnet beta's checker: your proof will be committed and stored, then it waits (${esc(WAITING())}).</div>`;
   subStep(0);
   renderSubmit();
@@ -545,10 +549,9 @@ $("subGo").onclick = () => runButton($("subGo"), async () => {
   if (index == null) {
     const payee = $("payee").value.trim();
     if (!M.isKey(payee)) return toast("The payee is not an address", "", "bad");
-    if ([b.sponsor, b.address, b.fee_vault, b.vault].includes(payee)) return toast("That payee is refused", "The sponsor, the bounty, its vault and the fee vault cannot be paid.", "bad");
+    if (b.kind !== "lean" && [b.sponsor, b.address, b.fee_vault].includes(payee)) return toast("That payee is refused", "The sponsor, the bounty and the fee vault cannot be paid.", "bad");
     const commitment = M.hex(M.commitment(b.address, payee, f.sha256));
     const ixs = [];
-    if (b.kind === "lean" && payee === ataOf(user, C.lean_mint).toBase58() && !(await connection.getAccountInfo(new PublicKey(payee)))) ixs.push(createAtaIx(user, new PublicKey(payee), user, C.lean_mint));
     ixs.push(M.submit({ market: C.market_program, prover: user.toBase58(), bounty: b.address, payee, commitment }));
     subStep(2);
     const sig = await send("Commit", ixs);
