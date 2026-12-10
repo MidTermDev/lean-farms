@@ -959,6 +959,387 @@ theorem releaseSol_ok {bounty winner feeVault sponsor : AccountView} {progId : P
     · intro x ob ow of os od
       rw [hz x od, m2e x ob of, m1e x ob ow]
 
+/-- A byte of the bounty's data is outside a word that is outside the data, and outside its own lamports. -/
+theorem out_byte {p : Ptr} {b : AccountView} (hp : OutData p b) (hb : BountyFits b) (o : UInt64)
+    (ho : o.toNat < 464) : Outside (b + 88 + o) p := by
+  obtain ⟨h1, h2⟩ := hp
+  unfold Outside
+  rcases h1 with h1 | h1
+  · right; addr_omega
+  · left; addr_omega
+
+theorem self_byte {b : AccountView} (hb : BountyFits b) (o : UInt64) (ho : o.toNat < 464) :
+    Outside (b + 88 + o) (b + 72) := by
+  unfold Outside; right; addr_omega
+
+/-- What `checkRefund` leaves: every byte but the bounty's state is as before. -/
+theorem checkRefund_frame {b sponsor : AccountView} {progId : Ptr} {now : UInt64} {kind : UInt8} {s s' : SvmState}
+    {u : Unit} (hb : BountyFits b) (h : checkRefund b sponsor progId now kind s = .ok u s') :
+    ∀ x, x < b + 88 + 8 ∨ b + 88 + 9 ≤ x → s'.mem x = s.mem x := by
+  obtain ⟨-, -, -, -, -, hs1⟩ := checkRefund_ok h
+  rcases hs1 with ⟨-, e⟩ | ⟨-, e⟩ <;> subst e
+  · intro _ _; rfl
+  · intro x hx
+    exact mem_writeU8_ne _ _ _ _ (by intro e; subst e; rcases hx with hx | hx <;> revert hx <;> place)
+
+/-- The sponsor's refund of a SOL bounty (a cancel, the refund after expiry, or the close after the last receipt):
+the bounty was this program's and initialized, the sponsor account is the recorded one, and the refund was allowed
+(`MayRefund`: OPEN and expired, or OPEN with the sponsor's signature, no submission and no receipt, or REFUNDING or
+PAID already). If no receipt was left, all its lamports went to the sponsor and it was left with 0. Else it paid the
+sponsor exactly `lamports − base − contributed` and keeps `base + contributed`; its counts are unchanged, and it is
+REFUNDING if it was OPEN, else in the state it was in. No other byte changed but the bounty's data. -/
+theorem refundSol_ok {bounty sponsor : AccountView} {progId : Ptr} {now : UInt64} {s s' : SvmState} {u : Unit}
+    (hb : BountyFits bounty) (ha : Apart (bounty + 72) (sponsor + 72)) (ho3 : OutData (sponsor + 72) bounty)
+    (h : refundSol bounty sponsor progId now s = .ok u s') :
+    key s (bounty + 40) = key s progId ∧ s.readU64 (bounty + 88) = bountyMagic ∧
+    akey s sponsor = fkey s bounty 48 ∧ MayRefund s bounty sponsor now ∧
+    (f64 s bounty 448 = 0 →
+      (bal s' bounty).toNat = 0 ∧ (bal s' sponsor).toNat = (bal s sponsor).toNat + (bal s bounty).toNat) ∧
+    (f64 s bounty 448 ≠ 0 →
+      (f64 s bounty 176).toNat + (f64 s bounty 456).toNat ≤ (bal s bounty).toNat ∧
+      (bal s' bounty).toNat = (f64 s bounty 176).toNat + (f64 s bounty 456).toNat ∧
+      (bal s' sponsor).toNat = (bal s sponsor).toNat +
+        ((bal s bounty).toNat - ((f64 s bounty 176).toNat + (f64 s bounty 456).toNat)) ∧
+      f64 s' bounty 448 = f64 s bounty 448 ∧ f64 s' bounty 456 = f64 s bounty 456 ∧
+      (f8 s bounty 8 = stOpen → f8 s' bounty 8 = stRefunding) ∧
+      (f8 s bounty 8 ≠ stOpen → f8 s' bounty 8 = f8 s bounty 8)) ∧
+    (∀ x, Outside x (bounty + 72) → Outside x (sponsor + 72) → x < bounty + 88 ∨ bounty + 88 + 464 ≤ x →
+      s'.mem x = s.mem x) := by
+  unfold refundSol loadU64 AccountView.lamports AccountView.dataPtr at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  have fr := checkRefund_frame hb h1
+  obtain ⟨ho, hm, -, hsp, hmay, hs1⟩ := checkRefund_ok h1
+  have fr' : ∀ x, x < bounty + 88 ∨ bounty + 88 + 464 ≤ x → s1.mem x = s.mem x := fun x hx =>
+    fr x (by rcases hx with hx | hx
+             · left; revert hx; place
+             · right; revert hx; place)
+  have b0 := congrArg UInt64.toNat (bal_self_frame fr' hb)
+  have b1 := congrArg UInt64.toNat (bal_data_frame fr' ho3 hb)
+  have rr : s1.readU64 (bounty + 88 + 448) = s.readU64 (bounty + 88 + 448) :=
+    read64_frame fr (Or.inr (by place)) (by place)
+  have rb : s1.readU64 (bounty + 88 + 176) = s.readU64 (bounty + 88 + 176) :=
+    read64_frame fr (Or.inr (by place)) (by place)
+  have rc : s1.readU64 (bounty + 88 + 456) = s.readU64 (bounty + 88 + 456) :=
+    read64_frame fr (Or.inr (by place)) (by place)
+  have h := load64_ok h
+  have h := load64_ok h
+  split at h
+  · rename_i hc
+    have hc' : s.readU64 (bounty + 88 + 448) = 0 := by rw [← rr]; simpa [ABI.accDataOffset, bReceipts] using hc
+    obtain ⟨_, s2, h2, h⟩ := bind_ok h
+    obtain ⟨m1a, -, m1c, -, m1e, -⟩ := moveLamports_ok ha h2
+    have hz := (WritesIn.run (lo := bounty + 88) (hi := bounty + 88 + 464) h (by writes)).1
+    have z0 := congrArg UInt64.toNat (bal_self_frame hz hb)
+    have z1 := congrArg UInt64.toNat (bal_data_frame hz ho3 hb)
+    refine ⟨ho, hm, hsp, hmay, fun _ => ⟨?_, ?_⟩, fun hne => absurd hc' hne, ?_⟩
+    · simp only [bal, ABI.accLamportsOffset] at *; omega
+    · simp only [bal, ABI.accLamportsOffset] at *; omega
+    · intro x ob os od; rw [hz x od, m1e x ob os, fr' x od]
+  · rename_i hc
+    have hc' : s.readU64 (bounty + 88 + 448) ≠ 0 := by rw [← rr]; simpa [ABI.accDataOffset, bReceipts] using hc
+    have h := load64_ok h
+    have h := load64_ok h
+    obtain ⟨keep, s2, h2, h⟩ := bind_ok h; obtain ⟨hk, -, hs⟩ := checkedAdd64_ok h2; rw [hs] at h
+    obtain ⟨pay, s2, h2, h⟩ := bind_ok h; obtain ⟨hp, hle, hs⟩ := checkedSub64_ok h2; rw [hs] at h
+    obtain ⟨m1a, -, m1c, -, m1e, -⟩ := moveLamports_ok ha h
+    have rb' := congrArg UInt64.toNat rb
+    have rc' := congrArg UInt64.toNat rc
+    have w448 := (word_frame m1e (self_apart hb 448 (by decide)) (out_apart ho3 hb 448 (by decide))).trans rr
+    have w456 := (word_frame m1e (self_apart hb 456 (by decide)) (out_apart ho3 hb 456 (by decide))).trans rc
+    have st : s'.mem (bounty + 88 + 8) = s1.mem (bounty + 88 + 8) :=
+      m1e _ (self_byte hb 8 (by decide)) (out_byte ho3 hb 8 (by decide))
+    refine ⟨ho, hm, hsp, hmay, fun he => absurd he hc', fun _ => ⟨?_, ?_, ?_, w448, w456, ?_, ?_⟩, ?_⟩
+    · simp only [f64, bal, ABI.accLamportsOffset, ABI.accDataOffset, bBase, bContributed] at *; omega
+    · simp only [f64, bal, ABI.accLamportsOffset, ABI.accDataOffset, bBase, bContributed] at *; omega
+    · simp only [f64, bal, ABI.accLamportsOffset, ABI.accDataOffset, bBase, bContributed] at *; omega
+    · intro hopen
+      rcases hs1 with ⟨hn, -⟩ | ⟨-, e⟩
+      · exact absurd hopen hn
+      · show s'.mem (bounty + 88 + 8) = _
+        rw [st, e]; exact mem_writeU8_same _ _ _
+    · intro hn
+      rcases hs1 with ⟨-, e⟩ | ⟨ho', -⟩
+      · show s'.mem (bounty + 88 + 8) = s.mem (bounty + 88 + 8)
+        rw [st, e]
+      · exact absurd ho' hn
+    · intro x ob os od; rw [m1e x ob os, fr' x od]
+
+/-! ## Receipts: settling one, and the refund of a SOL bounty's -/
+
+/-- An 8-byte word apart from the receipt's data. -/
+abbrev OutRec (p : Ptr) (receipt : AccountView) : Prop :=
+  (p.toNat + 8 ≤ receipt.toNat + 88 ∨ receipt.toNat + 88 + 80 ≤ p.toNat) ∧ p.toNat + 8 < 2 ^ 64
+
+/-- The bounty's data and the receipt's data do not overlap. -/
+abbrev DataApart (bounty receipt : AccountView) : Prop :=
+  bounty.toNat + 88 + 464 ≤ receipt.toNat + 88 ∨ receipt.toNat + 88 + 80 ≤ bounty.toNat + 88
+
+/-- Nothing changed from `s` to `s'` but the two words at `p` and `q` and the two ranges. -/
+def Frame4 (s s' : SvmState) (p q lo1 hi1 lo2 hi2 : UInt64) : Prop :=
+  ∀ x, Outside x p → Outside x q → (x < lo1 ∨ hi1 ≤ x) → (x < lo2 ∨ hi2 ≤ x) → s'.mem x = s.mem x
+
+theorem Frame4.word {s s' : SvmState} {p q lo1 hi1 lo2 hi2 w : UInt64} (F : Frame4 s s' p q lo1 hi1 lo2 hi2)
+    (h1 : Apart p w) (h2 : Apart q w) (h3 : w.toNat + 8 ≤ lo1.toNat ∨ hi1.toNat ≤ w.toNat)
+    (h4 : w.toNat + 8 ≤ lo2.toNat ∨ hi2.toNat ≤ w.toNat) (nw : w.toNat + 8 < 2 ^ 64) :
+    s'.readU64 w = s.readU64 w := by
+  unfold Apart at *
+  exact readU64_congr fun k hk => F _ (by unfold Outside; addr_omega) (by unfold Outside; addr_omega)
+    (by rcases h3 with h3 | h3 <;> addr_omega) (by rcases h4 with h4 | h4 <;> addr_omega)
+
+theorem outRec_cases {p : Ptr} {r : AccountView} (hr : ReceiptFits r) (h : OutRec p r) :
+    p.toNat + 8 ≤ (r + 88).toNat ∨ (r + 88 + 80).toNat ≤ p.toNat := by
+  obtain ⟨c1, -⟩ := h
+  rcases c1 with c | c
+  · left; addr_omega
+  · right; addr_omega
+
+/-- Where the loader put the accounts of a RefundContribution (it holds of every input the runtime makes of
+distinct accounts; `settle_layout_example`): the bounty's and the receipt's data below the end of memory and not
+overlapping, the receipt's and the contributor's lamports apart from each other and from both. -/
+def SettleLayout (bounty receipt contributor : AccountView) : Prop :=
+  BountyFits bounty ∧ ReceiptFits receipt ∧ DataApart bounty receipt ∧ Apart (receipt + 72) (contributor + 72) ∧
+  OutData (receipt + 72) bounty ∧ OutData (contributor + 72) bounty ∧ OutRec (contributor + 72) receipt
+
+/-- What the end of `settle` does from the state `t` it starts in: the bounty counts one receipt less; the
+receipt's lamports all went to the contributor; `contributed` is as it was; and nothing else changed but those two
+balances, the bounty's two last words and the receipt's data. -/
+def Settled (t s' : SvmState) (bounty receipt contributor : AccountView) : Prop :=
+  (f64 s' bounty 448).toNat + 1 = (f64 t bounty 448).toNat ∧ (bal s' receipt).toNat = 0 ∧
+  (bal s' contributor).toNat = (bal t contributor).toNat + (bal t receipt).toNat ∧
+  Frame4 t s' (receipt + 72) (contributor + 72) (bounty + 88 + 448) (bounty + 88 + 464) (receipt + 88)
+    (receipt + 88 + 80)
+
+/-- The end of `settle`, as its source has it: one receipt less, the receipt's lamports to the contributor, the
+receipt emptied. -/
+def settleTail (bounty receipt contributor : AccountView) (owed : UInt64) : SolanaM UInt64 := do
+  let n ← rawLoadU64 (bounty + 88 + 448)
+  let n' ← checkedSub64 n 1 Err.insufficientFunds
+  rawStoreU64 (bounty + 88 + 448) n'
+  let l ← rawLoadU64 (receipt + 72)
+  moveLamports receipt contributor l
+  CPI.zeroWords (receipt + 88) 0 10
+  pure owed
+
+theorem settleTail_ok {bounty receipt contributor : AccountView} {owed r : UInt64} {t s' : SvmState}
+    (hl : SettleLayout bounty receipt contributor) (h : settleTail bounty receipt contributor owed t = .ok r s') :
+    r = owed ∧ Settled t s' bounty receipt contributor ∧ f64 s' bounty 456 = f64 t bounty 456 := by
+  obtain ⟨hb, hr, da, la, o1, o2, q2⟩ := hl
+  unfold settleTail at h
+  have h := load64_ok h
+  obtain ⟨n', t1, h1, h⟩ := bind_ok h; obtain ⟨hn, hge, hs⟩ := checkedSub64_ok h1; rw [hs] at h
+  obtain ⟨_, t2, h2, h⟩ := bind_ok h; have e2 := store64_ok h2; subst e2
+  have h := load64_ok h
+  obtain ⟨_, t3, h3, h⟩ := bind_ok h
+  obtain ⟨m1a, -, m1c, -, m1e, -⟩ := moveLamports_ok la h3
+  obtain ⟨_, t4, h4, h⟩ := bind_ok h
+  have hz := (WritesIn.run (lo := receipt + 88) (hi := receipt + 88 + 80) h4 (by writes)).1
+  obtain ⟨rfl, rfl⟩ := pure_ok h
+  have ap1 := out_apart o1 hb 448 (by decide)
+  have ap2 := out_apart o2 hb 448 (by decide)
+  -- the balances before the move are those of `t`
+  have b1 : bal (t.writeU64 (bounty + 88 + 448) n') receipt = bal t receipt :=
+    readU64_writeU64_disjoint _ _ _ _ ap1.1.symm ap1.2.2 ap1.2.1
+  have b2 : bal (t.writeU64 (bounty + 88 + 448) n') contributor = bal t contributor :=
+    readU64_writeU64_disjoint _ _ _ _ ap2.1.symm ap2.2.2 ap2.2.1
+  -- and after it the emptying of the receipt's data leaves them
+  have z1 : bal s' receipt = bal t3 receipt := by
+    unfold bal; simp only [ABI.accLamportsOffset]; exact read64_frame hz (Or.inl (by place)) (by place)
+  have z2 : bal s' contributor = bal t3 contributor := by
+    unfold bal; simp only [ABI.accLamportsOffset]
+    obtain ⟨c1, c2⟩ := q2
+    refine read64_frame hz ?_ c2
+    rcases c1 with c | c
+    · left; addr_omega
+    · right; addr_omega
+  have F : Frame4 t s' (receipt + 72) (contributor + 72) (bounty + 88 + 448) (bounty + 88 + 464) (receipt + 88)
+      (receipt + 88 + 80) := by
+    intro x x1 x2 x3 x4
+    rw [hz x x4, m1e x x1 x2]
+    refine mem_writeU64_outside _ _ _ _ (by place) ?_
+    rcases x3 with x3 | x3
+    · left; exact x3
+    · right; revert x3; place
+  have w448 : s'.readU64 (bounty + 88 + 448) = n' := by
+    have e1 : s'.readU64 (bounty + 88 + 448) = t3.readU64 (bounty + 88 + 448) :=
+      read64_frame hz (by rcases da with da | da
+                          · left; place
+                          · right; place) (by place)
+    rw [e1, word_frame m1e ap1 ap2]; exact readU64_writeU64_same _ _ _
+  have w456 : s'.readU64 (bounty + 88 + 456) = t.readU64 (bounty + 88 + 456) := by
+    have e1 : s'.readU64 (bounty + 88 + 456) = t3.readU64 (bounty + 88 + 456) :=
+      read64_frame hz (by rcases da with da | da
+                          · left; place
+                          · right; place) (by place)
+    rw [e1, word_frame m1e (out_apart o1 hb 456 (by decide)) (out_apart o2 hb 456 (by decide))]
+    exact readU64_writeU64_disjoint _ _ _ _ (by place) (by place) (by place)
+  have b1' := congrArg UInt64.toNat b1
+  have b2' := congrArg UInt64.toNat b2
+  have z1' := congrArg UInt64.toNat z1
+  have z2' := congrArg UInt64.toNat z2
+  have w448' := congrArg UInt64.toNat w448
+  refine ⟨rfl, ⟨?_, ?_, ?_, F⟩, w456⟩
+  · simp only [f64, UInt64.reduceToNat] at *; omega
+  · simp only [bal, ABI.accLamportsOffset] at *; omega
+  · simp only [bal, ABI.accLamportsOffset] at *; omega
+
+/-- The middle of `settle` on a bounty that owes the receipt its amount: the amount is taken from `contributed`,
+then the end. -/
+def settleMid (bounty receipt contributor : AccountView) : SolanaM UInt64 := do
+  let x ← rawLoadU64 (receipt + 88 + 72)
+  let c ← rawLoadU64 (bounty + 88 + 456)
+  let c' ← checkedSub64 c x Err.insufficientFunds
+  rawStoreU64 (bounty + 88 + 456) c'
+  settleTail bounty receipt contributor x
+
+theorem settleMid_ok {bounty receipt contributor : AccountView} {r : UInt64} {t s' : SvmState}
+    (hl : SettleLayout bounty receipt contributor) (h : settleMid bounty receipt contributor t = .ok r s') :
+    r = f64 t receipt 72 ∧ (f64 s' bounty 456).toNat + r.toNat = (f64 t bounty 456).toNat ∧
+    Settled t s' bounty receipt contributor := by
+  have hl' := hl
+  obtain ⟨hb, hr, da, la, o1, o2, q2⟩ := hl
+  unfold settleMid at h
+  have h := load64_ok h
+  have h := load64_ok h
+  obtain ⟨c', t1, h1, h⟩ := bind_ok h; obtain ⟨hc, hge, hs⟩ := checkedSub64_ok h1; rw [hs] at h
+  obtain ⟨_, t2, h2, h⟩ := bind_ok h; have e2 := store64_ok h2; subst e2
+  obtain ⟨rfl, ⟨s1, s2, s3, F⟩, w456⟩ := settleTail_ok hl' h
+  have ap1 := out_apart o1 hb 456 (by decide)
+  have ap2 := out_apart o2 hb 456 (by decide)
+  have b1 : bal (t.writeU64 (bounty + 88 + 456) c') receipt = bal t receipt :=
+    readU64_writeU64_disjoint _ _ _ _ ap1.1.symm ap1.2.2 ap1.2.1
+  have b2 : bal (t.writeU64 (bounty + 88 + 456) c') contributor = bal t contributor :=
+    readU64_writeU64_disjoint _ _ _ _ ap2.1.symm ap2.2.2 ap2.2.1
+  have w448 : (t.writeU64 (bounty + 88 + 456) c').readU64 (bounty + 88 + 448) = t.readU64 (bounty + 88 + 448) :=
+    readU64_writeU64_disjoint _ _ _ _ (by place) (by place) (by place)
+  have w456' : s'.readU64 (bounty + 88 + 456) = c' := by
+    have := w456; simp only [f64] at this; rw [this]; exact readU64_writeU64_same _ _ _
+  have b1' := congrArg UInt64.toNat b1
+  have b2' := congrArg UInt64.toNat b2
+  have w448' := congrArg UInt64.toNat w448
+  have w456'' := congrArg UInt64.toNat w456'
+  refine ⟨rfl, ?_, ?_, ?_, ?_, ?_⟩
+  · simp only [f64] at *; omega
+  · simp only [f64] at *; omega
+  · simp only [bal, ABI.accLamportsOffset] at *; omega
+  · simp only [bal, ABI.accLamportsOffset] at *; omega
+  · intro x x1 x2 x3 x4
+    rw [F x x1 x2 x3 x4]
+    refine mem_writeU64_outside _ _ _ _ (by place) ?_
+    rcases x3 with x3 | x3
+    · left; revert x3; place
+    · right; revert x3; place
+
+/-- What a successful `settle` established and did, from `s` to `s'`, answering `owed`: the bounty and the receipt
+are this program's and initialized, the receipt is this bounty's, and the account paid is the receipt's recorded
+contributor. Either the bounty was PAID, nothing is owed and `contributed` is unchanged; or it was REFUNDING, or
+OPEN with `now ≥ expiry + grace`, what is owed is the receipt's amount, and `contributed` fell by exactly that.
+The bounty counts one receipt less; the receipt's own lamports all went to the contributor; nothing else changed
+but those two balances, the bounty's count and `contributed`, and the receipt's data. -/
+def SettleFacts (s s' : SvmState) (owed : UInt64) (bounty receipt contributor : AccountView) (progId : Ptr)
+    (now : UInt64) : Prop :=
+  key s (bounty + 40) = key s progId ∧ s.readU64 (bounty + 88) = bountyMagic ∧
+  key s (receipt + 40) = key s progId ∧ s.readU64 (receipt + 88) = receiptMagic ∧
+  fkey s receipt 8 = akey s bounty ∧ akey s contributor = fkey s receipt 40 ∧
+  ((f8 s bounty 8 = stPaid ∧ owed = 0 ∧ f64 s' bounty 456 = f64 s bounty 456) ∨
+   ((f8 s bounty 8 = stRefunding ∨
+       (f8 s bounty 8 = stOpen ∧ (f64 s bounty 184).toNat + (f64 s bounty 192).toNat ≤ now.toNat)) ∧
+     owed = f64 s receipt 72 ∧ (f64 s' bounty 456).toNat + owed.toNat = (f64 s bounty 456).toNat)) ∧
+  Settled s s' bounty receipt contributor
+
+theorem settle_ok {bounty receipt contributor : AccountView} {progId : Ptr} {now owed : UInt64} {s s' : SvmState}
+    (hl : SettleLayout bounty receipt contributor)
+    (h : settle bounty receipt contributor progId now s = .ok owed s') :
+    SettleFacts s s' owed bounty receipt contributor progId now := by
+  unfold settle loadU8 loadU64 storeU64 AccountView.lamports AccountView.dataPtr AccountView.keyPtr at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, ho, -, hm, hs⟩ := checkBounty_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hro, -, hs⟩ := checkReceipt_ok h1; rw [hs] at h
+  have h := load64_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hmg, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨b, s1, h1, h⟩ := bind_ok h; rw [pubkeyEq_eq] at h1; cases h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hbk, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hck, hs⟩ := requireKey_ok h1; rw [hs] at h
+  have h := load8_ok h
+  dsimp only at h
+  refine ⟨ho, hm, hro, by simpa using hmg, by simpa using hbk, hck, ?_⟩
+  split at h
+  · rename_i hnp
+    split at h
+    · rename_i hop
+      have h := load64_ok h
+      have h := load64_ok h
+      obtain ⟨last, s1, h1, h⟩ := bind_ok h; obtain ⟨hlast, -, hs⟩ := checkedAdd64_ok h1; rw [hs] at h
+      obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hge, hs⟩ := require_ok h1; rw [hs] at h
+      have h : settleMid bounty receipt contributor s = .ok owed s' := h
+      obtain ⟨e, c, S⟩ := settleMid_ok hl h
+      have := UInt64.le_iff_toNat_le.mp (by simpa using hge : last ≤ now)
+      exact ⟨Or.inr ⟨Or.inr ⟨by simpa using hop, hlast ▸ this⟩, e, c⟩, S⟩
+    · obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hrf, hs⟩ := require_ok h1; rw [hs] at h
+      have h : settleMid bounty receipt contributor s = .ok owed s' := h
+      obtain ⟨e, c, S⟩ := settleMid_ok hl h
+      exact ⟨Or.inr ⟨Or.inl (by simpa using hrf), e, c⟩, S⟩
+  · rename_i hp
+    have h : settleTail bounty receipt contributor 0 s = .ok owed s' := h
+    obtain ⟨e, S, w⟩ := settleTail_ok hl h
+    exact ⟨Or.inl ⟨by simpa using hp, e, w⟩, S⟩
+
+/-- Where the loader put the accounts of a SOL RefundContribution: `SettleLayout`, and the bounty's lamports apart
+from the receipt's and the contributor's and outside the receipt's data. -/
+def RefundContributionLayout (bounty receipt contributor : AccountView) : Prop :=
+  SettleLayout bounty receipt contributor ∧ Apart (bounty + 72) (contributor + 72) ∧
+  Apart (receipt + 72) (bounty + 72) ∧ OutRec (bounty + 72) receipt
+
+/-- RefundContribution with three accounts: the receipt was settled (`SettleFacts`, from `s` to a state `s1`), and
+then the bounty paid the contributor exactly what was owed, and nothing else: its lamports fell by `owed` (by
+nothing on a PAID bounty), the contributor has what it had plus the receipt's lamports plus `owed`, the receipt is
+left with 0, and from `s1` on no byte changed but those two balances. When something is owed the bounty is a SOL
+bounty (kind 0). -/
+theorem refundContributionSol_ok {bounty receipt contributor : AccountView} {progId : Ptr} {now : UInt64}
+    {s s' : SvmState} {u : Unit} (hl : RefundContributionLayout bounty receipt contributor)
+    (h : refundContributionSol bounty receipt contributor progId now s = .ok u s') :
+    ∃ owed s1, SettleFacts s s1 owed bounty receipt contributor progId now ∧
+      (owed ≠ 0 → f8 s bounty 9 = 0) ∧
+      (bal s' bounty).toNat + owed.toNat = (bal s bounty).toNat ∧
+      (bal s' contributor).toNat = (bal s contributor).toNat + (bal s receipt).toNat + owed.toNat ∧
+      (bal s' receipt).toNat = 0 ∧
+      (∀ x, Outside x (bounty + 72) → Outside x (contributor + 72) → s'.mem x = s1.mem x) := by
+  obtain ⟨hl, ab, ar, q3⟩ := hl
+  have hl' := hl
+  obtain ⟨hb, hr, da, la, o1, o2, q2⟩ := hl'
+  unfold refundContributionSol loadU8 AccountView.dataPtr at h
+  obtain ⟨owed, s1, h1, h⟩ := bind_ok h
+  have S := settle_ok hl h1
+  obtain ⟨-, -, -, -, -, -, -, s448, sr, sc, F⟩ := S
+  -- the bounty's lamports and its kind are untouched by the settling
+  have bb : bal s1 bounty = bal s bounty :=
+    F.word ar (Apart.symm' ab) (Or.inl (by place)) (outRec_cases hr q3) q3.2
+  have bb' := congrArg UInt64.toNat bb
+  refine ⟨owed, s1, settle_ok hl h1, ?_⟩
+  split at h
+  · rename_i hpos
+    have h := load8_ok h
+    obtain ⟨_, s2, h2, h⟩ := bind_ok h; obtain ⟨hk, hs⟩ := require_ok h2; rw [hs] at h
+    obtain ⟨m1a, m1b, m1c, -, m1e, -⟩ := moveLamports_ok ab h
+    have rr := congrArg UInt64.toNat (bal_frame m1e (Apart.symm' ar) (Apart.symm' la))
+    have hk' : s1.mem (bounty + 88 + 9) = s.mem (bounty + 88 + 9) :=
+      F _ (out_byte o1 hb 9 (by decide)) (out_byte o2 hb 9 (by decide)) (Or.inl (by place))
+        (by rcases da with da | da
+            · left; place
+            · right; place)
+    refine ⟨fun _ => ?_, ?_, ?_, ?_, m1e⟩
+    · have hk2 : s1.readU8 (bounty + 88 + 9) = 0 := by simpa [ABI.accDataOffset, bKind] using hk
+      exact hk'.symm.trans hk2
+    · omega
+    · omega
+    · omega
+  · rename_i hz
+    obtain ⟨-, rfl⟩ := pure_ok h
+    have h0 : owed.toNat = 0 := by
+      have : ¬ (0 : UInt64) < owed := hz
+      rw [UInt64.lt_iff_toNat_lt] at this; simpa using this
+    refine ⟨fun hne => absurd (UInt64.toNat_inj.mp h0) hne, ?_, ?_, sr, fun _ _ _ => rfl⟩
+    · omega
+    · omega
+
 /-- The fee: of an escrow `a`, the fee vault gets `⌊a/20⌋` (5%, rounded down) and the winner the rest, so that nothing
 is created or lost and the fee is at most 5%. -/
 theorem fee_split (a : Nat) : a / 20 + (a - a / 20) = a ∧ 20 * (a / 20) ≤ a ∧ a < 20 * (a / 20 + 1) := by omega
