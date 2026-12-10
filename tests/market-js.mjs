@@ -46,7 +46,7 @@ const pl = get('ix', 'PostLean').params;
 const pcn = get('ix', 'PostCanonical')?.params;
 if (pcn) {
   const c = M.canonicalBounty({ market, ...pcn });
-  check('canonicalBounty: ["cbt1", sha256(config ‖ kind ‖ four hashes)] and its bump, as Rust finds them and the program accepts', c.address === pcn.bounty && c.bump === pcn.bountyBump);
+  check('canonicalBounty: sha256(base ‖ seed ‖ market) with the config\'s canonical base ["cbs1", config], as Rust finds it and the program accepts; no bump of its own', c.address === pcn.bounty && c.bump === undefined && (pcn.canonBase === undefined || c.base === pcn.canonBase));
   const built = M.postCanonical({ market, ...pcn });
   check('postCanonical(): the rent to the address, then the recorded Post', built.bounty === pcn.bounty && built.ixs.length === 2 && M.hex(built.ixs[1].data) === get('ix', 'PostCanonical').data
     && eq(built.ixs[1].keys.map((k) => [k.pubkey, k.isSigner, k.isWritable]), get('ix', 'PostCanonical').accounts));
@@ -72,6 +72,7 @@ check('base58 round trip, leading zeros kept', M.b58encode(M.b58decode(M.SYSTEM)
 const acc = (n) => Uint8Array.from(get('account', n).data.match(/../g), (h) => parseInt(h, 16));
 const ic = get('ix', 'InitConfig').params;
 const c = M.decodeConfig(acc('config'));
+check('decodeConfig: the canonical base and its bump as InitConfig recorded them; no admin pending', c && (ic.canonBase === undefined || (c.canonBase === ic.canonBase && c.canonBump === Number(ic.canonBump))) && c.canonBase === M.canonBase(ic.config, market)[0] && c.nextAdmin === null && c.adminFrom === 0 && M.adminAt(c, 0) === ic.admin);
 check('decodeConfig: the config InitConfig made', c && c.admin === ic.admin && c.checker === ic.checker && c.feeVault === ic.feeVault
   && c.leanMint === ic.leanMint && c.leanDecimals === 6 && c.delay === Number(ic.delay) && c.grace === Number(ic.grace)
   && c.nextChecker === null && M.checkerAt(c, 0) === ic.checker
