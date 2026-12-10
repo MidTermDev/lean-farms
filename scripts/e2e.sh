@@ -70,6 +70,8 @@ else
   export KEYS=${KEYS:-$HOME/.config/lean-proof-market/devnet} RPC=${RPC:-https://api.devnet.solana.com}
   export DEPLOYER=${DEPLOYER:-$HOME/.config/lean-proof-market/devnet-deployer.json}
   REVEAL=${REVEAL:-300} REFUSE=${REFUSE:-600}
+  # (the public node limits requests: the backend reads the chain less often)
+  POLL_MS=${POLL_MS:-8000}
   mkdir -p "$WORK"
 fi
 

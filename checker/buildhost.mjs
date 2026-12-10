@@ -24,7 +24,15 @@ for (;;) {
     const d = mkdtempSync(join(tmpdir(), 'lpm-b-'));
     try {
       const arc = await A.file(job.archive_sha256), pkg = await A.file(job.statement_file);
-      const sub = await C.submissionAllowed({ rpc: E.LPM_RPC, market: E.LPM_MARKET, fixture: E.LPM_CHAIN_FIXTURE }, job, arc);
+      // (a public node that refuses the read for a while, e.g. its rate limit, must not cost the job its whole lease)
+      let sub;
+      for (let i = 0; ; i++) {
+        try { sub = await C.submissionAllowed({ rpc: E.LPM_RPC, market: E.LPM_MARKET, fixture: E.LPM_CHAIN_FIXTURE }, job, arc); break; } catch (e) {
+          if (i >= 14) throw e;
+          console.log(`job ${job.id} (${job.bounty} #${job.index}): chain: ${e.message}; again in 20 s`);
+          await new Promise((r) => setTimeout(r, 20000));
+        }
+      }
       const why = !sub.ok ? sub.why : !C.statementWallet(job, pkg, E.LPM_CLUSTER || 'devnet') ? 'no allow-listed wallet signed the statement package\'s upload' : null;
       if (why) { console.log(`job ${job.id} (${job.bounty} #${job.index}): not built: ${why}`); continue; }
       writeFileSync(join(d, 'archive.tar.gz'), arc);
