@@ -29,7 +29,7 @@ function applySent(w, b64, sig) {
     if (d?.name === "Post") {
       const c = M.decodeConfig(cfg.data);
       w.accounts.set(ak[1], { owner: w.market, lamports: BigInt(M.BOUNTY_RENT), data: Buffer.from(encodeBounty({ kind: d.kind, vaultBump: d.bump, config: ak[2], sponsor: ak[0],
-        refundOwner: d.kind === M.LEAN ? ak[4] : ak[0], vault: d.kind === M.LEAN ? ak[5] : null, feeVault: d.kind === M.LEAN ? null : c.feeVault, expiry: d.expiry, grace: c.grace, delay: c.delay,
+        refundOwner: d.kind === M.LEAN ? ak[5] : ak[0], vault: d.kind === M.LEAN ? ak[6] : null, feeVault: d.kind === M.LEAN ? null : c.feeVault, expiry: d.expiry || t + c.term, grace: c.grace, delay: c.delay,
         programId: d.programId, buildHash: d.buildHash, statementHash: d.statementHash, envHash: d.envHash })) });
     }
     if (d?.name === "Contribute") {
