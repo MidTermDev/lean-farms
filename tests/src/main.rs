@@ -905,7 +905,7 @@ fn lean_flow(r: &mut Report, c: &mut Chain) {
         }
         let ix = refund_lean_ix(c, &b, &m.mint, cancel);
         if cancel {
-            c.record_ix("RefundLean", &ix, &format!("{{\"bounty\":\"{}\",\"sponsor\":\"{s}\",\"refundTo\":\"{}\",\"vault\":\"{}\",\"vaultAuth\":\"{}\",\"mint\":\"{}\",\"sponsorSigns\":true}}",
+            c.record_ix("RefundLean", &ix, &format!("{{\"bounty\":\"{}\",\"sponsor\":\"{s}\",\"to\":\"{}\",\"vault\":\"{}\",\"vaultAuth\":\"{}\",\"mint\":\"{}\",\"sponsorSigns\":true}}",
                 b.key, b.refund_to, b.vault, b.vault_auth, m.mint));
         }
         let lam = c.lamports(&s) + c.lamports(&b.key) + c.lamports(&b.vault);

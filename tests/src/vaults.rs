@@ -353,7 +353,7 @@ fn payout_tests(r: &mut Report, c: &mut Chain) {
     r.check("Release with contributions: the winner gets the whole vault less ⌊vault/20⌋, the fee vault that; the bounty stays, PAID, with its rent and its two receipts",
         res.is_ok() && c.lamports(&winner) - w0 == escrow - escrow / 20 && c.lamports(&m.fee_vault) - fee0 == escrow / 20
             && state(c, &b.key) == 4 && c.lamports(&b.key) == rent(BOUNTY) && receipts(c, &b.key) == 2 && contributed(c, &b.key) == 0, format!("{res:?}"));
-    c.record_account("bountySolPaid", &b.key);
+    c.record_account("bountyPaid", &b.key);
     r.refused("PAID: Release again", c.send(&[release_sol_ix(c, &b.key, &winner, &m.fee_vault, &s)], &[]), &custom(2));
     r.refused("PAID: Contribute", contribute(c, &m, &b, &bob, Some(rb), SOL).map(|_| vec![]), &custom(1));
     r.refused("PAID: Submit", submit(c, &b, &prover, &winner), &custom(1));
@@ -435,7 +435,7 @@ fn lean_tests(r: &mut Report, c: &mut Chain, m: &Market, name: &str) {
     let lam0 = c.lamports(&a);
     let kp = Keypair::new();
     let ix = contribute_lean_ix(c, &a, &b, &kp.pubkey(), &m.config, &aa, &m.mint, 4_000_000);
-    c.record_ix(&format!("ContributeLean{}", if name == "test $LEAN" { "" } else { "Real" }), &ix, &format!("{{\"contributor\":\"{a}\",\"bounty\":\"{}\",\"receipt\":\"{}\",\"config\":\"{}\",\"from\":\"{aa}\",\"vault\":\"{}\",\"mint\":\"{}\",\"amount\":4000000}}", b.key, kp.pubkey(), m.config, b.vault, m.mint));
+    if name == "test $LEAN" { c.record_ix("ContributeLean", &ix, &format!("{{\"contributor\":\"{a}\",\"bounty\":\"{}\",\"receipt\":\"{}\",\"config\":\"{}\",\"from\":\"{aa}\",\"vault\":\"{}\",\"mint\":\"{}\",\"amount\":4000000}}", b.key, kp.pubkey(), m.config, b.vault, m.mint)); }
     let res = c.send(&[c.create_account(&a, &kp.pubkey(), RECEIPT, &c.market), ix], &[&alice, &kp]);
     let ra = kp.pubkey();
     r.check(&format!("{name}: Contribute $LEAN: 4 $LEAN from the contributor's account into the vault, recorded in a receipt"),
@@ -497,7 +497,7 @@ fn lean_tests(r: &mut Report, c: &mut Chain, m: &Market, name: &str) {
     c.send(&ixs, &[&fresh]).unwrap();
     let lam = c.lamports(&a);
     let ix = refund_contribution_lean_ix(c, &b, &ra, &a, &fresh.pubkey(), &m.mint);
-    c.record_ix(&format!("RefundContributionLean{}", if name == "test $LEAN" { "" } else { "Real" }), &ix, &format!("{{\"bounty\":\"{}\",\"receipt\":\"{ra}\",\"contributor\":\"{a}\",\"to\":\"{}\",\"vault\":\"{}\",\"vaultAuth\":\"{}\",\"mint\":\"{}\"}}", b.key, fresh.pubkey(), b.vault, b.vault_auth, m.mint));
+    if name == "test $LEAN" { c.record_ix("RefundContributionLean", &ix, &format!("{{\"bounty\":\"{}\",\"receipt\":\"{ra}\",\"contributor\":\"{a}\",\"to\":\"{}\",\"vault\":\"{}\",\"vaultAuth\":\"{}\",\"mint\":\"{}\"}}", b.key, fresh.pubkey(), b.vault, b.vault_auth, m.mint)); }
     let res = c.send(&[ix], &[]);
     r.check(&format!("{name}: RefundContribution $LEAN: by a stranger into an account a stranger made for the contributor: exactly its 5 $LEAN, and the receipt's rent"),
         res.is_ok() && c.balance(&fresh.pubkey()) == 5_000_000 && c.lamports(&a) - lam == rent(RECEIPT) && c.gone(&ra) && c.balance(&b.vault) == 21_000_000 && contributed(c, &b.key) == 1_000_000, format!("{res:?}"));
@@ -562,7 +562,7 @@ fn canonical_tests(r: &mut Report, c: &mut Chain) {
     let sponsor = c.wallet();
     let s = sponsor.pubkey();
     let post = post_canonical_sol_ix(c, &s, &m.config, &h);
-    c.record_ix("PostCanonicalSol", &post, &format!("{{\"sponsor\":\"{s}\",\"bounty\":\"{addr}\",\"config\":\"{}\",\"kind\":0,\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\",\"bountyBump\":{bump},\"market\":\"{}\"}}",
+    c.record_ix("PostCanonical", &post, &format!("{{\"sponsor\":\"{s}\",\"bounty\":\"{addr}\",\"config\":\"{}\",\"kind\":0,\"canonical\":true,\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\",\"bountyBump\":{bump},\"market\":\"{}\"}}",
         m.config, hex(&h[0]), hex(&h[1]), hex(&h[2]), hex(&h[3]), c.market));
     r.refused("Post canonical: with no lamports sent to the address", c.send(&[post.clone()], &[&sponsor]), "InsufficientFunds");
     r.refused("Post canonical: with one lamport less than the rent", c.send(&[c.transfer(&s, &addr, rent(BOUNTY) - 1), post.clone()], &[&sponsor]), "InsufficientFunds");
@@ -643,7 +643,7 @@ fn canonical_tests(r: &mut Report, c: &mut Chain) {
     let vault = Chain::ata_address(&TOKEN_2022, &m.mint, &vault_auth);
     let post = Instruction { program_id: c.market, accounts: vec![meta(s, true, false), meta(addr, false, true), meta(m.config, false, false), meta(SYSTEM, false, false),
         meta(s, false, false), meta(vault, false, false), meta(vault_auth, false, true)], data: post_data_of(1, vbump, 0, &h, bump) };
-    c.record_ix("PostCanonicalLean", &post, &format!("{{\"sponsor\":\"{s}\",\"bounty\":\"{addr}\",\"config\":\"{}\",\"kind\":1,\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\",\"bountyBump\":{bump},\"refundOwner\":\"{s}\",\"vault\":\"{vault}\",\"vaultAuth\":\"{vault_auth}\",\"bump\":{vbump},\"market\":\"{}\",\"leanMint\":\"{}\"}}",
+    c.record_ix("PostCanonicalLean", &post, &format!("{{\"sponsor\":\"{s}\",\"bounty\":\"{addr}\",\"config\":\"{}\",\"kind\":1,\"canonical\":true,\"programId\":\"{}\",\"buildHash\":\"{}\",\"statementHash\":\"{}\",\"envHash\":\"{}\",\"bountyBump\":{bump},\"refundOwner\":\"{s}\",\"vault\":\"{vault}\",\"vaultAuth\":\"{vault_auth}\",\"bump\":{vbump},\"market\":\"{}\",\"leanMint\":\"{}\"}}",
         m.config, hex(&h[0]), hex(&h[1]), hex(&h[2]), hex(&h[3]), c.market, m.mint));
     let ixs = [c.transfer(&s, &addr, rent(BOUNTY)), c.create_ata(&TOKEN_2022, &m.mint, &vault_auth), post, c.transfer_checked(&TOKEN_2022, &src, &m.mint, &vault, &s, 5_000_000, 6)];
     let res = c.send(&ixs, &[&sp]);
