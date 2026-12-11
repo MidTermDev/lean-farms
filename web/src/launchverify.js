@@ -122,34 +122,48 @@ export function selfName(data) {
  * browser's memory; only those that are, on chain, the program's receipts of this launch and this wallet are kept).
  * `now`: the cluster's clock (the Clock sysvar), or this computer's if the sysvar was not read. */
 export async function readLaunch({ read, pin, address, wallet = null, receipts = [] }) {
-  needPin(pin);
-  if (!M.isKey(address)) fail('not an address');
-  const [la, ck] = await read([address, CLOCK]);
-  if (!la) fail('there is no account at this address');
-  const prog = pin.programs.find((p) => p.program === la.owner);
-  if (!prog) fail(`the account belongs to ${la.owner}, not to a launch program pinned for this cluster`);
-  const l = decode(la.data, address);
-  if (!l) fail('the account is not an announced launch of the pinned program');
-  if (l.venue !== prog.venue) fail('the launch names another venue than the build of its program calls');
-  const auth = M.createProgramAddress([Uint8Array.from('auth', (c) => c.charCodeAt(0)), M.key(address), [l.bump]], la.owner);
-  const keep = [...new Set(receipts.filter(M.isKey))], usdc = l.quote === USDC ? pin.usdc : null;
-  const [ma, va, qa, ...rest] = await read([l.mint, l.vault, l.quoteVault || M.SYSTEM, ...(wallet ? [wallet, ...keep] : [])]);
-  const mint = mintOf(l.mint, ma);
-  if (!mint.program) fail('the launch\'s mint is not a token mint');
-  const vault = tokenOf(va, mint.tokenProgram);
-  if (!vault || vault.owner !== auth || vault.mint !== l.mint) fail('the launch\'s vault is not a token account of the launch\'s authority for its mint');
-  let quoteVault = null;
-  if (usdc) { quoteVault = tokenOf(qa, M.TOKEN); if (!quoteVault || quoteVault.owner !== auth || quoteVault.mint !== usdc) fail('the launch\'s quote vault is not a USDC account of its authority'); }
+  const [r] = await readLaunches({ read, pin, addresses: [address] });
+  if (r.error) fail(r.error);
+  const keep = [...new Set(receipts.filter(M.isKey))], l = r.l, usdc = r.usdc;
   let w = null, found = [];
   if (wallet) {
-    const [wa, ...rs] = rest, tokenAta = M.ataAddress(wallet, l.mint, mint.tokenProgram), usdcAta = usdc ? M.ataAddress(wallet, usdc, M.TOKEN) : null;
-    const [ta, ua] = await read([tokenAta, usdcAta || M.SYSTEM]);
-    w = { lamports: wa ? BigInt(wa.lamports) : 0n, tokenAta, usdcAta, token: tokenOf(ta, mint.tokenProgram)?.amount ?? null, usdc: usdc ? tokenOf(ua, M.TOKEN)?.amount ?? null : null };
-    found = keep.map((k, i) => ({ address: k, a: rs[i] })).filter((x) => x.a && x.a.owner === la.owner).map((x) => ({ address: x.address, r: L.decodeReceipt(x.a.data), lamports: BigInt(x.a.lamports) }))
+    const tokenAta = M.ataAddress(wallet, l.mint, r.mint.tokenProgram), usdcAta = usdc ? M.ataAddress(wallet, usdc, M.TOKEN) : null;
+    const [wa, ta, ua, ...rs] = await read([wallet, tokenAta, usdcAta || M.SYSTEM, ...keep]);
+    w = { lamports: wa ? BigInt(wa.lamports) : 0n, tokenAta, usdcAta, token: tokenOf(ta, r.mint.tokenProgram)?.amount ?? null, usdc: usdc ? tokenOf(ua, M.TOKEN)?.amount ?? null : null };
+    found = keep.map((k, i) => ({ address: k, a: rs[i] })).filter((x) => x.a && x.a.owner === r.program).map((x) => ({ address: x.address, r: L.decodeReceipt(x.a.data), lamports: BigInt(x.a.lamports) }))
       .filter((x) => x.r && x.r.launch.toBase58() === address && x.r.contributor.toBase58() === wallet);
   }
-  const t = clockTime(ck);
-  return { address, program: la.owner, venue: prog.venue, build: prog.build, l, lamports: BigInt(la.lamports), auth, now: t ?? Math.floor(Date.now() / 1000), chainClock: t != null, mint, mintData: ma?.data, vault, quoteVault, usdc, wallet: w, receipts: found };
+  return { ...r, wallet: w, receipts: found };
+}
+const readMany = async (read, keys) => { const out = []; for (let i = 0; i < keys.length; i += 100) out.push(...(await read(keys.slice(i, i + 100)))); return out; };
+/** Several launches in two reads (the records, then their mints and vaults), each checked as readLaunch checks it:
+ * [{ address, program, venue, l, lamports, auth, now, mint, vault, quoteVault, usdc } | { address, error }]. */
+export async function readLaunches({ read, pin, addresses }) {
+  needPin(pin);
+  for (const a of addresses) if (!M.isKey(a)) fail('not an address');
+  const [ck, ...las] = await readMany(read, [CLOCK, ...addresses]), t = clockTime(ck), now = t ?? Math.floor(Date.now() / 1000);
+  const base = addresses.map((address, i) => {
+    const la = las[i];
+    try {
+      if (!la) fail('there is no account at this address');
+      const prog = pin.programs.find((p) => p.program === la.owner);
+      if (!prog) fail(`the account belongs to ${la.owner}, not to a launch program pinned for this cluster`);
+      const l = decode(la.data, address);
+      if (!l) fail('the account is not an announced launch of the pinned program');
+      if (l.venue !== prog.venue) fail('the launch names another venue than the build of its program calls');
+      const auth = M.createProgramAddress([Uint8Array.from('auth', (c) => c.charCodeAt(0)), M.key(address), [l.bump]], la.owner);
+      return { address, program: la.owner, venue: prog.venue, build: prog.build, l, lamports: BigInt(la.lamports), auth, now, chainClock: t != null, usdc: l.quote === USDC ? pin.usdc : null };
+    } catch (e) { return { address, error: e.message }; }
+  });
+  const ok = base.filter((b) => !b.error), more = await readMany(read, ok.flatMap((b) => [b.l.mint, b.l.vault, b.l.quoteVault || M.SYSTEM]));
+  ok.forEach((b, i) => {
+    const [ma, va, qa] = more.slice(3 * i, 3 * i + 3), mint = mintOf(b.l.mint, ma), vault = mint.program && tokenOf(va, mint.tokenProgram);
+    if (!mint.program) b.error = 'the launch\'s mint is not a token mint';
+    else if (!vault || vault.owner !== b.auth || vault.mint !== b.l.mint) b.error = 'the launch\'s vault is not a token account of the launch\'s authority for its mint';
+    else if (b.usdc) { const q = tokenOf(qa, M.TOKEN); if (!q || q.owner !== b.auth || q.mint !== b.usdc) b.error = 'the launch\'s quote vault is not a USDC account of its authority'; else b.quoteVault = q; }
+    Object.assign(b, { mint, mintData: ma?.data, vault, quoteVault: b.quoteVault ?? null });
+  });
+  return base.map((b) => (b.error ? { address: b.address, error: b.error } : b));
 }
 
 /** The terms the page showed, against the read: a difference builds nothing. */
@@ -405,7 +419,7 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, t, 
   await gate({ read, pin, program: prog.program });
   const tok = await readToken({ read, mint, launcher, mintMode: t.protocol?.mintMode || 0 });
   if (tok.problems.length) fail(`The token cannot be launched as it is: ${tok.problems.join('; ')}.`);
-  const m = tok.mint, burnt = BigInt(t.burn || 0), code = L.checkTerms({ now: now + 30, notice: pin.notice, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps, table: t.table, supply: m.supply - burnt, protocol: t.protocol });
+  const m = tok.mint, burnt = BigInt(t.burn || 0), code = L.checkTerms({ now: now + 30, notice: pin.notice, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps, table: t.table, supply: m.supply - burnt, protocol: t.protocol, protocolDataLen: t.protocol ? (await checkProtocol({ read, program: t.protocol.program })).size + 45 : undefined });
   if (code) fail(`The terms are out of the program's rules: ${L.ERRORS[code]}.`);
   if (t.protocol?.lpMode && venue === DAMM) fail('The Meteora DAMM v2 build does not hand the position over yet.');
   if (!M.isKey(t.team) || !M.isKey(launch)) fail('not an address');

@@ -203,6 +203,10 @@ for (const vp of ["desktop", "mobile"]) {
   await tab.click("#wNext"); await tab.waitForTimeout(200);
   check(`${vp}: wizard, timing: the notice, the deadline`, /The notice is at least/.test(await text(tab)) && /Finalize deadline/.test(await text(tab)));
   await shot(tab, `wizard-timing-${vp}`);
+  { const end0 = await tab.inputValue("#wEnd"), d = new Date(Date.parse(`${await tab.inputValue("#wStart")}:00Z`) + 31 * 86400000).toISOString().slice(0, 16);
+    await tab.fill("#wEnd", d); await tab.dispatchEvent("#wEnd", "change"); await tab.waitForTimeout(400);
+    check(`${vp}: wizard: a window longer than 30 days is refused, in words (the program's bound)`, /lasts at most 30 days\./.test(await text(tab)));
+    await tab.fill("#wEnd", end0); await tab.dispatchEvent("#wEnd", "change"); await tab.waitForTimeout(400); }
   await tab.click("#wNext"); await tab.click("#wNext"); await tab.check("#wAck"); await tab.waitForTimeout(300);
   t = await text(tab);
   check(`${vp}: wizard, review: what will be disclosed on chain (currency, venue, caps, window, the table, the LP burned); every step complete`, /What will be on chain/.test(t) && /Table: contributors/.test(t) && /burned/.test(t) && /8 of 8 steps complete/.test(t) && !FORBIDDEN.test(clean(t)));

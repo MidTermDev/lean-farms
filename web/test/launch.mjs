@@ -57,7 +57,7 @@ check('phase by the cluster\'s clock: notice, open, finalize, refund (soft cap m
     const s = BigInt(1000 + i * 7_777_777) * (i % 2 ? 1_000_000n : 1n), team = (s * BigInt(i % 11)) / 100n, proto = i % 3 ? 0n : (s * BigInt(i % 40)) / 100n, bps = proto ? 1 + ((i * 37) % 9500) : 9500;
     const t = LV.solveTable(s, team, proto, bps);
     ok = !!t && t.presale + t.pool + t.team + t.protocol === s - t.burn && t.pool === (t.presale * BigInt(bps)) / 10000n && t.team - team <= 1n && t.team >= team && (team || !t.team) && t.burn <= 1n
-      && L.checkTerms({ now: 0, notice: 0, start: 1, end: 2, soft: 1, hard: 1, poolBps: bps, table: [[1, t.presale], [2, t.pool], [3, t.team], [4, t.protocol]], supply: s - t.burn, protocol: proto ? {} : null }) === (t.team > (s - t.burn) / 10n ? 16 : null);
+      && L.checkTerms({ now: 0, notice: 0, start: 1, end: 2, soft: 1, hard: 1, poolBps: bps, table: [[1, t.presale], [2, t.pool], [3, t.team], [4, t.protocol]], supply: s - t.burn, protocol: proto ? {} : null }) === (t.team > (s - t.burn) / 10n || t.presale < L.MIN_PRESALE || t.pool < L.MIN_POOL ? 16 : null);
     if (!ok) why = `${s} ${team} ${proto} ${bps} ${JSON.stringify(t, (_, x) => String(x))}`;
   }
   check('the wizard\'s table, 2000 cases: sums to the supply exactly, the pool is the contributors\' share, at most one unit moves to the team, and the program\'s own rule (checkTerms) takes it', ok, why); }
@@ -118,7 +118,7 @@ setAccount(w, me, { owner: M.SYSTEM, lamports: 50n * SOLU });
   setAccount(w, addr('alt'), { owner: LUT, lamports: 1, data: table0(true) }); setAccount(w, addr('alt-open'), { owner: LUT, lamports: 1, data: table0(false) }); setAccount(w, addr('alt-short'), { owner: LUT, lamports: 1, data: table0(true, L.altAddresses(L.NETS.devnet).slice(1)) });
   const alt = await LV.readAlt({ read, pin, address: addr('alt') });
   check('the lookup table is taken only if frozen and exactly the builds\' fixed addresses (launch.js altOk); none pinned: said so', alt.state.addresses.length === 19 && await throws(() => LV.readAlt({ read, pin, address: addr('alt-open') }), /not frozen/)
-    && await throws(() => LV.readAlt({ read, pin, address: addr('alt-short') }), /not frozen, or not exactly/) && await throws(() => LV.readAlt({ read, pin }), /no lookup table/));
+    && await throws(() => LV.readAlt({ read, pin, address: addr('alt-short') }), /not frozen, or not exactly/) && await throws(() => LV.readAlt({ read, pin: { ...pin, alt: null } }), /no lookup table/));
   const fc = await LV.finalizeTx({ read, pin, address: mk('fc', P.cpmm, 2), wallet: me, alt }), fd = await LV.finalizeTx({ read, pin, address: mk('fd', P.damm, 3), wallet: me, alt });
   const last = (t) => t.ixs.at(-1);
   check(`finalize on CPMM (${fc.size} bytes) and DAMM v2 (${fd.size} bytes) as v0 transactions with the table: the compute budget, the wSOL account, the lent lamports, one Finalize of the pinned program with launch.js's accounts (24 and 22)`,
@@ -218,6 +218,11 @@ setAccount(w, me, { owner: M.SYSTEM, lamports: 50n * SOLU });
   check('a SOL fee cut or protocol share below the rent of an empty account, into an account that holds nothing, is flagged before Finalize', short.some((x2) => x2.to === dest) && short.every((x2) => x2.amount < M.rent(0)));
   setAccount(w, dest, { owner: M.SYSTEM, lamports: 1_000_000 });
   check('… and not once that account holds SOL', !(await LV.rentShort({ read, pin, l: LV.decode(w.accounts.get(tiny.launch).data, tiny.launch) })).some((x2) => x2.to === dest)); }
+{ // the program's bounds (lean-launch 1436381): contributors ≥ 10^6 base units, pool ≥ 10^4, the window within 30 days and at most 30 days, a protocol ≤ 1 MiB
+  const now = 1_000_000, ok = { now, notice: 60, start: now + 3600, end: now + 7200, soft: 1, hard: 2, poolBps: 9500, table: [[1, 2_000_000n], [2, 1_900_000n]], supply: 3_900_000n, protocol: null };
+  check('the program\'s bounds, as launch.js checkTerms says: the floors, the 30-day window rules, the 1 MiB protocol', L.checkTerms(ok) === null && L.checkTerms({ ...ok, table: [[1, 999_999n], [2, 949_999n]], supply: 1_949_998n }) === 16
+    && L.checkTerms({ ...ok, start: now + 2_592_001, end: now + 2_592_100 }) === 3 && L.checkTerms({ ...ok, end: ok.start + 2_592_001 }) === 3
+    && L.checkTerms({ ...ok, protocol: {}, poolBps: 9000, table: [[1, 2_000_000n], [2, 1_800_000n], [4, 100_000n]], supply: 3_900_000n, protocolDataLen: 45 + 1_048_577 }) === 17 && L.MAX_PROTO === 1_048_576); }
 { // the scan: addresses only, the union of the nodes that answer
   const answer = (list) => async () => ({ json: async () => ({ result: list.map((pubkey) => ({ pubkey })) }) }), fails = async () => { throw new Error('down'); };
   const f = (u) => (u === 'a' ? answer([open.launch])() : u === 'b' ? answer([open.launch, open.mint])() : fails());

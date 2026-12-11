@@ -26,14 +26,17 @@ window.LPM = {
   // The fair-presale launch programs (lean-launch), by cluster and venue: one build each for the Lean AMM copy,
   // Raydium CPMM and Meteora DAMM v2, { program, build (sha256 of the deployed .so) }; null: none. Pinned here like the
   // market: the pages build Announce, Contribute, Claim, Refund, Reclaim, TeamClaim and Finalize for these programs only.
-  // `build`, `size`: the SHA-256 and length of the build's .so (lean-launch build/ and build/SHA256SUMS, b8cfc87): F2, read by the pages; on
+  // `build`, `size`: the SHA-256 and length of the build's .so (lean-launch build/SHA256SUMS): F2, read by the pages; on
   // mainnet they build nothing for a program that is not frozen and of exactly these bytes (followed by zeros).
-  // The ids are lean-launch's (launch.js PROGRAM_IDS, b82bb9e); none was on chain on 2026-12-11, and the pages read
-  // that themselves: until a program is there they say "not deployed yet". `alt`: the cluster's frozen address lookup
-  // table every Finalize is sent with (launch.js ALTS; null: none made yet, and a Finalize page offers to make one).
+  // devnet: the v3 deployment (lean-launch 1436381, devnet.json: --final, each dump equal to its build), and its frozen
+  // lookup table. mainnet: no build exists yet (its fee addresses are pending), so nothing is pinned and the pages say
+  // "not deployed yet" there and build nothing.
   launches: {
-    "mainnet-beta": { amm: { program: "3n692FrkAEfVgvrX3e9tgFMnrQTu5o6Y44phakKVTbkG", build: "aabed42af412a64f97df66c256e985ba00e2390174a7cd03a4e736429e10f0b2", size: 55928 }, cpmm: { program: "AYfyDUMDZ6ByEF2YuneQUdmbvj6BX6cuyd2GJ15JG1Yt", build: "aedca28bf389bfad8ca0345e6305cf2cd73e956269e2040ee47038f5d4805d31", size: 58096 }, damm: { program: "3mYWY2kgxzKf2JuitQReA8i8hXXjfXAmY7JQDj5nchKx", build: "093010c2875dd24010a86753508cd89912cf893c3922f56507feb1b10471d339", size: 56576 }, alt: null },
-    devnet: { amm: { program: "5pMfKjV4JTk4PiAzFWwRqmcPpQN7izn3rvMFXT1tNJEw", build: "c638cb49634e31d986e0dcfc75f542ea06ce665f8588409c9cf220795c94335d", size: 62360 }, cpmm: { program: "3me9A7nv77QEQtc5YKvgWXYvYFtV1Hc3JCM4ZS6PvRKk", build: "defb76c889a70dd24ce8f86db08220dcdb92e1681f8e02f814e13776da63136f", size: 64528 }, damm: { program: "H789TidyLHEkgfiDaJXMXmwj73uTtGdrGK1K7khaQedB", build: "48b354d5592a5bc0a3058bad8002a76063858d6f9b6276874005607e5909b31b", size: 63040 }, alt: null },
+    "mainnet-beta": { amm: null, cpmm: null, damm: null, alt: null },
+    devnet: { amm: { program: "2hBNXjjw1A2WoL18oXvrNCxm7LvEAqZ9BR6fSS9nLLKg", build: "b309b63b95a5e816f460644b3d7be0c9fb274be66243a582b91ba990488a7a85", size: 64320 },
+      cpmm: { program: "BrshD1zxda84WwEufn99r9z4JqvEazM9ngfy4cJYTvWD", build: "5b005a5aca493305faf74505a99505fe8986de2428eae66c09bfd580ce5e1915", size: 66376 },
+      damm: { program: "GufiF1SkXDVYNboDWGXY2pkThueobWAc27AacM3SZBGd", build: "1b066081bb0706c794fc52b39b640db600f5700d497416ce126f623ead2cdcd5", size: 64888 },
+      alt: "9T4ks5mBhimsvxxCbdUH2eNWRszN9zQW3o5qErxHHDmU" },
   },
   // Nodes the page asks directly (not through the backend's relay) before it builds a transaction or calls a vault
   // canonical. All are asked; at least `verifyMin` must answer and all that answer must give the same bytes. On
