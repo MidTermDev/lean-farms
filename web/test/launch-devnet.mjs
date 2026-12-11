@@ -14,7 +14,7 @@ const here = path.dirname(fileURLToPath(import.meta.url)), out = process.argv[2]
 mkdirSync(out, { recursive: true });
 const dj = JSON.parse(readFileSync(process.argv[3] || "/home/ubuntu/lean-launch/devnet.json", "utf8")), launches = Object.entries(dj.e2e.launches).filter(([k, x]) => x.launch && k !== "exec-amm");
 const server = http.createServer(handler()).listen(0, "127.0.0.1"); await new Promise((r) => server.on("listening", r));
-const page0 = `http://127.0.0.1:${server.address().port}`, ALLOW = ["127.0.0.1", "api.devnet.solana.com", "devnet.rpcpool.com", "solana-rpc.publicnode.com", "solana.leorpc.com", "lpm-api-production.up.railway.app", "fonts.googleapis.com", "fonts.gstatic.com"];
+const page0 = `http://127.0.0.1:${server.address().port}`, ALLOW = ["127.0.0.1", "api.devnet.solana.com", "devnet.rpcpool.com", "solana-rpc.publicnode.com", "lpm-api-production.up.railway.app", "fonts.googleapis.com", "fonts.gstatic.com"];
 let failed = 0;
 const check = (what, ok, detail = "") => { if (!ok) failed++; console.log(`${ok ? "ok  " : "FAIL"}  ${what}${!ok && detail ? ` (${detail})` : ""}`); };
 const browser = await chromium.launch();

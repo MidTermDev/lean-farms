@@ -44,10 +44,10 @@ window.LPM = {
   // Nodes the page asks directly (not through the backend's relay) before it builds a transaction or calls a vault
   // canonical. All are asked; at least `verifyMin` must answer and all that answer must give the same bytes. On
   // mainnet two is the least, whatever is written here. These are public endpoints that answer a browser today
-  // (2026-12-10; OnFinality was dropped for answering 429 to every request); they limit requests: replace them with nodes of your own (two different providers).
+  // (2026-12-10; OnFinality was dropped for answering 429 to every request; leorpc on 2026-12-11 for refusing browsers). Mainnet's second node is the owner's own (Helius): `__MAINNET_RPC__` is replaced in the deploy export only (scripts/deploy-site.sh), never committed.
   verify: {
     devnet: ["https://api.devnet.solana.com", "https://devnet.rpcpool.com"],
-    "mainnet-beta": ["https://solana-rpc.publicnode.com", "https://solana.leorpc.com/?api_key=FREE"],
+    "mainnet-beta": ["__MAINNET_RPC__", "https://solana-rpc.publicnode.com"],
   },
   verifyMin: { devnet: 1, "mainnet-beta": 2 },
 };
