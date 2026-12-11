@@ -54,7 +54,9 @@ for (const program of ['2022', 'spl']) {
     const lk = Keypair.generate();
     try {
       const a = await LV.announceTx({ read, pin, venue: p.venue, launcher: me, launch: lk.publicKey.toBase58(), mint, now,
-        t: { quote: 0, start, end, soft: 10_000_000n, hard: 50_000_000n, bps: 9500, table, team: LV.NO_TEAM, protocol: null, burn: solved.burn } });
+        t: { quote: 0, start, end, soft: 10_000_000n, hard: 50_000_000n, bps: 9500, table, team: LV.NO_TEAM, protocol: null, burn: solved.burn,
+          // the venue's usual pool and LP terms: Lean AMM burns the LP; CPMM locks it at the cluster's 0.25% tier; DAMM v2 locks it at 1%
+          terms: p.venue === LV.AMM ? { lpLock: 2 } : { lpLock: 0, lpDest: me, ...(p.venue === LV.CPMM ? { config: LV.netOf("devnet").cpmmConfig } : { cliff: 10_000_000n }) } } });
       const { blockhash } = await conn.getLatestBlockhash();
       const vt = new VersionedTransaction(new TransactionMessage({ payerKey: payer.publicKey, recentBlockhash: blockhash, instructions: a.ixs.map(toIx) }).compileToLegacyMessage());
       vt.sign([payer, lk]);
