@@ -16,6 +16,16 @@
   ],
   "rewrites": [
     {
+      "source": "/(.*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "launch.leanclient.app"
+        }
+      ],
+      "destination": "/index.html"
+    },
+    {
       "source": "/p/(.*)",
       "destination": "/index.html"
     },

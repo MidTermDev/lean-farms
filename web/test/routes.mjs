@@ -25,7 +25,9 @@ for (const [h, p, v, a] of OLD) {
   check(`#${h} → ${p} (${v})`, got === p && view[0] === v && view[1] === a, `${got} ${view}`);
 }
 check("places on the front page are not routes: #read, #assumptions, #list, no hash, and anything else", ["read", "assumptions", "list", "", "nonsense", "p/", "farm/../x", "b/<script>", "farms"].every((h) => pathOfHash(h) === null)
-  && ["read", "assumptions", "list"].every((h) => viewOfPath("/", h).join() === `dir,${h}`) && viewOfPath("/", "").join() === "dir," && viewOfPath("/farms/").join() === "farm," && viewOfPath("/bounties/").join() === "browse,");
+  && ["read", "assumptions", "list"].every((h) => viewOfPath("/", h).join() === `dir,${h}`) && viewOfPath("/", "").join() === "dir," && viewOfPath("/farms/").join() === "farm," && viewOfPath("/bounties/").join() === "browse,"
+  && viewOfPath("/", "", true).join() === "launch," && viewOfPath("/new", "", true).join() === "launch,new" && viewOfPath("/mine/", "", true).join() === "launch,mine"
+  && viewOfPath("/launch/abc/devnet", "", true).join() === "launch,abc/devnet" && viewOfPath("/farms", "", true)[0] === "launch");
 
 // the launches (added 2026-12-11): /launch, /launch/new[/<cluster>], /launch/<launch>[/<cluster>]
 const LAUNCHES = [["/launch", ""], ["/launch/", ""], ["/launch/new", "new"], ["/launch/new/mainnet-beta", "new/mainnet-beta"], [`/launch/${B}`, B], [`/launch/${B}/devnet`, `${B}/devnet`]];

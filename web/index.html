@@ -392,6 +392,16 @@
   ol.lhow.mine li.now b::after { content: "  ← now"; font: 11px var(--pixel); color: var(--accent); text-transform: uppercase; }
   ol.lhow.small { gap: 9px; } ol.lhow.small li { font-size: 13.5px; grid-template-columns: 26px 1fr; } ol.lhow.small li::before { width: 22px; height: 22px; font-size: 11px; grid-row: auto; }
   .lbrowse { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; border-top: 1px solid var(--on-line); padding-top: 26px; scroll-margin-top: 90px; }
+  .lfind { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1 1 340px; max-width: 560px; }
+  .lfind input { flex: 1 1 220px; min-width: 0; height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--paper-3); background: var(--paper); color: var(--ink); font: 14px var(--mono); }
+  .lfind .go { width: auto; height: 44px; padding: 0 18px; }
+  .lfind-msg { flex-basis: 100%; font-size: 13px; color: var(--bad-ink); } .lfind-msg:empty { display: none; }
+  .bhead + .lfind { margin: 0 0 22px; max-width: 640px; }
+  .lcheck { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; align-items: start; }
+  .lprog { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 0; border-bottom: 1px solid var(--paper-3); } .lprog > b { min-width: 86px; }
+  .lmines { display: grid; gap: 10px; }
+  .lmine { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 14px; align-items: center; padding: 14px 16px; text-decoration: none; color: inherit; }
+  .lmine-next { grid-column: 2 / -1; color: var(--ink-2); font-size: 14px; } .lmine-next.act { font-weight: 650; color: var(--ok-ink); }
   .lbrowse h2 { font: 650 34px/1 var(--display); letter-spacing: -.02em; margin: 0; }
   .nettabs { display: inline-flex; background: rgba(0,0,0,.18); padding: 4px; gap: 4px; }
   .nettabs button { border: 0; background: none; color: var(--on-2); padding: 9px 16px; cursor: pointer; font-weight: 600; display: grid; text-align: left; line-height: 1.2; }

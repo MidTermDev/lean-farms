@@ -52,6 +52,9 @@ const VENUE_PICK = { 2: ["Raydium", "The most widely used pool on Solana, so wal
 export function launchPage(x) {
   const { $, esc, getJson, send, toast, askWallet, runButton, short, date, span } = x;
   const me = () => x.user()?.toBase58() ?? null;
+  // where the launch pages live: under /launch on the proofs site, at the root of the launch app's own host
+  // (launch.leanclient.app, `x.base` ""); the directory's pages are then on the proofs site (`x.proofs`)
+  const B = x.base ?? "/launch", HOME = B || "/", PROOFS = x.proofs || "";
   // the pinned programs that are on chain (read once a page load): a pin made before its deploy is not used
   let live = null;
   const checkLive = async () => (live ??= await Promise.all(Object.keys(x.pins || {}).map((c) => LV.pinnedLaunches(x.pins, c)).sort((a, b) => (b.cluster === "mainnet-beta") - (a.cluster === "mainnet-beta"))
@@ -120,12 +123,13 @@ export function launchPage(x) {
     return `${t.periods ? `${pctOf(t.cliff, 1e9)} at the opening, falling to ${pctOf(last, 1e9)} over ${span(t.periods * Number(t.period))}` : `${pctOf(t.cliff, 1e9)} trading fee`}${t.dynamicFee ? ", plus a dynamic fee when the price moves fast" : ""}${t.collect ? `; fees taken in ${qsym(l)} only` : ""}`;
   };
   /** How it works, for anyone: the four steps of every launch. */
+  const days = (t) => { const n = Number(t); return n && n % 86400 === 0 ? `${n / 86400} day${n === 86400 ? "" : "s"}` : span(n); };
   const howHtml = (c) => `<ol class="lhow">
-    <li><b>Announce</b><span>The creator locks the whole token supply in a vault and fixes every rule on chain. Nothing can change after that. The presale opens at least ${span(pinOf(c).notice)} later, so everyone can read the terms first.</span></li>
-    <li><b>Contribute</b><span>Anyone sends ${pinOf(c).cluster === "mainnet-beta" ? "SOL" : "SOL or USDC"} while it is open. Everyone pays the same price in the end, so there is no rush to be first. If more than the maximum comes in, everyone's share is scaled down and the extra is sent back.</span></li>
+    <li><b>Announce</b><span>The creator locks the whole token supply in a vault and fixes every rule on chain. Nothing can change after that. The presale opens at least ${days(pinOf(c).notice)} later, so everyone can read the terms first.</span></li>
+    <li><b>Contribute</b><span>Anyone sends ${pinOf(c).cluster === "mainnet-beta" ? "SOL" : "SOL or USDC"} while it is open. Everyone pays the same price in the end, so there is no rush to be first. If more than the maximum comes in, everyone's share is scaled down and the extra is sent back, unless the creator chose to stop at the maximum (first come, first served).</span></li>
     <li><b>Launch</b><span>When it closes, anyone can press Finalize. 95% of the money and a share of the tokens go into a new trading pool, and the LP is burned or locked so the liquidity cannot be pulled (a launch that hands it to a protocol says so in red). 5% is the fee: half to the Lean Proofs treasury, half buys back $LEAN.</span></li>
     <li><b>Claim, or get refunded</b><span>Contributors claim their tokens. If the minimum was not reached, or nobody finalized in time, everyone gets back 100% of what they put in.</span></li></ol>`;
-  const notDeployed = () => `<div class="placeholder"><b>The launch program is not deployed yet.</b><span>${(live || []).some((k) => k.unread) ? "This page could not read the chain to see whether the launch programs pinned in its config are there; it tries again shortly." : "Its six builds (one per venue, for mainnet and devnet) are tested and their source-level proofs are in progress. This page found none of the program ids pinned in its config on chain (it reads them itself). When they are deployed, launches appear here, read from the chain."}</span><a class="go ghost" style="display:inline-grid;place-items:center;text-decoration:none;max-width:280px" href="/">The directory</a></div>`;
+  const notDeployed = () => `<div class="placeholder"><b>The launch program is not deployed yet.</b><span>${(live || []).some((k) => k.unread) ? "This page could not read the chain to see whether the launch programs pinned in its config are there; it tries again shortly." : "Its six builds (one per venue, for mainnet and devnet) are tested and their source-level proofs are in progress. This page found none of the program ids pinned in its config on chain (it reads them itself). When they are deployed, launches appear here, read from the chain."}</span><a class="go ghost" style="display:inline-grid;place-items:center;text-decoration:none;max-width:280px" href="${PROOFS}/">The directory</a></div>`;
 
   // ---- reading ----
   /** Addresses from a scan of the nodes asked directly; through the backend's relay if none answers (addresses only). */
@@ -141,7 +145,7 @@ export function launchPage(x) {
   const factChip = (f) => (!f || f.problem ? `<span class="tier">not read</span>` : !f.frozen ? `<span class="tier proven_upgradeable" title="Read by this page">upgradeable</span>`
     : f.match === false ? `<span class="tier" style="color:var(--bad-ink)" title="Read by this page">not the pinned build</span>` : f.match ? `<span class="tier pure" title="Read by this page: no upgrade authority, and the bytes on chain are the build pinned in this site">frozen · pinned build</span>`
     : `<span class="tier frozen_partly" title="Read by this page">frozen · no build pinned</span>`);
-  const dirLink = (program, c, text = "Its row in the directory →") => `<a href="/p/${esc(program)}/${esc(c)}" title="The directory's listing comes from this site's backend; this page does not check it">${text}</a>`;
+  const dirLink = (program, c, text = "Its row in the directory →") => `<a href="${PROOFS}/p/${esc(program)}/${esc(c)}" title="The directory's listing comes from this site's backend; this page does not check it">${text}</a>`;
   /** What a protocol gets, in plain words. */
   const protoWords = (l, qd, q) => { const s2 = LV.split(l); return [`${l.state === L.FINALIZED ? "" : "at today's raise "}${fmt(s2.protocol, qd)} ${q} (${pct(10000n - 500n - l.poolBps, 10000n)} of what is used)`, l.tProtocol ? `${fmt(l.tProtocol, l.decimals, 2)} tokens (${pct(l.tProtocol, l.tPresale + l.tPool + l.tTeam + l.tProtocol)} of the supply)` : "",
     l.lpToProtocol ? (l.terms.lpLock === 1 ? "the LP: this program can withdraw the pool's liquidity" : "the LP's trading fees (the liquidity stays locked)") : "", l.mintMode ? "the mint authority: this program can mint more tokens" : ""].filter(Boolean); };
@@ -172,7 +176,7 @@ export function launchPage(x) {
   function card(r, c) {
     const l = r.l, p = LV.phase(l, nowOn(c)), q = qsym(l), qd = l.quoteDecimals, cw = codeWord(r.facts);
     const when = p === "notice" ? `Opens ${until(l.start, c)}` : p === "open" ? `Closes ${until(l.end, c)}` : p === "finalize" ? `Refunds open ${until(l.deadline, c)} if nobody launches it` : p === "claim" ? `Launched ${date(l.opened)}` : p === "refund" ? (l.raised < l.soft ? "Minimum not reached: refunds open" : "Not launched in time: refunds open") : "Cancelled by its creator";
-    return `<a class="lcard card" href="/launch/${esc(r.address)}${clusters().length > 1 ? `/${esc(c)}` : ""}">
+    return `<a class="lcard card" href="${B}/${esc(r.address)}${clusters().length > 1 ? `/${esc(c)}` : ""}">
       <div class="lc-top">${avatar(r.name, l.mint)}<div class="lc-name">${plainName(r)}<small>${r.name?.symbol ? esc(r.name.symbol) : "no name"} · ${q}</small></div>${phasePill(p)}</div>
       <div class="lc-raise"><b class="num">${fmt(l.raised, qd, 2)} ${q}</b><small>raised · max ${fmt(l.hard, qd, 2)}</small></div>${miniBar(l)}
       <div class="lc-sub"><span class="${l.raised >= l.soft ? "good" : ""}">${l.raised >= l.soft ? "✓ Minimum reached" : `Minimum ${fmt(l.soft, qd, 2)} ${q}`}</span><span class="lc-when">${when}</span></div>
@@ -188,18 +192,79 @@ export function launchPage(x) {
     const sec = (title, ps, note) => { const xs = all.filter((e) => ps.includes(e.p)).sort((a, b) => (a.r.l.start - b.r.l.start) * (ps.includes("claim") ? -1 : 1)); return xs.length ? `<div class="sec"><h2>${title} <small>${xs.length}</small></h2>${note ? `<p class="lnote">${note}</p>` : ""}<div class="lgrid">${xs.map((e) => card(e.r, e.c)).join("")}</div></div>` : ""; };
     const unread = groups.flatMap((g) => g.unread || []), bad = unread.length ? `<div class="msg warn">${unread.length} account${unread.length === 1 ? "" : "s"} of the launch programs could not be read as a launch, and ${unread.length === 1 ? "is" : "are"} not listed (${esc(unread[0].error)}).</div>` : "";
     const none = bad + (live || []).filter((k) => !k.programs.length && !k.unread).map((k) => `<div class="msg">On ${esc(clusterName(k.cluster))} the launch programs are not deployed yet: nothing is listed or sent there.</div>`).join("");
-    const errs = none + groups.filter((g) => g.error).map((g) => `<div class="msg warn">The ${esc(clusterName(g.cluster))} nodes did not answer the search for launches (${esc(g.error)}). A launch can still be opened by its address: <code>/launch/&lt;address&gt;</code>.</div>`).join("");
+    const errs = none + groups.filter((g) => g.error).map((g) => `<div class="msg warn">The ${esc(clusterName(g.cluster))} nodes did not answer the search for launches (${esc(g.error)}). A launch can still be opened by its address: <code>${esc(B)}/&lt;address&gt;</code>.</div>`).join("");
     const tabs = cs.length > 1 ? `<div class="nettabs" role="tablist">${cs.map((k) => `<button type="button" role="tab" data-net="${esc(k)}" aria-selected="${k === net}">${isTest(k) ? "Devnet <small>test tokens, no value</small>" : "Mainnet <small>real money</small>"}</button>`).join("")}</div>` : "";
-    $("launch").innerHTML = `${listHead()}<div id="lbrowse" class="lbrowse"><h2>Presales</h2>${tabs}</div>${errs}
-      ${!list ? `<div class="empty-state"><span class="spin"></span>Reading the launches from the chain…</div>` : !all.length ? `<div class="empty-state lempty"><b>No presale on ${esc(clusterName(net))} yet.</b><span>Be the first: it takes a few minutes.</span><a class="go" href="/launch/new/${esc(net)}">Launch your token</a></div>` : ""}
+    $("launch").innerHTML = `${listHead()}<div id="lbrowse" class="lbrowse"><h2>Presales</h2>${tabs}${findBox("lFind")}</div>${errs}
+      ${!list ? `<div class="empty-state"><span class="spin"></span>Reading the launches from the chain…</div>` : !all.length ? `<div class="empty-state lempty"><b>No presale on ${esc(clusterName(net))} yet.</b><span>Be the first: it takes a few minutes.</span><a class="go" href="${B}/new/${esc(net)}">Launch your token</a></div>` : ""}
       ${sec("Live now", ["open"], "Open for contributions. Everyone ends up paying the same price.")}${sec("Starting soon", ["notice"], "The rules are fixed; contributions open at the time shown.")}
       ${sec("Ready to launch", ["finalize"], "The minimum was reached. Anyone can press Finalize to open the trading pool.")}${sec("Refunding", ["refund"], "Every contributor can take back 100% of what they put in.")}${sec("Launched", ["claim"], "Trading pool open; contributors claim their tokens.")}${sec("Cancelled", ["reclaimed"])}`;
     for (const b of document.querySelectorAll("[data-net]")) b.onclick = () => { net = b.dataset.net; renderList(); };
+    wireFind("lFind");
   }
   const listHead = () => `<div class="lhero"><div class="lhero-t"><h1>Launch a token. Fairly.</h1>
       <p>A presale where everyone pays the same price, the rules cannot change once announced, and the money goes straight into a trading pool. If it does not reach its minimum, everyone gets their money back.</p>
-      <div class="lhero-go"><a class="go" href="/launch/new${net ? `/${esc(net)}` : ""}">Launch your token</a><a class="go ghost" href="#lbrowse">Browse presales</a></div></div>
+      <div class="lhero-go"><a class="go" href="${B}/new${net ? `/${esc(net)}` : ""}">Launch your token</a><a class="go ghost" href="#lbrowse">Browse presales</a></div></div>
       <div class="card panel lhero-how"><h3>How it works</h3>${howHtml(net || clusters()[0]?.cluster || "mainnet-beta")}<p class="note">Every step is done by a frozen program, and its rules are written down in Lean and being proven (each launch lists what is proven so far). Nothing here says what a token is worth.</p></div></div>`;
+
+  // ------------------------------------------------------------------ find a presale (by its address or its token's mint)
+  /** The launch a pasted address names: a launch's own address, or the mint of a listed launch's token. */
+  function findLaunch(text) {
+    const a = String(text || "").trim();
+    if (!M.isKey(a)) return { error: "That is not a Solana address. Paste the presale's address or its token's mint address." };
+    for (const g of list?.groups || []) for (const r of g.items) if (r.address === a || String(r.l.mint) === a) return { href: `${B}/${r.address}${clusters().length > 1 ? `/${g.cluster}` : ""}` };
+    return { href: `${B}/${a}` }; // not listed (yet): the launch page reads it and says what it is
+  }
+  const findBox = (id, label = "Check a presale") => `<form class="lfind" id="${id}"><input name="q" spellcheck="false" autocomplete="off" placeholder="Paste a presale or token address" aria-label="A presale's address or its token's mint address"><button class="go" type="submit">${esc(label)}</button><span class="lfind-msg" aria-live="polite"></span></form>`;
+  const wireFind = (id) => { const f = $(id); if (!f) return; f.onsubmit = (e) => { e.preventDefault(); const r = findLaunch(f.q.value); if (r.error) f.querySelector(".lfind-msg").textContent = r.error; else x.go(r.href); }; };
+
+  // ------------------------------------------------------------------ check: what this page reads for you
+  async function renderCheck() {
+    const cs = clusters().map((k) => k.cluster), progs = cs.flatMap((c) => pinOf(c).programs.map((p) => ({ c, p })));
+    const row = ({ c, p }, f) => `<div class="lprog"><b>${esc(VENUE_PICK[p.venue]?.[0] || LV.VENUES[p.venue])}</b>${cs.length > 1 ? clusterChip(c) : ""}${acct(p.program, c)}${factChip(f)}${dirLink(p.program, c, "Proofs →")}</div>`;
+    const draw = (fs) => { $("launch").innerHTML = `<a class="back" href="${HOME}">← Presales</a>
+      <div class="bhead"><h1>Check a presale</h1><p class="lsub">Paste a presale's address, or its token's address. Its page shows what your browser read from the chain: no server in between.</p></div>
+      ${findBox("cFind", "Check")}
+      <div class="lcheck">
+        <div class="card panel"><h3>What is checked on every presale</h3><ul class="know">
+          <li><b>The code cannot change.</b> The launch program has no upgrade key, and its bytes are the published build (compared byte for byte).</li>
+          <li><b>No new tokens, no freezing.</b> Nobody can freeze the token, the whole supply sits in a vault only the program can move, and nobody can mint more, unless the launch hands the mint authority to a pinned protocol program (its page says so in red).</li>
+          <li><b>The rules are fixed.</b> Dates, minimum, maximum, the split between buyers, pool and team, the pool's fee and where its LP goes are written at Announce and never change.</li>
+          <li><b>Your money back if it fails.</b> If the minimum is not reached, or nobody opens the pool in time, every buyer takes back 100% of what they put in.</li>
+          <li><b>Where the liquidity goes.</b> Locked for ever (its trading fees to a named wallet or program), or burned. If a launch sends it unlocked, its page says so in red.</li>
+          <li><b>A team share is capped and vested:</b> at most a tenth of the supply, paid out over six months from the pool's opening.</li></ul></div>
+        <div class="card panel"><h3>The launch programs, read now</h3>${progs.map((e, i) => row(e, fs[i])).join("") || '<p class="note">No launch program is deployed here yet.</p>'}
+          <p class="note">Each presale is run by one of these three programs (one per pool venue). "Frozen · pinned build" is read by your browser from two independent nodes that must agree.</p></div>
+        <div class="card panel"><h3>What is not checked</h3>${covered()}</div>
+      </div>`; wireFind("cFind"); };
+    draw([]);
+    const fs = await Promise.all(progs.map(({ c, p }) => factsOf(c, p.program)));
+    if (x.route()[0] === "launch" && parseRoute(x.route()[1]).view === "check") draw(fs);
+  }
+
+  // ------------------------------------------------------------------ mine: the connected wallet's presales
+  async function renderMine() {
+    const w = me(), head = `<a class="back" href="${HOME}">← Presales</a><div class="bhead"><h1>My presales</h1><p class="lsub">Presales you bought into or launched, with what you can do now.</p></div>`;
+    if (!w) { $("launch").innerHTML = `${head}<div class="empty-state lempty"><b>Connect your wallet</b><span>Your presales are read from the chain for the wallet you connect. Nothing is signed by connecting.</span><button class="go" id="mConnect" type="button">Connect a wallet</button></div>`; $("mConnect").onclick = askWallet; return; }
+    if (!list) { $("launch").innerHTML = `${head}<div class="empty-state"><span class="spin"></span>Reading your presales from the chain…</div>`; await loadList(); }
+    const mine = new Map(); // launch address → { amount, cluster }
+    for (const k of clusters()) {
+      let keys = store.get(rKey(k.cluster, w));
+      for (const p of k.programs) keys = keys.concat(await scanOn(k.cluster, p.program, [{ dataSize: L.RECEIPT_SIZE }, { memcmp: { offset: 40, bytes: w } }]).catch(() => []));
+      keys = [...new Set(keys)].filter(M.isKey);
+      const accs = keys.length ? await read(k.cluster)(keys).catch(() => []) : [];
+      accs.forEach((a, i) => { if (!a || !k.programs.some((p) => p.program === a.owner)) return; const rc = L.decodeReceipt(a.data, keys[i]); if (!rc || rc.contributor.toBase58() !== w) return;
+        const id = rc.launch.toBase58(), m = mine.get(id) || { amount: 0n, cluster: k.cluster }; m.amount += rc.amount; mine.set(id, m); });
+    }
+    if (x.route()[0] !== "launch" || parseRoute(x.route()[1]).view !== "mine" || me() !== w) return;
+    const all = (list?.groups || []).flatMap((g) => g.items.map((r) => ({ r, c: g.cluster })));
+    const NEXT = { notice: "Opens soon: nothing to do yet.", open: "Open: you can add more until it closes.", finalize: "Minimum reached. Anyone can press Finalize to open the pool; then you claim your tokens.", claim: "Launched: claim your tokens.", refund: "Refunds are open: take your money back.", reclaimed: "Cancelled: take your money back." };
+    const line = ({ r, c }, extra) => { const l = r.l, p = LV.phase(l, nowOn(c)); return `<a class="lmine card" href="${B}/${esc(r.address)}${clusters().length > 1 ? `/${esc(c)}` : ""}">${avatar(r.name, l.mint)}<div class="lc-name">${plainName(r)}<small>${esc(extra)}</small></div>${phasePill(p)}<span class="lmine-next ${p === "claim" || p === "refund" || p === "reclaimed" ? "act" : ""}">${esc(NEXT[p] || "")}</span></a>`; };
+    const bought = all.filter((e) => mine.has(e.r.address)).map((e) => line(e, `You put in ${fmt(mine.get(e.r.address).amount, e.r.l.quoteDecimals)} ${qsym(e.r.l)}`));
+    const made = all.filter((e) => String(e.r.l.launcher) === w).map((e) => line(e, `You launched it · ${fmt(e.r.l.raised, e.r.l.quoteDecimals, 2)} ${qsym(e.r.l)} raised`));
+    $("launch").innerHTML = `${head}
+      <div class="sec"><h2>Bought into <small>${bought.length}</small></h2>${bought.length ? `<div class="lmines">${bought.join("")}</div>` : `<div class="empty-state">No open contribution from this wallet. A contribution you claimed or refunded is settled and no longer listed. <a href="${HOME}#lbrowse">Browse presales →</a></div>`}</div>
+      <div class="sec"><h2>Launched <small>${made.length}</small></h2>${made.length ? `<div class="lmines">${made.join("")}</div>` : `<div class="empty-state">You have not launched a token from this wallet. <a href="${B}/new">Launch one →</a></div>`}</div>`;
+  }
 
   // ------------------------------------------------------------------ one launch
   let cur = null;
@@ -373,9 +438,9 @@ export function launchPage(x) {
     if (w && w === l.launcher && l.state === L.ANNOUNCED && (r.now < l.start || LV.refundable(l, r.now))) out.push(`<button class="go ghost" id="lReclaim" type="button">Reclaim the supply (launcher)</button><p class="note">${r.now < l.start ? "Before the window opens: this cancels the launch." : "Refunds are open: the supply goes back to you; contributors take their refunds."}</p>`);
     return out.length ? `<div class="acts">${out.join("")}</div>` : "";
   }
-  const covered = () => `${NOT_COVERED}<p class="note">Nothing here is advice. <a href="/#assumptions">What every proof on this site assumes</a>.</p>`;
+  const covered = () => `${NOT_COVERED}<p class="note">Nothing here is advice. <a href="${PROOFS}/#assumptions">What every proof on this site assumes</a>.</p>`;
   function renderLaunch(address, cluster) {
-    const back = `<a class="back" href="/launch">← Launches</a>`;
+    const back = `<a class="back" href="${HOME}">← Launches</a>`;
     if (!cur || cur.address !== address) { $("launch").innerHTML = `${back}<div class="bhead"><h1 class="addr">${esc(address)}</h1></div><div class="empty-state"><span class="spin"></span>Reading the launch from the chain…</div>`; return; }
     if (cur.missing) { $("launch").innerHTML = `${back}<div class="bhead"><h1 class="addr">${esc(address)}</h1></div><div class="empty-state">This address is not a launch of a pinned launch program${cluster ? ` on ${esc(clusterName(cluster))}` : ""}.${cur.why && !/belongs to|no account|not an announced/.test(cur.why) ? ` (${esc(cur.why)})` : ""}</div>`; return; }
     const r = cur, l = r.l, c = r.cluster, p = LV.phase(l, r.now), qd = l.quoteDecimals, q = qsym(l), supply = l.tPresale + l.tPool + l.tTeam + l.tProtocol, nv = Object.keys(r.verified || {}).length;
@@ -598,7 +663,7 @@ export function launchPage(x) {
     });
   }
   function renderNew(cluster) {
-    if (!clusters().length) { $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a><div class="bhead"><h1>Launch your token</h1></div>${notDeployed()}`; return; }
+    if (!clusters().length) { $("launch").innerHTML = `<a class="back" href="${HOME}">← Launches</a><div class="bhead"><h1>Launch your token</h1></div>${notDeployed()}`; return; }
     W.cluster = cluster || W.cluster || clusters()[0].cluster;
     if (W.venue == null) W.venue = [LV.CPMM, LV.DAMM, LV.AMM].find((v) => pinOf(W.cluster).programs.some((p) => p.venue === v)) ?? null;
     if (!W.start) setOpen("earliest");
@@ -606,9 +671,9 @@ export function launchPage(x) {
     if (W.tiersFor && W.tiersFor !== W.cluster) { W.tiers = null; W.tier = null; W.tiersFor = null; }
     if (W.venue === LV.CPMM && !W.tiers) loadTiers();
     const pl = plan(), c = W.cluster;
-    $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a>
+    $("launch").innerHTML = `<a class="back" href="${HOME}">← Launches</a>
       <div class="bhead"><h1>Launch your token</h1><p class="lsub">Four steps. Nothing is sent until the last one, and each transaction is shown to you in plain words before your wallet signs it.</p>
-        <div class="row">${clusterChip(c)}${clusters().filter((k) => k.cluster !== c).map((k) => `<a class="chip" style="text-decoration:none" href="/launch/new/${esc(k.cluster)}">switch to ${esc(clusterName(k.cluster))}${isTest(k.cluster) ? " (free test run)" : ""} →</a>`).join("")}</div></div>
+        <div class="row">${clusterChip(c)}${clusters().filter((k) => k.cluster !== c).map((k) => `<a class="chip" style="text-decoration:none" href="${B}/new/${esc(k.cluster)}">switch to ${esc(clusterName(k.cluster))}${isTest(k.cluster) ? " (free test run)" : ""} →</a>`).join("")}</div></div>
       <ol class="wsteps2" id="wSteps">${STEPS.map((s, i) => `<li class="${i === W.step ? "now" : i <= W.far && !pl.S[i].length ? "done" : ""}" data-step="${i}"><button type="button"><i>${i !== W.step && i <= W.far && !pl.S[i].length ? "✓" : i + 1}</i><span>${s}</span></button></li>`).join("")}</ol>
       <div class="wiz2"><div class="card panel" id="wPanel">${stepHtml(pl)}
           <div class="msgs" id="wProblems">${problemsHtml(pl)}</div>
@@ -830,24 +895,27 @@ export function launchPage(x) {
       "None of this can be changed after it is sent."))) return;
     await send("Announce", t.ixs, [kp], c, true);
     list = null;
-    x.go(`/launch/${kp.publicKey.toBase58()}${clusters().length > 1 ? `/${c}` : ""}`);
+    x.go(`${B}/${kp.publicKey.toBase58()}${clusters().length > 1 ? `/${c}` : ""}`);
   }
 
   // ------------------------------------------------------------------ the route
   function parseRoute(arg) {
     const [a = "", b = ""] = String(arg || "").split("/"), known = (k) => clusters().some((x2) => x2.cluster === k);
     if (!a) return { view: "list" };
+    if ((a === "mine" || a === "check") && !b) return { view: a };
     if (a === "new") return b && !known(b) ? { view: "bad" } : { view: "new", cluster: b || null };
     if (b && !known(b)) return { view: "bad" };
     return M.isKey(a) ? { view: "launch", address: a, cluster: b || null } : { view: "bad" };
   }
   async function show(arg, force = false) {
     if (!live) { $("launch").innerHTML = `<div class="empty-state"><span class="spin"></span>Reading the launch programs from the chain…</div>`; await checkLive(); if (x.route()[0] !== "launch") return; }
-    if (!clusters().length && parseRoute(arg).view === "launch") { $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a>${notDeployed()}`; return; }
+    if (!clusters().length && parseRoute(arg).view === "launch") { $("launch").innerHTML = `<a class="back" href="${HOME}">← Launches</a>${notDeployed()}`; return; }
     const r = parseRoute(arg), still = () => { const [v, a] = x.route(); return v === "launch" && (a || "") === (arg || ""); };
-    if (r.view === "bad") { $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a><div class="empty-state">That is not a launch's address${String(arg).includes("/") ? " on a cluster with a launch program" : ""}.</div>`; return; }
+    if (r.view === "bad") { $("launch").innerHTML = `<a class="back" href="${HOME}">← Launches</a><div class="empty-state">That is not a launch's address${String(arg).includes("/") ? " on a cluster with a launch program" : ""}.</div>`; return; }
     if (r.view === "new") { if (force === true && $("wPanel")) return; if (force === "nav" || !$("wPanel")) renderNew(r.cluster); if (W.mint && (!W.tok || W.tokFor !== me())) readMint(); return; }
-    if (r.view === "list") { if (!list) renderList(); if (!list || force) await loadList(); if (still()) renderList(); return; }
+    if (r.view === "check") { if (force !== true) await renderCheck(); return; }
+    if (r.view === "mine") { if (force === true && $("mConnect") == null && list) return; await renderMine(); return; }
+    if (r.view === "list") { if (force === true && document.activeElement?.closest?.(".lfind")) return; if (!list) renderList(); if (!list || force) await loadList(); if (still()) renderList(); return; }
     if (force === true && (document.activeElement?.id === "lAmount" || $("lAmount")?.value || document.querySelector("dialog[open]"))) return;
     if (!cur || cur.address !== r.address) { cur = null; renderLaunch(r.address, r.cluster); }
     if (!cur || force || cur.who !== me()) { await loadLaunch(r.address, r.cluster); if (cur) cur.who = me(); }

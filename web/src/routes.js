@@ -18,9 +18,11 @@ export function pathOfHash(h) {
   return { bounties: "/bounties", post: "/bounties/post", mine: "/bounties/mine", checker: "/checker", treasury: "/treasury" }[h] || null;
 }
 
-/** A path (and the hash beside it, without `#`) → [view, argument]. */
-export function viewOfPath(pathname, hash = "") {
+/** A path (and the hash beside it, without `#`) → [view, argument]. On the launch app's own host (launch.leanclient.app,
+ * `launchHost`) every path is a launch page: `/`, `/new`, `/mine`, `/check`, `/<launch>`; an old `/launch/…` link too. */
+export function viewOfPath(pathname, hash = "", launchHost = false) {
   const p = String(pathname || "/").replace(/\/+$/, "").slice(1), [head, ...rest] = p.split("/"), arg = rest.join("/");
+  if (launchHost) return ["launch", head === "launch" ? arg : p];
   if (head === "p" && arg) return ["program", arg];
   if (head === "farms") return ["farm", arg];
   if (head === "launch") return ["launch", arg];
@@ -32,3 +34,5 @@ export function viewOfPath(pathname, hash = "") {
 /** The pages' titles, by view. */
 export const TITLES = { dir: "Lean Proofs · a directory of Solana programs ranked by what is machine-checked about them", program: "Program · Lean Proofs", farm: "Farms · Lean Proofs",
   browse: "Bounties · Lean Proofs", bounty: "Bounty · Lean Proofs", post: "Post a bounty · Lean Proofs", mine: "Your bounties and proofs · Lean Proofs", checker: "Checker · Lean Proofs", treasury: "Treasury · Lean Proofs", launch: "Launches · Lean Proofs" };
+/** The launch app's title (launch.leanclient.app). */
+export const LAUNCH_TITLE = "Lean Launch · fair presales on Solana";

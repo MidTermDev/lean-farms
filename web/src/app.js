@@ -13,10 +13,14 @@ import { farmPage } from "./farmpage.js";
 import * as FV from "./farmverify.js";
 import { launchPage } from "./launchpage.js";
 import * as LV from "./launchverify.js";
-import { pathOfHash, viewOfPath, TITLES } from "./routes.js";
+import { pathOfHash, viewOfPath, TITLES, LAUNCH_TITLE } from "./routes.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
 const cfg = window.LPM || {};
+// launch.leanclient.app: the launch app on its own, mainnet only, every page a launch page; it asks no backend
+// (the launch pages read and build from the nodes in config.js), and the directory's pages are on the proofs site
+const LAUNCH_HOST = /^launch\./.test(location.hostname);
+const PROOFS_SITE = (cfg.site || "https://proofs.leanclient.app").replace(/\/$/, "");
 const API = (cfg.api || "").replace(/\/$/, "");
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1081,8 +1085,10 @@ async function verifySlot(prop, slot, build) {
     return LV.verifySlot({ check, preflight, config, cluster: C.cluster, slot, build });
   } catch (e) { return { ok: false, why: e.message }; }
 }
-const LAUNCH = launchPage({ $, esc, getJson, rawRpc, send, toast, askWallet, runButton, short, date, span, sleep, user: () => user, route: () => viewOf(), go: (href) => go(href),
-  pins: cfg.launches || {}, readerOn, verifyOn: (c) => cfg.verify?.[c] || [], readNote: readNoteOn, confirmTx,
+const LAUNCH = launchPage({ $, esc, getJson: LAUNCH_HOST ? () => Promise.reject(new Error("no backend")) : getJson, rawRpc: LAUNCH_HOST ? () => Promise.reject(new Error("no backend")) : rawRpc,
+  send, toast, askWallet, runButton, short, date, span, sleep, user: () => user, route: () => viewOf(), go: (href) => go(href),
+  base: LAUNCH_HOST ? "" : "/launch", proofs: LAUNCH_HOST ? PROOFS_SITE : "",
+  pins: LAUNCH_HOST ? { "mainnet-beta": cfg.launches?.["mainnet-beta"] ?? null } : cfg.launches || {}, readerOn, verifyOn: (c) => cfg.verify?.[c] || [], readNote: readNoteOn, confirmTx,
   slotOn: async (c) => (await directOn(c).getSlot("finalized")), verifySlot });
 
 // ------------------------------------------------------------------ records
@@ -1104,9 +1110,9 @@ document.addEventListener("click", (e) => {
 // ------------------------------------------------------------------ routing, chrome, start
 
 // Pages are paths (routes.js); a link of this site is followed here, without loading the page again.
-const viewOf = () => viewOfPath(location.pathname, location.hash.slice(1));
+const viewOf = () => viewOfPath(location.pathname, location.hash.slice(1), LAUNCH_HOST);
 /** A link posted before the pages had paths (`/#farm/…`, `/#b/…`) becomes the path it now is. */
-function oldLink() { const p = location.pathname === "/" ? pathOfHash(location.hash.slice(1)) : null; if (p) history.replaceState(null, "", p); }
+function oldLink() { const p = !LAUNCH_HOST && location.pathname === "/" ? pathOfHash(location.hash.slice(1)) : null; if (p) history.replaceState(null, "", p); }
 function arrived() { oldLink(); if (viewOf()[0] !== "dir" || !viewOf()[1]) scrollTo(0, 0); route(); }
 function go(href) { history.pushState(null, "", href); arrived(); }
 document.addEventListener("click", (e) => {
@@ -1137,15 +1143,15 @@ async function refreshView(force = false) {
 }
 function route() {
   const [v, arg] = viewOf();
-  document.title = TITLES[v];
+  document.title = LAUNCH_HOST ? LAUNCH_TITLE : TITLES[v];
   for (const s of document.querySelectorAll(".view")) s.hidden = s.id !== `view-${v}`;
-  const tab = { bounty: "browse", program: "dir" }[v] || v;
+  const tab = LAUNCH_HOST ? ({ new: "lnew", mine: "lmine", check: "lcheck" }[String(arg || "").split("/")[0]] || "llist") : { bounty: "browse", program: "dir" }[v] || v;
   for (const a of document.querySelectorAll(".tabs a")) { if (a.dataset.view === tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
   if (v === "bounty" && cur?.b.address !== arg) { cur = null; renderBounty(); }
   if (v === "program" && curProg?.key !== arg) { curProg = null; renderProgram(); }
   if (v === "dir") renderDir();
   // the header names the cluster of what is shown: the market's, or on a farm page that farm's
-  const chip = () => { if (viewOf()[0] === v) $("cluster").textContent = (v === "farm" && FARM.shown(arg)) || (v === "launch" && LAUNCH.shown(arg)) || C.cluster; };
+  const chip = () => { if (viewOf()[0] === v) $("cluster").textContent = LAUNCH_HOST ? "mainnet" : (v === "farm" && FARM.shown(arg)) || (v === "launch" && LAUNCH.shown(arg)) || C.cluster; };
   chip();
   const done = v === "farm" ? FARM.show(arg, "nav").then(chip).catch((e) => { $("farm").innerHTML = `<a class="back" href="/">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; })
     : v === "launch" ? LAUNCH.show(arg, "nav").then(chip).catch((e) => { $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a><div class="empty-state">${esc(e.message)}</div>`; }) : refreshView();
@@ -1166,7 +1172,20 @@ $("theme").onclick = () => { root.dataset.theme = root.dataset.theme === "night"
 addEventListener("scroll", () => $("nav").classList.toggle("scrolled", scrollY > 8), { passive: true });
 $("tExpiry").value = new Date(Date.now() + 30 * 86400000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
+/** The launch app's chrome: its name, its four pages, mainnet; the proofs site's pages are links out. */
+function launchChrome() {
+  document.documentElement.classList.add("launchapp");
+  $("nav").querySelector(".beta").innerHTML = `<strong>Mainnet:</strong> real money. Every presale here is run by a frozen program; read <a href="/check">what is checked</a> before you buy.`;
+  const brand = $("nav").querySelector(".brand"); brand.setAttribute("aria-label", "Lean Launch"); brand.querySelector("span").textContent = "Launch";
+  $("nav").querySelector(".tabs").innerHTML = `<a href="/" data-view="llist">Presales</a><a href="/new" data-view="lnew">Launch a token</a><a href="/mine" data-view="lmine">My presales</a><a href="/check" data-view="lcheck">Check</a><a href="${esc(PROOFS_SITE)}/" class="minor hide-s">Proofs ↗</a>`;
+  document.querySelector("footer .wrap > span").textContent = "Lean Launch · fair presales on Solana · open source";
+  document.querySelector("footer nav").innerHTML = `<a href="/check">What is checked</a><a href="${esc(PROOFS_SITE)}/">Lean Proofs</a><a href="${esc(PROOFS_SITE)}/#assumptions">Assumptions</a><a href="https://github.com/MidTermDev/lean-proofs" target="_blank" rel="noopener">GitHub</a><a href="https://amm.leanclient.app" target="_blank" rel="noopener">Lean AMM</a>`;
+  for (const v of document.querySelectorAll(".view")) if (v.id !== "view-launch") v.remove();
+  C.cluster = "mainnet-beta";
+}
+
 (async () => {
+  if (LAUNCH_HOST) { launchChrome(); $("cluster").textContent = "mainnet"; route(); setTimeout(reconnect, 400); return; }
   oldLink(); // before anything is asked of the backend: the address bar shows the path at once
   try { C = { ...C, ...(await getJson("/api/config")) }; } catch (e) { toast("The backend did not answer", e.message, "bad"); }
   // the cluster is this site's (config.js), not the backend's: a backend of another cluster is said, and not believed
@@ -1188,9 +1207,11 @@ $("tExpiry").value = new Date(Date.now() + 30 * 86400000 - new Date().getTimezon
     : "Mainnet programs are only read by the directory; the reference farm's mainnet page moves real funds.";
   loadInvited();
   route();
-  setTimeout(async () => {
-    const w = usable().find((x) => x.name === store.get("lpm.wallet", ""));
-    if (!w) return;
-    try { const r = await w.features["standard:connect"].connect({ silent: true }); const acc = (r.accounts || w.accounts)[0]; if (acc) { wallet = w; account = acc; user = new PublicKey(acc.address); onWallet(); } } catch {}
-  }, 400);
+  setTimeout(reconnect, 400);
 })();
+/** The wallet connected here before, silently, if it allows that. */
+async function reconnect() {
+  const w = usable().find((x) => x.name === store.get("lpm.wallet", ""));
+  if (!w) return;
+  try { const r = await w.features["standard:connect"].connect({ silent: true }); const acc = (r.accounts || w.accounts)[0]; if (acc) { wallet = w; account = acc; user = new PublicKey(acc.address); onWallet(); } } catch {}
+}
