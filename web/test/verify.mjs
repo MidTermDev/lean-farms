@@ -325,6 +325,18 @@ put(fake, { sponsor: attacker, ...T });
   const agree = V.rpcReader(["n1", "n2"], nodes((u, ks) => honestNode(ks)));
   const f = await V.fundTx({ read: agree, pin, address: canonX, claim: apiView(canonX, X), contributor: me, receipt, amount: 10n ** 9n, now: NOW });
   check("two nodes that agree: built; the reader says who answered", f.ixs.length === 2 && agree.last.asked === 2 && agree.last.answered.length === 2);
+  { // the Clock sysvar read from two nodes a slot apart agrees; far apart, or any other account differing, does not
+    const CK = "SysvarC1ock11111111111111111111111111111111", ck = (slot, t) => { const d = Buffer.alloc(40); d.writeBigUInt64LE(BigInt(slot), 0); d.writeBigInt64LE(BigInt(t), 32); return { owner: "Sysvar1111111111111111111111111111111111111", lamports: 1169280, executable: false, data: [d.toString("base64"), "base64"] }; };
+    const clk = (dSlot, dT) => V.rpcReader(["n1", "n2"], async (u) => answer([ck(1000 + (u === "n2" ? dSlot : 0), 5000 + (u === "n2" ? dT : 0))]), { retryMs: 1 });
+    const near = await clk(-1, 0)([CK]);
+    check("two nodes a slot apart: their Clock reads agree (the first node's is used)", near[0].data.length === 40 && new DataView(near[0].data.buffer, near[0].data.byteOffset).getBigUint64(0, true) === 1000n);
+    let far = null; try { await clk(-500, 0)([CK]); } catch (e) { far = e.message; }
+    check("…but 500 slots apart they do not", /could not be read for certain/.test(far || ""));
+    let late = null; try { await clk(-1, -120)([CK]); } catch (e) { late = e.message; }
+    check("…nor two minutes apart", /could not be read for certain/.test(late || ""));
+    let other = null; try { await V.rpcReader(["n1", "n2"], async (u) => answer([ck(1000 + (u === "n2" ? -1 : 0), 5000)]), { retryMs: 1 })(["11111111111111111111111111111111"]); } catch (e) { other = e.message; }
+    check("…and the same bytes under any other address must match exactly", /could not be read for certain/.test(other || ""));
+  }
   const oneDown = V.rpcReader(["n1", "down"], nodes((u, ks) => { if (u === "down") throw new Error("offline"); return honestNode(ks); }), { retryMs: 1 });
   await refused("L5 only one of two nodes answers (the least is two, as on mainnet): nothing is built, and the page says why", V.fundTx({ read: oneDown, pin, address: canonX, claim: apiView(canonX, X), contributor: me, receipt, amount: 10n ** 9n, now: NOW }), /only 1 of the 2 nodes.*answered/);
   const devnet = V.rpcReader(["n1", "down"], nodes((u, ks) => { if (u === "down") throw new Error("offline"); return honestNode(ks); }), { min: 1 });
@@ -343,7 +355,7 @@ put(fake, { sponsor: attacker, ...T });
   const nan = V.rpcReader(["n1", "down"], nodes((u, ks) => { if (u === "down") throw new Error("offline"); return honestNode(ks); }), { min: Number("x"), retryMs: 1 });
   await refused("a least that is not a number (a config.js typo) counts as two, not as none", fund(canonX, apiView(canonX, X), { read: nan }), /only 1 of the 2 nodes/);
   const cfgJs = readFileSync(new URL("../config.js", import.meta.url), "utf8"), app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
-  const lists = [...cfgJs.matchAll(/(devnet|"mainnet-beta"): \[([^\]]*)\]/g)].map((m) => m[2].split(",").filter((x) => /https:/.test(x)).length);
+  const lists = [...cfgJs.matchAll(/(devnet|"mainnet-beta"): \[([^\]]*)\]/g)].map((m) => m[2].split(",").filter((x) => /https:|__MAINNET_RPC__/.test(x)).length);
   check("config.js names two nodes for each cluster and pins a program, a config and a mint for devnet; the page never lets mainnet build on one answer", lists.length === 2 && lists.every((n) => n >= 2) && /devnet: \{ program: "[1-9A-HJ-NP-Za-km-z]{32,44}", config: "[1-9A-HJ-NP-Za-km-z]{32,44}", mint: "[1-9A-HJ-NP-Za-km-z]{32,44}" \}/.test(cfgJs)
     && /C\.cluster === "mainnet-beta" \? 2 :/.test(app));
 }

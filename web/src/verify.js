@@ -30,7 +30,13 @@ async function ask(url, addresses, fetchFn) {
   if (j.error || !Array.isArray(j.result?.value) || j.result.value.length !== addresses.length) throw new Error(j.error?.message || `the node answered ${r.status ?? 'nothing usable'}`);
   return j.result.value.map((v) => v && { owner: v.owner, lamports: BigInt(v.lamports), data: b64(v.data[0]), executable: !!v.executable });
 }
-const agree = (x, y) => x.every((a, i) => (a === null) === (y[i] === null) && (a === null || (a.owner === y[i].owner && a.lamports === y[i].lamports && a.executable === y[i].executable && sameBytes(a.data, y[i].data))));
+const CLOCK = 'SysvarC1ock11111111111111111111111111111111';
+/** The Clock sysvar changes every slot and nodes are a slot or two apart: two reads of it agree if both are the
+ * sysvar's and their slots are within 150 and their times within 60 s (the first node's is used). */
+const clockClose = (a, b) => { const v = (c) => new DataView(c.data.buffer, c.data.byteOffset, c.data.byteLength), s = (c) => v(c).getBigUint64(0, true), t = (c) => v(c).getBigInt64(32, true);
+  return a.data.length === 40 && b.data.length === 40 && (s(a) > s(b) ? s(a) - s(b) : s(b) - s(a)) <= 150n && (t(a) > t(b) ? t(a) - t(b) : t(b) - t(a)) <= 60n; };
+const agree = (x, y, addresses = []) => x.every((a, i) => (a === null) === (y[i] === null) && (a === null || (a.owner === y[i].owner && a.lamports === y[i].lamports && a.executable === y[i].executable
+  && (sameBytes(a.data, y[i].data) || (addresses[i] === CLOCK && clockClose(a, y[i]))))));
 
 /** A chain reader over nodes asked directly: read(addresses) → for each, { owner, lamports, data } or null. Every
  * node is asked; at least `min` (default 2) must answer, and all that answer must give the same owner, lamports and bytes for
@@ -52,7 +58,7 @@ export function rpcReader(urls, fetchFn = fetch, { min = 2, retryMs = 1500 } = {
           : `none of the nodes this page asks answered (${got[0]?.reason?.message || 'no answer'})`;
         continue;
       }
-      if (ok.every((x) => agree(ok[0].g.value, x.g.value))) return ok[0].g.value;
+      if (ok.every((x) => agree(ok[0].g.value, x.g.value, addresses))) return ok[0].g.value;
       why = 'the nodes this page asks gave different answers for the same account';
     }
     fail(`the chain could not be read for certain (${why}): nothing is sent without that check`);
