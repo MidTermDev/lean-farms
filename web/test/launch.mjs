@@ -177,7 +177,17 @@ setAccount(w, me, { owner: M.SYSTEM, lamports: 50n * SOLU });
   const tg = LV.solveTable(gapSupply, 0n, 0n, 9500), ag = await LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('gap-launch'), mint: m2, t: terms(tg), now }), ai = ag.ixs.at(-1);
   check('Announce of a supply that does not split: a Burn of one base unit from the launcher\'s account first, the team recipient the System program, the table the supply less that unit', prog(ag.ixs[0]) === M.TOKEN_2022 && ag.ixs[0].data[0] === 8 && ag.ixs[0].data[1] === 1
     && pk(ai.keys[7]) === M.SYSTEM && ai.data[46 + 9 * 2] === 0);
-  check('Announce with the launcher as the team recipient is refused (the program takes each account once)', await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x2'), mint: m2, t: terms(tg, { team: me }), now }), /cannot be the launcher/));
+  check('Announce may name the launcher as the team recipient (lean-launch 7111bef: the account may repeat)', (await LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x2'), mint: m2, t: terms(tg, { team: me }), now })).ixs.at(-1).keys[7].pubkey.toBase58() === me);
+  check('the lookup table lists each fixed address once: 17 on mainnet (no USDC fee accounts), 19 on devnet', L.altAddresses(L.NETS.mainnet).length === 17 && L.altAddresses(L.NETS.devnet).length === 19);
+  const mainPin = LV.pinnedLaunches({ 'mainnet-beta': { cpmm: { program: P.cpmm } } }, 'mainnet-beta');
+  check('mainnet takes SOL launches only: USDC is refused before anything is built', !LV.usdcOn('mainnet-beta') && LV.usdcOn('devnet') && await throws(() => LV.announceTx({ read, pin: mainPin, venue: 2, launcher: me, launch: addr('x3'), mint: m2, t: terms(tg, { quote: 1 }), now }), /SOL launches only/));
+  const proto = addr('proto'), pseed = new TextEncoder().encode('p'), [, pb] = M.findProgramAddress([pseed], proto), ph = (await LV.checkProtocol({ read, program: proto })).hash, tpr = LV.solveTable(gapSupply, 0n, gapSupply / 10n, 8000);
+  const pt = (pr, hash = ph) => terms(tpr, { bps: 8000, protocol: { program: pr, hash, seed: pseed, destBump: pb, mintMode: 0, lpMode: 0 } });
+  const ap = await LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x4'), mint: m2, t: pt(proto), now }), ak = ap.ixs.at(-1).keys.map((k) => k.pubkey.toBase58());
+  check('Announce with a protocol names its program and program-data account last (as Announce now checks it); an upgradeable protocol, or other bytes, are refused before anything is built',
+    ak.length === 10 && ak[8] === proto && ak[9] === (await LV.checkProtocol({ read, program: proto })).programData && !ap.ixs.some((i) => prog(i) === M.TOKEN_2022 && i.data[0] === 8)
+    && await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x5'), mint: m2, t: pt(addr('proto-upg')), now }), /must be frozen/)
+    && await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x6'), mint: m2, t: pt(proto, 'ab'.repeat(32)), now }), /must be frozen and of the pinned bytes/));
   // 3. loader v2 and non-executable protocols are not taken
   setProgram(w, addr('v2-proto'), { so: Buffer.from('old'), loader: 'BPFLoader2111111111111111111111111111111111' });
   setProgram(w, addr('noexec-proto'), { so: Buffer.from('x'.repeat(50)), authority: null }); w.accounts.get(addr('noexec-proto')).executable = false;

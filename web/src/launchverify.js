@@ -67,9 +67,11 @@ export function solveTable(supply, team, protocol, bps) {
   return T ? { presale: p, pool, team: T + left, protocol: P, burn: 0n, supply: S } : P ? { presale: p, pool, team: 0n, protocol: P + left, burn: 0n, supply: S }
     : { presale: p, pool, team: 0n, protocol: 0n, burn: left, supply: S - left };
 }
-/** The team recipient Announce records when the team has no share: the System program's address (a distinct account,
- * which no one can hold a token account for). The launcher would repeat an account of Announce, which the program refuses. */
+/** The team recipient Announce records when the team has no share: the System program's address (no one can hold a
+ * token account for it; nothing is ever paid). lean-launch INTERFACE.md §4.1 allows it, or the launcher. */
 export const NO_TEAM = M.SYSTEM;
+/** Does this cluster's build take USDC launches? (launch.js NETS: the mainnet builds do not.) */
+export const usdcOn = (cluster) => netOf(cluster)?.usdcLaunches !== false;
 /** A Burn of `amount` from `account` (its owner signs), before Announce. */
 export const burn = ({ tokenProgram, account, mint, owner, amount }) => ({ programId: tokenProgram, keys: [{ pubkey: account, isSigner: false, isWritable: true }, { pubkey: mint, isSigner: false, isWritable: true }, { pubkey: owner, isSigner: true, isWritable: false }],
   data: Uint8Array.from([8, ...new Uint8Array(new BigUint64Array([BigInt(amount)]).buffer)]) });
@@ -398,6 +400,7 @@ export async function readToken({ read, mint, launcher, mintMode = 0 }) {
  * Announce checks it (launch.js `checkTerms`), against the mint as read now and the cluster's notice. */
 export async function announceTx({ read, pin, venue, launcher, launch, mint, t, now = Math.floor(Date.now() / 1000) }) {
   needPin(pin);
+  if (t.quote === USDC && !usdcOn(pin.cluster)) fail('This cluster\'s launch programs take SOL launches only.');
   const prog = pin.programs.find((p) => p.venue === venue) || fail('no launch program is pinned for this venue on this cluster');
   await gate({ read, pin, program: prog.program });
   const tok = await readToken({ read, mint, launcher, mintMode: t.protocol?.mintMode || 0 });
@@ -406,15 +409,15 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, t, 
   if (code) fail(`The terms are out of the program's rules: ${L.ERRORS[code]}.`);
   if (t.protocol?.lpMode && venue === DAMM) fail('The Meteora DAMM v2 build does not hand the position over yet.');
   if (!M.isKey(t.team) || !M.isKey(launch)) fail('not an address');
-  if (t.team === launcher) fail('The team recipient cannot be the launcher\'s own wallet: Announce takes every account once. With no team share, it is the System program\'s address.');
   if (burnt > 1n) fail('At most one base unit is burned to make the table exact.');
   const [auth] = authority(launch, prog.program), usdc = t.quote === USDC ? pin.usdc : null;
   const fixes = tok.fixes.map((f) => setAuthority({ tokenProgram: m.tokenProgram, mint, holder: launcher, kind: f.kind, to: f.to === 'authority' ? auth : null }));
-  const p = t.protocol;
+  const p = t.protocol, pc = p && await checkProtocol({ read, program: p.program });
+  if (p && !(pc.frozen && pc.hash === p.hash)) fail('Announce checks the protocol program now: it must be frozen and of the pinned bytes.');
   const ixs = [...(burnt ? [burn({ tokenProgram: m.tokenProgram, account: tok.ata, mint, owner: launcher, amount: burnt })] : []), ...fixes, M.createAccount({ from: launcher, to: launch, space: L.LAUNCH_SIZE, owner: prog.program }), M.createAta({ payer: launcher, owner: auth, mint, tokenProgram: m.tokenProgram }),
     ...(usdc ? [M.createAta({ payer: launcher, owner: auth, mint: usdc, tokenProgram: M.TOKEN })] : []),
     L.announce({ program: prog.program, quote: t.quote, launch, launcher, launcherToken: tok.ata, mint, tokenProgram: m.tokenProgram, team: t.team, usdc, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps,
-      table: t.table, protocol: p && { program: p.program, hash: Uint8Array.from(p.hash.match(/../g), (h) => parseInt(h, 16)), seed: p.seed, bump: p.destBump, mintMode: p.mintMode, lpMode: p.lpMode } })];
+      table: t.table, protocol: p && { program: p.program, hash: Uint8Array.from(p.hash.match(/../g), (h) => parseInt(h, 16)), seed: p.seed, bump: p.destBump, mintMode: p.mintMode, lpMode: p.lpMode, programData: pc.programData } })];
   return { ixs, launch, auth, vault: M.ataAddress(auth, mint, m.tokenProgram), program: prog.program, fixes: tok.fixes };
 }
 

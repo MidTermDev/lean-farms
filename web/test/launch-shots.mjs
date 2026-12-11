@@ -188,8 +188,7 @@ for (const vp of ["desktop", "mobile"]) {
   await tab.click("#wNext"); await tab.fill("#wTeam", "5"); await tab.waitForTimeout(700);
   check(`${vp}: wizard: a team share needs a recipient other than the announcing wallet`, /Name the team's recipient/.test(await text(tab)));
   await tab.fill("#wTeamTo", wallet); await tab.waitForTimeout(700);
-  check(`${vp}: wizard: the announcing wallet as the team recipient is refused, in words`, /must be another wallet/.test(await text(tab)));
-  await tab.fill("#wTeamTo", addr("team-wallet")); await tab.waitForTimeout(700);
+  check(`${vp}: wizard: the announcing wallet may be the team recipient (the program takes it)`, !/team's recipient/.test(await text(tab)));
   t = await text(tab);
   check(`${vp}: wizard, allocation: the table sums to 100% of the supply, the pool following the contributors' share`, /Total\s*500,000,000\s*100% ✓/.test(t) && /Contributors/.test(t) && /Pool/.test(t) && /Team/.test(t), t.slice(t.indexOf("Total"), t.indexOf("Total") + 60));
   await shot(tab, `wizard-allocation-${vp}`);
@@ -242,6 +241,16 @@ for (const vp of ["desktop", "mobile"]) {
   await tab.goto(`${page0}/launch`); await tab.waitForSelector("#launch .placeholder", { timeout: 20000 });
   check("program ids pinned but not on chain: the launch list says not deployed yet, read from the chain", /not deployed yet/.test(await text(tab)) && /found none of the program ids/.test(await text(tab)));
   await shot(tab, "launch-not-deployed-desktop");
+  await ctx.close();
+}
+
+// mainnet takes SOL launches only: the wizard's USDC choice is disabled there, with the reason
+{
+  const { ctx, tab } = await open("desktop", "blue", true);
+  await tab.goto(`${page0}/launch/new/mainnet-beta`); await tab.waitForSelector("#wSteps", { timeout: 20000 });
+  await tab.click('#wSteps [data-step="2"] button'); await tab.waitForSelector('[data-quote="1"]');
+  check("on mainnet the wizard offers SOL only: USDC is disabled, with the reason (the treasury has no USDC account it can spend)", await tab.locator('[data-quote="1"]').isDisabled() && /Not on mainnet for now/.test(await tab.locator('[data-quote="1"]').innerText()) && !(await tab.locator('[data-quote="0"]').isDisabled()));
+  await shot(tab, "wizard-currency-mainnet-desktop", false);
   await ctx.close();
 }
 
