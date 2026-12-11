@@ -1,4 +1,4 @@
-// Copied unchanged from lean-launch web/launch.js at commit d8b5537+ (2026-12-11, v5: the pool and LP terms; the v5 devnet deployment); the interface it implements is lean-launch web/INTERFACE.md at the same commit. Do not edit here: copy it again.
+// Copied unchanged from lean-launch web/launch.js at commit 6a354d3 (2026-12-11, v5: the pool and LP terms; the v5 devnet deployment); the interface it implements is lean-launch web/INTERFACE.md at the same commit. Do not edit here: copy it again.
 // Lean Launch for a front end: the program's instructions, its two records, and every figure a page shows, as the
 // program computes them (LeanLaunch/Program.lean; web/INTERFACE.md says the same in prose). One dependency,
 // @solana/web3.js 1.x (PublicKey, TransactionInstruction). Amounts are BigInt in what the decoders return; builders
