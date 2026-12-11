@@ -588,7 +588,8 @@ export function launchPage(x) {
     const c = W.cluster, net = LV.netOf(c);
     if (W.tiersBusy === c) return;
     W.tiersBusy = c;
-    scanOn(c, String(net.cpmm), [{ dataSize: 236 }]).then((addrs) => LV.cpmmTiers({ read: read(c), pin: pinOf(c), addresses: addrs.slice(0, 200) })).catch(() => []).then((ts) => {
+    // the cluster's known tiers (launch.js NETS[...].cpmmTiers), read directly; a scan of CPMM's accounts only without them
+    (net.cpmmTiers?.length ? Promise.resolve(net.cpmmTiers.map(String)) : scanOn(c, String(net.cpmm), [{ dataSize: 236 }])).then((addrs) => LV.cpmmTiers({ read: read(c), pin: pinOf(c), addresses: addrs.slice(0, 200) })).catch(() => []).then((ts) => {
       W.tiersBusy = null;
       if (W.cluster !== c) return;
       W.tiers = ts; W.tiersFor = c;

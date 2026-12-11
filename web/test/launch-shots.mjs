@@ -257,8 +257,8 @@ for (const vp of ["desktop", "mobile"]) {
   check(`${vp}: wizard, pool: Raydium is chosen by default and marked recommended`, (await tab.locator(`[data-venue="${LV.CPMM}"][aria-pressed="true"]`).count()) === 1 && /Recommended/i.test(await tab.locator(`[data-venue="${LV.CPMM}"]`).innerText()));
   await tab.click(`[data-venue="${LV.CPMM}"]`);
   await tab.waitForSelector("[data-tier]", { timeout: 20000 });
-  check(`${vp}: wizard, pool: Raydium's fee tiers read from the chain, open ones only, 0.25% chosen; the LP locked for ever by default, its fees to the wallet`,
-    (await tab.locator("[data-tier]").allTextContents()).join() === "0.25%,1%" && (await tab.locator('[data-tier][aria-pressed="true"]').innerText()) === "0.25%"
+  check(`${vp}: wizard, pool: Raydium's fee tiers read from the chain (the cluster's known ones), 0.25% chosen; the LP locked for ever by default, its fees to the wallet`,
+    (await tab.locator("[data-tier]").allTextContents()).join() === "0.25%" && (await tab.locator('[data-tier][aria-pressed="true"]').innerText()) === "0.25%"
     && (await tab.locator('[data-lp="0"][aria-pressed="true"]').count()) === 1 && (await tab.locator('[data-lpto="me"][aria-pressed="true"]').count()) === 1 && /Raydium's fee key NFT, which collects the fees/.test(await text(tab)));
   await tab.click('[data-lp="1"]'); await tab.waitForTimeout(300);
   check(`${vp}: wizard, pool: an unlocked LP is said in red`, (await tab.locator("#wPanel .msg.bad").filter({ hasText: "can remove the pool's liquidity" }).count()) === 1);
