@@ -46,8 +46,12 @@ const VENUE_NOTE = { 1: "A frozen copy of the Lean AMM (build c4f6e7e8): a new p
 export function launchPage(x) {
   const { $, esc, getJson, send, toast, askWallet, runButton, short, date, span } = x;
   const me = () => x.user()?.toBase58() ?? null;
-  const clusters = () => LV.launchClusters(x.pins);
-  const pinOf = (c) => LV.pinnedLaunches(x.pins, c);
+  // the pinned programs that are on chain (read once a page load): a pin made before its deploy is not used
+  let live = null;
+  const checkLive = async () => (live ??= await Promise.all(LV.launchClusters(x.pins).map((k) => LV.deployed({ read: read(k.cluster), pin: k }).catch(() => ({ ...k, programs: [], unread: true }))))
+    .then((ks) => { if (ks.some((k) => k.unread)) setTimeout(() => { live = null; }, 15000); return ks; }));
+  const clusters = () => (live || []).filter((k) => k.programs.length);
+  const pinOf = (c) => (live || []).find((k) => k.cluster === c) || LV.pinnedLaunches(x.pins, c);
   const clusterName = (c) => (c === "mainnet-beta" ? "mainnet" : c);
   const isTest = (c) => c !== "mainnet-beta";
   const read = (c) => x.readerOn(c);
@@ -57,7 +61,9 @@ export function launchPage(x) {
   const explorer = (kind, id, c) => `https://solscan.io/${kind}/${id}${c === "devnet" ? "?cluster=devnet" : ""}`;
   const acct = (a, c, text) => (a ? `<a href="${explorer("account", a, c)}" target="_blank" rel="noopener"><code>${esc(text || short(a))}</code></a>` : "–");
   const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch { return []; } }, add: (k, v) => { try { localStorage.setItem(k, JSON.stringify([...new Set([...store.get(k), v])].slice(-50))); } catch {} } };
-  const rKey = (c, w) => `launch.receipts.${c}.${w}`;
+  const rKey = (c, w) => `launch.receipts.${c}.${w}`, altKey = (c) => `launch.alt.${c}`, prepKey = (c, a) => `launch.amm.${c}.${a}`;
+  store.one = (k) => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch { return null; } };
+  store.put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 
   // ---- amounts ----
   function fmt(units, d, digits = 4) {
@@ -81,7 +87,7 @@ export function launchPage(x) {
   const sym = (r) => (r.name?.symbol ? esc(r.name.symbol) : "tokens");
   const clusterChip = (c) => (isTest(c) ? `<span class="chip" title="Devnet: test tokens only">devnet · test tokens</span>` : `<span class="chip" style="background:var(--bad);color:#fff" title="Mainnet: real funds">mainnet · real funds</span>`);
   const phasePill = (p) => `<span class="lphase ${PHASE[p][1]}">${PHASE[p][0]}</span>`;
-  const notDeployed = () => `<div class="placeholder"><b>The launch program is not deployed yet.</b><span>Its six builds (one per venue, for mainnet and devnet) are tested and their source-level proofs are in progress. When they are deployed and pinned in this site's config, launches appear here, read from the chain.</span><a class="go ghost" style="display:inline-grid;place-items:center;text-decoration:none;max-width:280px" href="/">The directory</a></div>`;
+  const notDeployed = () => `<div class="placeholder"><b>The launch program is not deployed yet.</b><span>${(live || []).some((k) => k.unread) ? "This page could not read the chain to see whether the launch programs pinned in its config are there; it tries again shortly." : "Its six builds (one per venue, for mainnet and devnet) are tested and their source-level proofs are in progress. This page found none of the program ids pinned in its config on chain (it reads them itself). When they are deployed, launches appear here, read from the chain."}</span><a class="go ghost" style="display:inline-grid;place-items:center;text-decoration:none;max-width:280px" href="/">The directory</a></div>`;
 
   // ---- reading ----
   /** Addresses from a scan of the nodes asked directly; through the backend's relay if none answers (addresses only). */
@@ -158,6 +164,11 @@ export function launchPage(x) {
     cur = r;
     if (r.l.protocol) { r.proto = await LV.checkProtocol({ read: read(r.cluster), program: r.l.protocol.program }).catch((e) => ({ problem: e.message })); }
     cur.self = await (selfChecks.get(r.program) || selfChecks.set(r.program, LV.checkProtocol({ read: read(r.cluster), program: r.program }).catch((e) => ({ problem: e.message }))).get(r.program));
+    if (LV.phase(r.l, r.now) === "finalize") {
+      const pin = pinOf(r.cluster), at = pin.alt || store.one(altKey(r.cluster));
+      r.alt = await LV.readAlt({ read: read(r.cluster), pin, address: at }).catch((e) => ({ error: e.message, address: at }));
+      if (r.l.venue === LV.AMM) { r.prep = store.one(prepKey(r.cluster, address)); r.prepDone = await LV.ammPrepared({ read: read(r.cluster), pin, r, prep: r.prep }).catch(() => false); }
+    }
     cur.programRow = await getJson(`/api/programs/${r.program}?cluster=${r.cluster}`).catch(() => null);
   }
   function timeline(l, c) {
@@ -259,7 +270,13 @@ export function launchPage(x) {
       if (p === "claim") out.push(`<button class="go" data-claim="${esc(x2.address)}" type="button">Claim ${fmt(LV.shareOf(l, x2.r.amount).tokens, l.decimals, 2)} ${sym(r)}</button>`);
       if (LV.refundable(l, r.now)) out.push(`<button class="go" data-refund="${esc(x2.address)}" type="button">Refund ${fmt(x2.r.amount, l.quoteDecimals)} ${qsym(l)}</button>`);
     }
-    if (p === "finalize") out.push(`<button class="go${l.venue !== LV.AMM ? "" : " ghost"}" id="lFinalize" type="button">Finalize (anyone)</button><p class="note">Finalize takes the 5% fee and opens the pool on ${esc(LV.VENUES[l.venue])}. Anyone can send it; the sender lends the venue's rent for the instruction and gets back what is not spent.${l.venue !== LV.AMM ? "" : " On the Lean AMM, Finalize opens the pool first: this site does not build that yet."}</p>`);
+    if (p === "finalize") {
+      const altOk = r.alt && !r.alt.error, amm = l.venue === LV.AMM, step = (n, title, done, body) => `<li class="${done ? "done" : ""}"><b>${n}. ${title}</b>${body}</li>`;
+      out.push(`<h3 style="margin-top:6px"><span class="tag">anyone</span>Finalize</h3><p class="note">Finalize takes the 5% fee and puts the rest into a new pool on ${esc(LV.VENUES[l.venue])}. Anyone can send it${amm ? "" : "; the sender lends the venue's rent for the instruction and gets back what is not spent"}.</p>
+        ${altOk ? "" : `<div class="msg warn">${esc(r.alt?.error || "The cluster's lookup table could not be read.")} Finalize is sent with it (a list of the builds' fixed addresses, frozen, so that the transaction fits). Anyone can make it: three transactions, about 0.003 SOL of rent that cannot be taken back.</div><button class="go ghost" id="lAlt" type="button">Make the lookup table</button>`}
+        <ol class="fsteps">${amm ? step(1, "Open the pool", r.prepDone, r.prepDone ? `<small>Opened: ${acct(r.prep.pool, r.cluster)} (empty until Finalize)</small>` : `<small>A fresh Lean AMM pool of 1% fee, its vaults and LP mint, made by your wallet (about 0.01 SOL of rent). Nobody can deposit before Finalize.</small><button class="go" id="lPrep" type="button"${altOk ? "" : " disabled"}>Open the pool</button>`) : ""}
+          ${step(amm ? 2 : 1, "Finalize", false, `<button class="go" id="lFinalize" type="button"${altOk && (!amm || r.prepDone) ? "" : " disabled"}>Finalize</button>`)}</ol>`);
+    }
     const due = l.state === L.FINALIZED && l.tTeam ? LV.vested(l, r.now).claimable : 0n;
     if (l.state === L.FINALIZED && l.tTeam) out.push(`<div class="vest"><span>Team vesting</span><div class="rbar mini"><i style="width:${Number(((l.teamClaimed + (due > 0n ? due : 0n)) * 1000n) / l.tTeam) / 10}%"></i></div><small>${fmt(l.teamClaimed, l.decimals, 2)} paid · ${fmt(due > 0n ? due : 0n, l.decimals, 2)} claimable now · fully vested ${date(l.opened + Number(l.vest))}</small></div>${due > 0n ? `<button class="go ghost" id="lTeam" type="button">Send the team's vested tokens</button>` : ""}`);
     if (w && w === l.launcher && l.state === L.ANNOUNCED && (r.now < l.start || LV.refundable(l, r.now))) out.push(`<button class="go ghost" id="lReclaim" type="button">Reclaim the supply (launcher)</button><p class="note">${r.now < l.start ? "Before the window opens: this cancels the launch." : "Refunds are open: the supply goes back to you; contributors take their refunds."}</p>`);
@@ -334,12 +351,28 @@ export function launchPage(x) {
       if (!(await x.confirmTx("Reclaim the supply", [...facts, ["You receive", `${fmt(r.vault.amount, l.decimals, 2)} ${sym(r)}, the whole vault`]], "The launch then takes nothing more; contributors, if any, take their refunds."))) return;
       await send("Reclaim", t.ixs, [], c, true); await after();
     });
+    if ($("lAlt")) $("lAlt").onclick = (e) => runButton(e.target, async () => {
+      if (!w) return askWallet();
+      const slot = await x.slotOn(c), t = LV.altTxs({ pin, wallet: w, recentSlot: slot });
+      if (!(await x.confirmTx("Make the lookup table", [["Cluster", clusterName(c)], ["Table", short(t.address)], ["Holds", "the builds' fixed addresses (token programs, venues, fee accounts)"], ["Transactions", "3: create, fill, freeze"]],
+        "Frozen once made: no one, you included, can change or close it. It holds no funds; a Finalize names its accounts through it, and the launch program checks each of them."))) return;
+      store.put(altKey(c), t.address);
+      for (const [i, ixs] of t.txs.entries()) { if (i) await x.sleep(1500); await send(["Create the table", "Fill the table", "Freeze the table"][i], ixs, [], c, true); }
+      await after();
+    });
+    if ($("lPrep")) $("lPrep").onclick = (e) => runButton(e.target, async () => {
+      if (!w) return askWallet();
+      const t = await build(LV.ammPrepareTx({ read: read(c), pin, address: r.address, wallet: w, shown }));
+      if (!(await x.confirmTx("Step 1: open the pool", [...facts, ["Pool", short(t.pool)], ["LP mint", short(t.lpMint)], ["Fee tier", "1%"]], "Step 2, Finalize, then fills it. If you stop here, this page finds the pool again and offers step 2."))) return;
+      store.put(prepKey(c, r.address), { pool: t.pool, lpMint: t.lpMint });
+      await send("Open the pool", t.ixs, t.signers, c, true); await after();
+    });
     if ($("lFinalize")) $("lFinalize").onclick = (e) => runButton(e.target, async () => {
       if (!w) return askWallet();
-      const t = await build(LV.finalizeTx({ read: read(c), pin, address: r.address, wallet: w, shown }));
+      const t = await build(LV.finalizeTx({ read: read(c), pin, address: r.address, wallet: w, alt: r.alt, prep: r.prep, shown }));
       const s = LV.split(t.read.l);
       if (!(await x.confirmTx("Finalize", [...facts, ["Fee", `${fmt(s.fee, qd)} ${q} (treasury ${fmt(s.treasury, qd)}, buyback ${fmt(s.buyback, qd)})`], ["To the pool", `${fmt(s.pool, qd)} ${q} and ${fmt(l.tPool, l.decimals, 2)} tokens`], ...(l.protocol ? [["To the protocol", `${fmt(s.protocol, qd)} ${q}`]] : [])]))) return;
-      await send("Finalize", t.ixs, t.signers || [], c, true); await after();
+      await send("Finalize", t.ixs, t.signers || [], c, true, r.alt); await after();
     });
   }
 
@@ -529,6 +562,8 @@ export function launchPage(x) {
     return M.isKey(a) ? { view: "launch", address: a, cluster: b || null } : { view: "bad" };
   }
   async function show(arg, force = false) {
+    if (!live) { $("launch").innerHTML = `<div class="empty-state"><span class="spin"></span>Reading the launch programs from the chain…</div>`; await checkLive(); if (x.route()[0] !== "launch") return; }
+    if (!clusters().length && parseRoute(arg).view === "launch") { $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a>${notDeployed()}`; return; }
     const r = parseRoute(arg), still = () => { const [v, a] = x.route(); return v === "launch" && (a || "") === (arg || ""); };
     if (r.view === "bad") { $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a><div class="empty-state">That is not a launch's address${String(arg).includes("/") ? " on a cluster with a launch program" : ""}.</div>`; return; }
     if (r.view === "new") { if (force === true && $("wPanel")) return; if (force === "nav" || !$("wPanel")) renderNew(r.cluster); if (W.mint && (!W.tok || W.tokFor !== me())) readMint(); return; }

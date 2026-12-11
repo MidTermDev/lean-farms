@@ -370,6 +370,8 @@
   .ck i { font-style: normal; font-weight: 700; width: 20px; height: 20px; display: inline-grid; place-items: center; background: var(--paper-2); color: var(--ink-3); font-size: 12px; }
   .ck.good i { background: var(--ok); color: #fff; } .ck.bad i { background: var(--bad); color: #fff; } .ck.bad span { color: var(--bad-ink); } :root[data-theme="night"] .ck.good i, :root[data-theme="night"] .ck.bad i { color: #03042a; }
   .disclose { background: var(--paper-2); padding: 12px 14px; }
+  ol.fsteps { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; } ol.fsteps li { display: grid; gap: 6px; padding: 10px 12px; background: var(--paper-2); } ol.fsteps li > b { font-weight: 600; font-size: 14px; } ol.fsteps li small { color: var(--ink-3); font-size: 12.5px; }
+  ol.fsteps li.done > b::after { content: " ✓"; color: var(--ok-ink); }
   .msgs { display: grid; gap: 8px; } .msgs:empty { display: none; }
 
   @media (max-width: 1000px) {

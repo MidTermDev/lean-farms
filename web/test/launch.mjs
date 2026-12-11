@@ -112,25 +112,41 @@ setAccount(w, me, { owner: M.SYSTEM, lamports: 50n * SOLU });
   check('reclaim by anyone but the launcher is refused; by the launcher: Reclaim (its token account made)', await throws(() => LV.reclaimTx({ read, pin, address: rf.launch, wallet: other }), /Only the launcher/)
     && (await LV.reclaimTx({ read, pin, address: rf.launch, wallet: me })).ixs.at(-1).data[0] === 9);
   check('finalize when the soft cap was missed is refused', await throws(() => LV.finalizeTx({ read, pin, address: rf.launch, wallet: me }), /cannot be finalized/)); }
-{ // Finalize on each venue: the Lean AMM is refused (its pool is opened first), CPMM and DAMM v2 built and within a transaction's size
+{ // Finalize on each venue, sent with the cluster's lookup table; the Lean AMM in two steps
   const now = Math.floor(Date.now() / 1000), mk = (name, program, venue, extra = {}) => addLaunch(w, { program, name, token: { name, symbol: name, decimals: 6 }, l: { ...base, venue, start: now - 9999, end: now - 99, deadline: now + 500, raised: 50n * SOLU, table: table(S), ...extra } }).launch;
-  check('finalize on the Lean AMM: refused here, in words', await throws(() => LV.finalizeTx({ read, pin, address: mk('fa', P.amm, 1), wallet: me }), /Lean AMM opens its pool first/));
-  const fc = await LV.finalizeTx({ read, pin, address: mk('fc', P.cpmm, 2), wallet: me }), fd = await LV.finalizeTx({ read, pin, address: mk('fd', P.damm, 3), wallet: me });
+  const LUT = 'AddressLookupTab1e1111111111111111111111111', table0 = (frozen, keys = L.altAddresses(L.NETS.devnet)) => { const d = Buffer.alloc(56 + 32 * keys.length); d.writeUInt32LE(1, 0); d.writeBigUInt64LE(2n ** 64n - 1n, 4); if (!frozen) { d[21] = 1; d.set(M.key(me), 22); } keys.forEach((k, i) => d.set(k.toBytes(), 56 + 32 * i)); return d; };
+  setAccount(w, addr('alt'), { owner: LUT, lamports: 1, data: table0(true) }); setAccount(w, addr('alt-open'), { owner: LUT, lamports: 1, data: table0(false) }); setAccount(w, addr('alt-short'), { owner: LUT, lamports: 1, data: table0(true, L.altAddresses(L.NETS.devnet).slice(1)) });
+  const alt = await LV.readAlt({ read, pin, address: addr('alt') });
+  check('the lookup table is taken only if frozen and exactly the builds\' fixed addresses (launch.js altOk); none pinned: said so', alt.state.addresses.length === 19 && await throws(() => LV.readAlt({ read, pin, address: addr('alt-open') }), /not frozen/)
+    && await throws(() => LV.readAlt({ read, pin, address: addr('alt-short') }), /not frozen, or not exactly/) && await throws(() => LV.readAlt({ read, pin }), /no lookup table/));
+  const fc = await LV.finalizeTx({ read, pin, address: mk('fc', P.cpmm, 2), wallet: me, alt }), fd = await LV.finalizeTx({ read, pin, address: mk('fd', P.damm, 3), wallet: me, alt });
   const last = (t) => t.ixs.at(-1);
-  check(`finalize on CPMM (${fc.size} bytes) and DAMM v2 (${fd.size} bytes): the compute budget, the wSOL account, the lent lamports, one Finalize of the pinned program with launch.js's accounts (24 and 22)`,
+  check(`finalize on CPMM (${fc.size} bytes) and DAMM v2 (${fd.size} bytes) as v0 transactions with the table: the compute budget, the wSOL account, the lent lamports, one Finalize of the pinned program with launch.js's accounts (24 and 22)`,
     prog(last(fc)) === P.cpmm && last(fc).data[0] === 4 && last(fc).keys.length === 24 && prog(last(fd)) === P.damm && last(fd).keys.length === 22 && last(fd).data.length === 34 && fc.size <= 1232 && fd.size <= 1232
     && fc.signers.length === 1 && fd.signers.length === 2 && prog(fc.ixs[0]) === 'ComputeBudget111111111111111111111111111111');
+  check('finalize without the table is refused', await throws(() => LV.finalizeTx({ read, pin, address: mk('fn', P.cpmm, 2), wallet: me }), /lookup table/));
+  // the Lean AMM: step 1 opens the pool; step 2 refuses until it is on chain, then builds
+  const fa = mk('fa', P.amm, 1), prep = await LV.ammPrepareTx({ read, pin, address: fa, wallet: me });
+  check(`the Lean AMM, step 1: one transaction (${LV.txSize(prep.ixs, me)} bytes) making the pool (the frozen Lean AMM's) and its LP mint, signed by both fresh keypairs`, prep.signers.length === 2 && prep.ixs.some((i) => prog(i) === L.NETS.devnet.amm) && LV.txSize(prep.ixs, me) <= 1232);
+  check('the Lean AMM, step 2 before the pool is on chain: refused, in words', await throws(() => LV.finalizeTx({ read, pin, address: fa, wallet: me, alt, prep: { pool: prep.pool, lpMint: prep.lpMint } }), /Open the pool first/));
+  const auth = LV.authority(fa, P.amm)[0];
+  setAccount(w, prep.pool, { owner: L.NETS.devnet.amm, lamports: 1, data: Buffer.alloc(256) }); setAccount(w, prep.lpMint, { owner: M.TOKEN, lamports: 1, data: Buffer.alloc(82) });
+  setAccount(w, M.ataAddress(auth, prep.lpMint, M.TOKEN), { owner: M.TOKEN, lamports: 1, data: tokenAccountBytes({ mint: prep.lpMint, owner: auth }) });
+  const f2 = await LV.finalizeTx({ read, pin, address: fa, wallet: me, alt, prep: { pool: prep.pool, lpMint: prep.lpMint } });
+  check(`the Lean AMM, step 2 once the pool is there (${f2.size} bytes): Finalize of the pinned program naming that pool`, prog(last(f2)) === P.amm && last(f2).keys.length === 19 && pk(last(f2).keys[13]) === prep.pool && f2.size <= 1232);
   // with a protocol frozen and of the pinned bytes: its accounts; an upgradeable one: refused
   const so = Buffer.from('a protocol '.repeat(300)); setProgram(w, addr('proto'), { so, authority: null }); setProgram(w, addr('proto-upg'), { so, authority: other });
-  const hash = M.hex(M.sha256(Buffer.concat([so, Buffer.alloc(300)]))), seed = new TextEncoder().encode('t'), [d, bump] = M.findProgramAddress([seed], addr('proto'));
-  const withP = (name, pr) => mk(name, P.cpmm, 2, { poolBps: 8000, mintMode: 1, table: table(S, 0n, S / 10n, 8000), protocol: { program: pr, hash, seed, destBump: bump, destination: LV.destination(seed, bump, pr) } });
+  const hash = M.hex(M.sha256(Buffer.concat([so, Buffer.alloc(300)]))), seed = new TextEncoder().encode('t'), [, bump] = M.findProgramAddress([seed], addr('proto'));
+  const withP = (name, pr) => mk(name, P.cpmm, 2, { poolBps: 8000, mintMode: 1, lpMode: 1, table: table(S, 0n, S / 10n, 8000), protocol: { program: pr, hash, seed, destBump: bump, destination: LV.destination(seed, bump, pr) } });
   const chk = await LV.checkProtocol({ read, program: addr('proto') }), chk2 = await LV.checkProtocol({ read, program: addr('proto-upg') });
   check('the protocol check reads the program as Finalize does: frozen or not, and the SHA-256 of its program data after the header (zeros and all)', chk.frozen && chk.hash === hash && !chk2.frozen && chk2.authority === other && (await LV.checkProtocol({ read, program: me })).problem);
-  check('finalize of a launch whose protocol can still be upgraded is refused', await throws(() => LV.finalizeTx({ read, pin, address: withP('fu', addr('proto-upg')), wallet: me }), /not frozen/));
-  let size = null, msg = '';
-  try { const fp = await LV.finalizeTx({ read, pin, address: withP('fp', addr('proto')), wallet: me }); size = fp.size; msg = `${fp.size} bytes`; } catch (e) { msg = e.message; }
-  console.log(`      (CPMM Finalize with a protocol: ${msg})`);
-  check('finalize with a protocol on CPMM is built within a transaction\'s size, or refused in words when it is not', size ? size <= 1232 : /over the 1,232/.test(msg), msg); }
+  check('finalize of a launch whose protocol can still be upgraded is refused', await throws(() => LV.finalizeTx({ read, pin, address: withP('fu', addr('proto-upg')), wallet: me, alt }), /not frozen/));
+  const fp = await LV.finalizeTx({ read, pin, address: withP('fp', addr('proto')), wallet: me, alt });
+  check(`finalize with a protocol on CPMM (LP and mint authority handed over) fits with the table: ${fp.size} bytes, 30 accounts`, fp.size <= 1232 && last(fp).keys.length === 30);
+  const at = LV.altTxs({ pin, wallet: me, recentSlot: 1000 });
+  check('making the table: create, fill with the 19 fixed addresses, freeze', at.txs.length === 3 && M.isKey(at.address) && at.txs.every((t) => t.length === 1));
+  check('a pinned program not on chain is not used: the page says "not deployed yet"', (await LV.deployed({ read, pin: LV.pinnedLaunches({ devnet: { amm: { program: P.amm }, cpmm: { program: addr('not-deployed') } } }, 'devnet') })).programs.length === 0
+    && (setProgram(w, P.amm, { so: Buffer.from('x') }), (await LV.deployed({ read, pin })).programs.map((p) => p.venue).join() === '1')); }
 { // the wizard's Announce
   const mint = addr('nova'), S2 = 1_000_000n * 1_000_000n;
   setAccount(w, mint, { owner: M.TOKEN_2022, lamports: 1, data: namedMint({ name: 'Nova', symbol: 'NOVA', decimals: 6, supply: S2, mint, mintAuthority: me }) });

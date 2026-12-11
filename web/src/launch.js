@@ -1,9 +1,9 @@
-// Copied unchanged from lean-launch web/launch.js at commit 2b51822 (2026-12-11); the interface it implements is lean-launch web/INTERFACE.md. Do not edit here: copy it again.
+// Copied unchanged from lean-launch web/launch.js at commit ea2eb6b (2026-12-11); the interface it implements is lean-launch web/INTERFACE.md. Do not edit here: copy it again.
 // Lean Launch for a front end: the program's instructions, its two records, and every figure a page shows, as the
 // program computes them (LeanLaunch/Program.lean; web/INTERFACE.md says the same in prose). One dependency,
 // @solana/web3.js 1.x (PublicKey, TransactionInstruction). Amounts are BigInt in what the decoders return; builders
 // take numbers, BigInts or decimal strings. web/test/launch.mjs checks this file against the LiteSVM run of the builds.
-import { PublicKey, TransactionInstruction } from '@solana/web3.js';
+import { PublicKey, TransactionInstruction, AddressLookupTableProgram } from '@solana/web3.js';
 import { Buffer } from 'buffer';
 
 const P = (k) => (k instanceof PublicKey ? k : new PublicKey(k));
@@ -43,8 +43,13 @@ export const NETS = {
     dammAuth: 'HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC', dammEvent: '3rmHSu74h1ZcmAisVcWerTCiRDQbUrBKmcwptYGjHfet',
   },
 };
-/** The six program ids, filled in after deployment (DEPLOY.md). */
-export const PROGRAM_IDS = { mainnet: { amm: null, cpmm: null, damm: null }, devnet: { amm: null, cpmm: null, damm: null } };
+/** The six program ids (the keypairs DEPLOY.md generated; deployed per DEPLOY.md). */
+export const PROGRAM_IDS = {
+  mainnet: { amm: '3n692FrkAEfVgvrX3e9tgFMnrQTu5o6Y44phakKVTbkG', cpmm: 'AYfyDUMDZ6ByEF2YuneQUdmbvj6BX6cuyd2GJ15JG1Yt', damm: '3mYWY2kgxzKf2JuitQReA8i8hXXjfXAmY7JQDj5nchKx' },
+  devnet: { amm: '5pMfKjV4JTk4PiAzFWwRqmcPpQN7izn3rvMFXT1tNJEw', cpmm: '3me9A7nv77QEQtc5YKvgWXYvYFtV1Hc3JCM4ZS6PvRKk', damm: 'H789TidyLHEkgfiDaJXMXmwj73uTtGdrGK1K7khaQedB' },
+};
+/** The cluster's address lookup table of `altAddresses(net)`, made and frozen once (DEPLOY.md); null until then. */
+export const ALTS = { mainnet: null, devnet: null };
 
 /** The program's custom errors. */
 export const ERRORS = {
@@ -265,6 +270,53 @@ export function finalizePrelude({ program, L, finalizer, wsol, rent165 }) {
   if (L.venue !== 1) out.push(ix(SYSTEM, [[finalizer, 1, 1], [auth, 0, 1]], uN(2, 4), u64(LEND)));
   return out;
 }
+
+// ---------------------------------------------------------------- the Lean AMM's pool, opened before Finalize
+
+const AMM_FEE = 100, POOL_SIZE = 256, MINT_SIZE = 82;
+/** The transaction before a Lean AMM Finalize: a fresh pool (`pool`, a new keypair) of fee 1% opened for the token
+ * (mint A) and the quote (mint B), its two vaults (the AMM pool authority's associated accounts), its LP mint
+ * (`lpMint`, a new keypair; mint authority the AMM pool authority), the launch authority's associated LP account and,
+ * when the launch hands its LP over, the destination's. Signers: `payer`, `pool`, `lpMint`. `rent(n)`: the rent-exempt minimum of n bytes. Answers the instructions and the venue
+ * (for `finalize`). Nobody can deposit into the pool before Finalize (the whole supply is in the vault) and Finalize
+ * requires it empty, so the two transactions need not be one. */
+export function ammPrepare({ program, net, L, payer, pool, lpMint, rent, tokenProgram = TOKEN }) {
+  const amm = P(net.amm), q = L.quote ? P(net.usdc) : NATIVE_MINT;
+  const [ammAuth, bump] = PublicKey.findProgramAddressSync([enc.encode('auth'), P(pool).toBytes()], amm);
+  const vA = ata(ammAuth, L.mint, tokenProgram), vB = ata(ammAuth, q, TOKEN);
+  const ataIx = (owner, mint, tp) => ix(ATA, [[payer, 1, 1], [ata(owner, mint, tp), 0, 1], [owner, 0, 0], [mint, 0, 0], [SYSTEM, 0, 0], [tp, 0, 0]], u8(1));
+  const lpAccount = ata(authOf(L, program), lpMint);
+  const instructions = [
+    createAccount({ from: payer, account: pool, space: POOL_SIZE, program: amm, lamports: rent(POOL_SIZE) }),
+    ataIx(ammAuth, L.mint, tokenProgram), ataIx(ammAuth, q, TOKEN),
+    createAccount({ from: payer, account: lpMint, space: MINT_SIZE, program: TOKEN, lamports: rent(MINT_SIZE) }),
+    ix(TOKEN, [[lpMint, 0, 1]], u8(20), u8(9), ammAuth.toBytes(), u8(0)),
+    ix(amm, [[pool, 1, 1], [ammAuth, 0, 1], [L.mint, 0, 0], [q, 0, 0], [vA, 0, 0], [vB, 0, 0], [lpMint, 0, 0], [SYSTEM, 0, 0], [TOKEN, 0, 0],
+      [tokenProgram, 0, 0], [TOKEN, 0, 0]], u8(0), u8(bump), uN(AMM_FEE, 2)),
+    ataIx(authOf(L, program), lpMint, TOKEN),
+    ...(L.protocol?.lpMode === 1 ? [ataIx(L.protocol.destination, lpMint, TOKEN)] : []),
+  ];
+  return { instructions, venue: ammVenue({ pool, ammAuthority: ammAuth, vaultA: vA, vaultB: vB, lpMint, lpAccount, quoteFirst: false }) };
+}
+
+// ---------------------------------------------------------------- the address lookup table
+
+/** The fixed addresses of the cluster's builds, which a Finalize names: with them in a lookup table, every venue's
+ * Finalize (with a protocol, its prelude and the compute budget) fits a transaction. */
+export const altAddresses = (net) => [TOKEN, TOKEN_2022, SYSTEM, ATA, RENT_SYSVAR, NATIVE_MINT, net.usdc, net.treasury, net.buyback,
+  net.treasuryUsdc, net.buybackUsdc, net.amm, net.cpmm, net.cpmmConfig, net.cpmmAuth, net.cpmmFee, net.damm, net.dammAuth, net.dammEvent].map(P);
+/** Make, fill and freeze the lookup table (three transactions: create, extend, freeze one slot later). Anyone may
+ * make one; a page uses the cluster's (`ALTS`) after checking it holds exactly `altAddresses(net)` and is frozen.
+ * A table only shortens the message: the accounts are the same, and the program checks each of them. */
+export function altInstructions({ authority, payer, recentSlot, net }) {
+  const [create, address] = AddressLookupTableProgram.createLookupTable({ authority: P(authority), payer: P(payer), recentSlot });
+  const extend = AddressLookupTableProgram.extendLookupTable({ lookupTable: address, authority: P(authority), payer: P(payer), addresses: altAddresses(net) });
+  const freeze = AddressLookupTableProgram.freezeLookupTable({ lookupTable: address, authority: P(authority) });
+  return { address, create, extend, freeze };
+}
+/** A fetched table (`getAddressLookupTable(...).value`) is the cluster's: frozen, and exactly the fixed addresses. */
+export const altOk = (table, net) => !!table && table.state.authority === undefined &&
+  table.state.addresses.map((k) => k.toBase58()).join() === altAddresses(net).map((k) => k.toBase58()).join();
 
 // ---------------------------------------------------------------- DAMM v2's liquidity (as tests/src/venues.rs)
 

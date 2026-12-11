@@ -76,6 +76,16 @@ setProgram(h.w, LAUNCH.upgProto, { so: Buffer.from("a protocol still being writt
     l: { venue: LV.AMM, announced: T - 9 * 86400, start: T - 8 * 86400, end: T - 2 * 86400, deadline: T - 2 * 86400 + 600, soft: 40n * SOLU, hard: 120n * SOLU, raised: 12_300_000_000n, poolBps: 9500, table: table(10_000_000n * E6, 0n) } }).launch;
   LAUNCH.lumen = addLaunch(main, { program: LAUNCH.main, name: "lumen", token: { name: "Lumen", symbol: "LUMEN", decimals: 6 },
     l: { venue: LV.CPMM, announced: T - 1800, start: T + 2 * 86400, end: T + 5 * 86400, deadline: T + 7 * 86400, soft: 500n * SOLU, hard: 2000n * SOLU, raised: 0n, poolBps: 9500, table: table(1_000_000_000n * E6, 100n) } }).launch;
+  // a Lean AMM launch awaiting Finalize, and a pool already opened for it (step 1 done, to check the page resumes);
+  // the devnet lookup table every Finalize is sent with: frozen, the builds' fixed addresses
+  LAUNCH.reef = addLaunch(h.w, { program: LAUNCH.amm, name: "reef", token: { name: "Reef", symbol: "REEF", decimals: 6, spl: true }, receipts: [{ contributor: me, amount: 4n * SOLU }],
+    l: { venue: LV.AMM, announced: T - 4 * 86400, start: T - 3 * 86400, end: T - 60, deadline: T + 540, soft: 20n * SOLU, hard: 60n * SOLU, raised: 44n * SOLU, poolBps: 9500, table: table(50_000_000n * E6, 0n) } }).launch;
+  Object.assign(LAUNCH, { reefPool: addr("reef-pool"), reefLp: addr("reef-lp-mint"), alt: addr("devnet-alt") });
+  setAccount(h.w, LAUNCH.reefPool, { owner: L.NETS.devnet.amm, lamports: 2_672_640, data: Buffer.alloc(256) });
+  setAccount(h.w, LAUNCH.reefLp, { owner: M.TOKEN, lamports: 1_461_600, data: Buffer.alloc(82) });
+  setAccount(h.w, M.ataAddress(LV.authority(LAUNCH.reef, LAUNCH.amm)[0], LAUNCH.reefLp, M.TOKEN), { owner: M.TOKEN, lamports: 2_039_280, data: tokenAccountBytes({ mint: LAUNCH.reefLp, owner: LV.authority(LAUNCH.reef, LAUNCH.amm)[0], amount: 0n }) });
+  { const keys = L.altAddresses(L.NETS.devnet), d = Buffer.alloc(56 + 32 * keys.length); d.writeUInt32LE(1, 0); d.writeBigUInt64LE(2n ** 64n - 1n, 4); keys.forEach((k, i) => d.set(k.toBytes(), 56 + 32 * i));
+    setAccount(h.w, LAUNCH.alt, { owner: "AddressLookupTab1e1111111111111111111111111", lamports: 3_000_000, data: d }); }
   // the wizard's token: Token-2022 "Nova", the wallet holds its whole supply and its mint authority
   LAUNCH.nova = addr("nova-mint");
   setAccount(h.w, LAUNCH.nova, { owner: M.TOKEN_2022, lamports: 2_500_000, data: namedMint({ name: "Nova", symbol: "NOVA", decimals: 6, supply: 500_000_000n * E6, mint: LAUNCH.nova, mintAuthority: me }) });
@@ -117,7 +127,7 @@ http.createServer((req, res) => {
   const u = new URL(req.url, "http://x");
   // (the demo's one node stands in for the nodes asked directly; on "mainnet" its fake node, asked twice; the market,
   // config and mint and the farm programs are pinned as on the site)
-  if (u.pathname === "/config.js") return res.writeHead(200, { "Content-Type": "text/javascript" }).end(`window.LPM = { api: "${h.base}", cluster: "devnet", markets: { devnet: { program: "${h.market}", config: "${h.config}", mint: "${h.leanMint}" } }, farms: { devnet: { program: "${h.farmProgram}", superseded: ["${addr("old-farm-program")}"], token2022: true }, "mainnet-beta": { program: "${FARMS.main}", superseded: [], token2022: true } }, launches: { devnet: { amm: { program: "${LAUNCH.amm}" }, cpmm: { program: "${LAUNCH.cpmm}" }, damm: { program: "${LAUNCH.damm}" } }, "mainnet-beta": { cpmm: { program: "${LAUNCH.main}" } } }, verify: { devnet: ["${h.rpc.url}"], "mainnet-beta": ["${mainRpc.url}/a", "${mainRpc.url}/b"] }, verifyMin: { devnet: 1 } };`);
+  if (u.pathname === "/config.js") return res.writeHead(200, { "Content-Type": "text/javascript" }).end(`window.LPM = { api: "${h.base}", cluster: "devnet", markets: { devnet: { program: "${h.market}", config: "${h.config}", mint: "${h.leanMint}" } }, farms: { devnet: { program: "${h.farmProgram}", superseded: ["${addr("old-farm-program")}"], token2022: true }, "mainnet-beta": { program: "${FARMS.main}", superseded: [], token2022: true } }, launches: { devnet: { amm: { program: "${LAUNCH.amm}" }, cpmm: { program: "${LAUNCH.cpmm}" }, damm: { program: "${LAUNCH.damm}" }, alt: "${LAUNCH.alt}" }, "mainnet-beta": { cpmm: { program: "${LAUNCH.main}" } } }, verify: { devnet: ["${h.rpc.url}"], "mainnet-beta": ["${mainRpc.url}/a", "${mainRpc.url}/b"] }, verifyMin: { devnet: 1 } };`);
   const r = site.resolve("localhost", u.pathname); // the build's files, and vercel.json's rewrites of the pages' paths
   if (!r?.file) return res.writeHead(404).end("not found");
   res.writeHead(200, { "Content-Type": r.type }).end(readFileSync(r.file));

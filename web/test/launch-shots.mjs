@@ -11,7 +11,7 @@ import * as LV from "../src/launchverify.js";
 import * as M from "../src/market.js";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE || "/home/ubuntu/site-reorg/tools/node_modules/playwright-core/index.mjs");
-const { Transaction } = (await import("../node_modules/@solana/web3.js/lib/index.cjs.js")).default;
+const { Transaction, VersionedTransaction } = (await import("../node_modules/@solana/web3.js/lib/index.cjs.js")).default;
 const here = path.dirname(fileURLToPath(import.meta.url)), out = process.argv[2] || path.join(here, "shots");
 mkdirSync(out, { recursive: true });
 const PORT = Number(process.env.PORT || 18540), page0 = `http://127.0.0.1:${PORT + 1}`;
@@ -38,7 +38,7 @@ async function open(vp, theme = "blue", withWallet = true) {
       chains: ["solana:devnet", "solana:mainnet"], accounts: [account], features: {
         "standard:connect": { version: "1.0.0", connect: async () => ({ accounts: [account] }) },
         "standard:events": { version: "1.0.0", on: () => () => {} },
-        "solana:signTransaction": { version: "1.0.0", supportedTransactionVersions: ["legacy"], signTransaction: async (...inputs) => inputs.map((i) => ((window.__signed ||= []).push(Array.from(i.transaction)), { signedTransaction: i.transaction })) } } };
+        "solana:signTransaction": { version: "1.0.0", supportedTransactionVersions: ["legacy", 0], signTransaction: async (...inputs) => inputs.map((i) => ((window.__signed ||= []).push(Array.from(i.transaction)), { signedTransaction: i.transaction })) } } };
     const cb = ({ register }) => register(wallet);
     addEventListener("wallet-standard:app-ready", (e) => cb(e.detail));
     dispatchEvent(new CustomEvent("wallet-standard:register-wallet", { detail: cb }));
@@ -52,6 +52,7 @@ const text = (tab) => tab.evaluate(() => document.getElementById("view-launch").
 const wide = (tab) => tab.evaluate(() => [...document.querySelectorAll("#view-launch *")].filter((e) => e.offsetParent && !e.closest("pre, .wsteps") && e.getBoundingClientRect().right > innerWidth + 1).map((e) => `${e.tagName}.${e.className}`).slice(0, 4));
 const fact = (tab, label) => tab.evaluate((l) => { for (const d of document.querySelectorAll("#launch .facts > div")) if (d.firstElementChild?.textContent.trim() === l) return d.lastElementChild.textContent.trim(); return null; }, label);
 const signed = async (tab, before) => { await tab.waitForFunction((n) => (window.__signed || []).length > n, before, { timeout: 20000 }); return Transaction.from(Buffer.from(await tab.evaluate(() => window.__signed.at(-1)))); };
+const signedV0 = async (tab, before) => { await tab.waitForFunction((n) => (window.__signed || []).length > n, before, { timeout: 20000 }); return VersionedTransaction.deserialize(Uint8Array.from(await tab.evaluate(() => window.__signed.at(-1)))); };
 const nSigned = (tab) => tab.evaluate(() => (window.__signed || []).length);
 async function goLaunch(tab, a, c = "devnet") { await tab.goto(`${page0}/launch/${a}/${c}`); await tab.waitForSelector("#launch .ltime", { timeout: 20000 }); await tab.waitForTimeout(500); }
 /** The phrases of `res` missing from `t` (none: ok). */
@@ -65,7 +66,7 @@ for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["desktop", 
   let t = await text(tab);
   const heads = await tab.locator("#launch .sec > h2").allTextContents();
   check(`${tag}: the list groups the launches by phase (live, upcoming with the mainnet one, awaiting finalize, refunding, finalized), each with its venue, currency and its program's tier`,
-    heads.map((h) => h.replace(/\s+\d+$/, "")).join() === "Live,Upcoming,Awaiting finalize,Refunding,Finalized" && /Upcoming\s*2/.test(heads.join()) && (await tab.locator("#launch .lcard").count()) === 6
+    heads.map((h) => h.replace(/\s+\d+$/, "")).join() === "Live,Upcoming,Awaiting finalize,Refunding,Finalized" && /Upcoming\s*2/.test(heads.join()) && (await tab.locator("#launch .lcard").count()) === 7
     && !missing(t, /Raydium CPMM/i, /Meteora DAMM v2/i, /USDC/, /Listed, unproven/i, /opens\s*in/, /soft cap missed/), `${heads.join()} ${await tab.locator("#launch .lcard").count()} ${missing(t, /Raydium CPMM/i, /Meteora DAMM v2/i, /USDC/, /Listed, unproven/i, /opens\s*in/, /soft cap missed/)}`);
   check(`${tag}: the list: nothing past the screen's edge, no forbidden word, no console error`, (await wide(tab)).length === 0 && !FORBIDDEN.test(clean(t)) && errors.length === 0, `${await wide(tab)} ${FORBIDDEN.exec(clean(t))} ${errors.slice(0, 2)}`);
   await shot(tab, `launch-list-${tag}`);
@@ -95,6 +96,32 @@ for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["desktop", 
   { const m = missing(t, /Awaiting finalize/i, /140,000 USDC/, /71\.43%/, /Back to you/, /Refunds open\s*in/) + ((await tab.locator("#lFinalize").count()) === 1 ? "" : " no Finalize button");
     check(`${tag}: an oversubscribed USDC launch awaiting Finalize: 140,000 of a 100,000 hard cap, scaled to 71.43%, the part back estimated, Finalize offered to anyone`, !m.trim(), m); }
   await shot(tab, `launch-finalize-${tag}`);
+  if (theme === "blue") {
+    const n = await nSigned(tab);
+    await tab.click("#lFinalize"); await tab.waitForSelector("#txDialog[open]"); await tab.click("#txGo");
+    const vt = await signedV0(tab, n), m = vt.message, keys = m.staticAccountKeys.map((k) => k.toBase58()), fin = m.compiledInstructions.at(-1);
+    check(`${tag}: Finalize on DAMM v2 is a v0 transaction with the cluster's lookup table: its last instruction the pinned program's Finalize (tag 4, 34 bytes)`, m.version === 0 && m.addressTableLookups.length === 1 && m.addressTableLookups[0].accountKey.toBase58() === LA.alt
+      && keys[fin.programIdIndex] === LA.damm && fin.data[0] === 4 && fin.data.length === 34, `${m.version} ${keys[fin.programIdIndex]}`);
+    await tab.waitForTimeout(2500);
+    // the Lean AMM: step 1 opens the pool; a pool already opened is found again and step 2 offered
+    await goLaunch(tab, LA.reef); t = await text(tab);
+    check(`${tag}: a Lean AMM launch awaiting Finalize shows two steps, Finalize waiting for the pool`, /1\. Open the pool/.test(t) && /2\. Finalize/.test(t) && await tab.locator("#lFinalize").isDisabled() && !(await tab.locator("#lPrep").isDisabled()));
+    await shot(tab, `launch-amm-step1-${tag}`);
+    const n1 = await nSigned(tab);
+    await tab.click("#lPrep"); await tab.waitForSelector("#txDialog[open]"); await tab.click("#txGo");
+    const pt = await signed(tab, n1);
+    check(`${tag}: step 1 is one transaction making a pool of the frozen Lean AMM, signed by the pool's and the LP mint's new keypairs`, pt.instructions.some((i) => i.programId.toBase58() === "HahrVLi2i6VpjhdfxMPhgbMTrfZqcosMGmov3YQ5qTLQ") && pt.signatures.length === 3);
+    await tab.waitForTimeout(2500);
+    await tab.evaluate(([k, v]) => localStorage.setItem(k, JSON.stringify(v)), [`launch.amm.devnet.${LA.reef}`, { pool: LA.reefPool, lpMint: LA.reefLp }]);
+    await goLaunch(tab, LA.reef); t = await text(tab);
+    check(`${tag}: with step 1 on chain the page resumes: the pool is shown opened and Finalize is offered`, /Opened:/.test(t) && !(await tab.locator("#lFinalize").isDisabled()));
+    await shot(tab, `launch-amm-step2-${tag}`);
+    const n2 = await nSigned(tab);
+    await tab.click("#lFinalize"); await tab.waitForSelector("#txDialog[open]"); await tab.click("#txGo");
+    const v2 = (await signedV0(tab, n2)).message, k2 = v2.staticAccountKeys.map((k) => k.toBase58()), f2 = v2.compiledInstructions.at(-1);
+    check(`${tag}: step 2, Finalize of the pinned Lean AMM build, v0 with the table, naming the opened pool`, v2.version === 0 && k2[f2.programIdIndex] === LA.amm && f2.data[0] === 4 && k2.includes(LA.reefPool));
+    await tab.waitForTimeout(2500);
+  }
   // finalized, with a protocol
   await goLaunch(tab, LA.ember); t = await text(tab);
   check(`${tag}: a finalized launch with a protocol: frozen and of the pinned bytes (read now), its share, the mint authority and the LP handed over, the team's vesting, the wallet's claim`,
@@ -167,6 +194,16 @@ for (const vp of ["desktop", "mobile"]) {
     progs.join() === [M.TOKEN_2022, M.SYSTEM, M.ATA, LA.cpmm].join() && a.data.length === 196 && a.data[0] === 0 && a.data.readBigUInt64LE(18) === 50_000_000_000n && a.data.readBigUInt64LE(26) === 200_000_000_000n
     && a.data.readBigUInt64LE(34) === 9500n && entry(0).join() === `1,${tb.presale}` && entry(1).join() === `2,${tb.pool}` && entry(2).join() === `3,${tb.team}` && tb.presale + tb.pool + tb.team === sup, progs.join());
   check(`${vp}: no console error in the wizard`, errors.length === 0, errors.slice(0, 3).join(" | "));
+  await ctx.close();
+}
+
+// pinned programs that are not on chain: the pages say "not deployed yet"
+{
+  const { ctx, tab } = await open("desktop", "blue", false);
+  await ctx.route("**/config.js", async (r) => { const body = await (await r.fetch()).text(); r.fulfill({ status: 200, contentType: "text/javascript", body: body.replace(/launches: \{.*?"mainnet-beta": \{ cpmm: \{ program: "[^"]+" \} \} \}/, `launches: { devnet: { cpmm: { program: "${addr("not-on-chain")}" } } }`) }); });
+  await tab.goto(`${page0}/launch`); await tab.waitForSelector("#launch .placeholder", { timeout: 20000 });
+  check("program ids pinned but not on chain: the launch list says not deployed yet, read from the chain", /not deployed yet/.test(await text(tab)) && /found none of the program ids/.test(await text(tab)));
+  await shot(tab, "launch-not-deployed-desktop");
   await ctx.close();
 }
 

@@ -24,12 +24,14 @@ window.LPM = {
     devnet: { program: "39VjbTbcV2BHxkvPRyJJDcTSADiZ2ehhgVqy8Ruc9vKM", superseded: ["8nsfjAc2C9Ar7joqwqrSMvoXPMsr1McuxucbNfXHq8w2", "GYHtKD4fzYYdVFyHjSFApeF9zFa9zuiJsAdHoJNoZXWb"], token2022: true },
   },
   // The fair-presale launch programs (lean-launch), by cluster and venue: one build each for the Lean AMM copy,
-  // Raydium CPMM and Meteora DAMM v2, { program, build (sha256 of the deployed .so) }. null: not deployed there (today:
-  // nowhere), and the launch pages list nothing and send nothing. Pinned here like the market: the pages build
-  // Announce, Contribute, Claim, Refund, Reclaim, TeamClaim and Finalize for these programs only.
+  // Raydium CPMM and Meteora DAMM v2, { program, build (sha256 of the deployed .so) }; null: none. Pinned here like the
+  // market: the pages build Announce, Contribute, Claim, Refund, Reclaim, TeamClaim and Finalize for these programs only.
+  // The ids are lean-launch's (launch.js PROGRAM_IDS, ea2eb6b); none was on chain on 2026-12-11, and the pages read
+  // that themselves: until a program is there they say "not deployed yet". `alt`: the cluster's frozen address lookup
+  // table every Finalize is sent with (launch.js ALTS; null: none made yet, and a Finalize page offers to make one).
   launches: {
-    "mainnet-beta": { amm: null, cpmm: null, damm: null },
-    devnet: { amm: null, cpmm: null, damm: null },
+    "mainnet-beta": { amm: { program: "3n692FrkAEfVgvrX3e9tgFMnrQTu5o6Y44phakKVTbkG" }, cpmm: { program: "AYfyDUMDZ6ByEF2YuneQUdmbvj6BX6cuyd2GJ15JG1Yt" }, damm: { program: "3mYWY2kgxzKf2JuitQReA8i8hXXjfXAmY7JQDj5nchKx" }, alt: null },
+    devnet: { amm: { program: "5pMfKjV4JTk4PiAzFWwRqmcPpQN7izn3rvMFXT1tNJEw" }, cpmm: { program: "3me9A7nv77QEQtc5YKvgWXYvYFtV1Hc3JCM4ZS6PvRKk" }, damm: { program: "H789TidyLHEkgfiDaJXMXmwj73uTtGdrGK1K7khaQedB" }, alt: null },
   },
   // Nodes the page asks directly (not through the backend's relay) before it builds a transaction or calls a vault
   // canonical. All are asked; at least `verifyMin` must answer and all that answer must give the same bytes. On

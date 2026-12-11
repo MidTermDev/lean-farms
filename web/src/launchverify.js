@@ -4,7 +4,7 @@
 // agree); a launch must belong to a pinned program whose build calls the venue the launch names; its vault must be the
 // token account of the authority its own address derives; a receipt must be the program's, of this launch and of
 // this wallet; token accounts are the associated ones, derived here. What the page showed is only compared.
-import { Keypair, PublicKey, Transaction, TransactionInstruction } from '@solana/web3.js';
+import { AddressLookupTableAccount, AddressLookupTableProgram, Keypair, PublicKey, Transaction, TransactionInstruction, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
 import { Buffer } from 'buffer';
 import * as M from './market.js';
 import * as F from './farm.js';
@@ -72,9 +72,16 @@ export const setAuthority = ({ tokenProgram, mint, holder, kind, to = null }) =>
  * build } or null) → { cluster, programs: [{ program, venue, build }], usdc, notice, window }; programs empty: none
  * deployed there. */
 export function pinnedLaunches(pins, cluster) {
-  const p = pins?.[cluster] || {};
+  const p = pins?.[cluster] || {}, alt = M.isKey(p.alt) ? p.alt : L.ALTS[cluster === 'mainnet-beta' ? 'mainnet' : cluster] || null;
   const programs = Object.entries(VENUE_KEYS).map(([k, venue]) => (M.isKey(p[k]?.program) ? { program: p[k].program, venue, build: /^[0-9a-f]{64}$/.test(p[k].build || '') ? p[k].build : null } : null)).filter(Boolean);
-  return { ...(netOf(cluster) || {}), cluster, programs };
+  return { ...(netOf(cluster) || {}), cluster, programs, alt };
+}
+const LOADERS = [LOADER_UPG, LOADER_V2, 'LoaderV411111111111111111111111111111111111'];
+/** The pin with only the programs that are on chain (an account of a loader at the pinned id): a program pinned
+ * before it is deployed is not used, and the pages say "not deployed yet". */
+export async function deployed({ read, pin }) {
+  const got = await read(pin.programs.map((p) => p.program));
+  return { ...pin, programs: pin.programs.filter((_, i) => got[i] && LOADERS.includes(got[i].owner)) };
 }
 /** Every cluster with a pinned launch program, mainnet first. */
 export const launchClusters = (pins) => Object.keys(pins || {}).map((c) => pinnedLaunches(pins, c)).filter((k) => k.programs.length).sort((a, b) => (b.cluster === 'mainnet-beta') - (a.cluster === 'mainnet-beta'));
@@ -201,42 +208,81 @@ export async function reclaimTx({ read, pin, address, wallet, shown = null }) {
   return { ixs: [...ownAta(wallet, wallet, r.l.mint, tp, r.wallet.token != null, 'The supply'), L.reclaim({ program: r.program, L: r.l.raw, launcherToken: r.wallet.tokenAta, tokenProgram: tp })], read: r };
 }
 
-/** The size of a legacy transaction of `ixs` paid by `payer` (the network takes 1,232 bytes). */
 const toIx = (i) => (i instanceof TransactionInstruction ? i : new TransactionInstruction({ programId: new PublicKey(i.programId), keys: i.keys.map((k) => ({ ...k, pubkey: new PublicKey(k.pubkey) })), data: Buffer.from(i.data) }));
-export function txSize(ixs, payer) {
+/** The size of a transaction of `ixs` paid by `payer`: legacy, or v0 with the lookup table `alt` (the network takes 1,232 bytes). */
+export function txSize(ixs, payer, alt = null) {
+  if (alt) { const m = new TransactionMessage({ payerKey: new PublicKey(payer), recentBlockhash: M.SYSTEM, instructions: ixs.map(toIx) }).compileToV0Message([alt]); return new VersionedTransaction(m).serialize().length; }
   const m = new Transaction({ feePayer: new PublicKey(payer), recentBlockhash: M.SYSTEM }).add(...ixs.map(toIx)).compileMessage();
   return m.serialize().length + 1 + 64 * m.header.numRequiredSignatures;
 }
+const LUT = AddressLookupTableProgram.programId.toBase58();
+const netKey = (pin) => L.NETS[pin.cluster === 'mainnet-beta' ? 'mainnet' : pin.cluster];
+/** The cluster's lookup table, read directly and checked as launch.js says (`altOk`: frozen, exactly the builds' fixed
+ * addresses): an AddressLookupTableAccount. `address`: the pinned one, or one this browser made. */
+export async function readAlt({ read, pin, address = pin.alt }) {
+  if (!M.isKey(address)) fail('This cluster has no lookup table for Finalize yet.');
+  const [a] = await read([address]);
+  if (!a || a.owner !== LUT) fail('The lookup table is not on chain.');
+  const t = new AddressLookupTableAccount({ key: new PublicKey(address), state: AddressLookupTableAccount.deserialize(Uint8Array.from(a.data)) });
+  if (!L.altOk(t, netKey(pin))) fail('The lookup table is not the cluster\'s: it is not frozen, or not exactly the builds\' fixed addresses.');
+  return t;
+}
+/** Making the cluster's lookup table: three transactions (create, extend, freeze), signed by `wallet`. → { address, txs }. */
+export const altTxs = ({ pin, wallet, recentSlot }) => { const a = L.altInstructions({ authority: wallet, payer: wallet, recentSlot, net: netKey(pin) }); return { address: a.address.toBase58(), txs: [[a.create], [a.extend], [a.freeze]] }; };
 
-/** Finalize (anyone), on Raydium CPMM or Meteora DAMM v2 (launch.js's venue accounts), with the protocol's accounts
- * when the launch pins one (its token and USDC accounts made first by the sender, who pays their rent). The sender lends
- * the authority launch.js LEND lamports for the venue's rent and fee; what is not spent comes back in the same
- * instruction. → { ixs, signers (keypairs), read, size }. */
-export async function finalizeTx({ read, pin, address, wallet, shown = null }) {
+/** Step 1 of a Lean AMM Finalize: open the pool (launch.js `ammPrepare`), fresh pool and LP mint keypairs signing.
+ * → { ixs, signers, pool, lpMint, read }. Nobody can deposit before Finalize (the supply is in the vault), and
+ * Finalize requires the pool empty, so the two transactions need not be one. */
+export async function ammPrepareTx({ read, pin, address, wallet, shown = null }) {
   const r = await readLaunch({ read, pin, address, wallet });
   compare(r, shown);
-  const l = r.l, raw = l.raw, net = L.NETS[pin.cluster === 'mainnet-beta' ? 'mainnet' : pin.cluster], tp = r.mint.tokenProgram;
+  if (r.l.venue !== AMM || phase(r.l, r.now) !== 'finalize') fail('On chain this launch cannot be finalized now.');
+  const pool = Keypair.generate(), lpMint = Keypair.generate();
+  const { instructions } = L.ammPrepare({ program: r.program, net: netKey(pin), L: r.l.raw, payer: wallet, pool: pool.publicKey, lpMint: lpMint.publicKey, rent: (n) => Number(M.rent(n)), tokenProgram: r.mint.tokenProgram });
+  if (txSize(instructions, wallet) > 1232) fail('The pool\'s transaction is over a transaction\'s size: nothing is sent.');
+  return { ixs: instructions, signers: [pool, lpMint], pool: pool.publicKey.toBase58(), lpMint: lpMint.publicKey.toBase58(), read: r };
+}
+/** Is the Lean AMM pool of step 1 there: the pool the AMM's, the LP mint and the authority's LP account made? */
+export async function ammPrepared({ read, pin, r, prep }) {
+  if (!prep || !M.isKey(prep.pool) || !M.isKey(prep.lpMint)) return false;
+  const [p, m, lp] = await read([prep.pool, prep.lpMint, M.ataAddress(r.auth, prep.lpMint, M.TOKEN)]);
+  return !!(p && p.owner === netKey(pin).amm && m && m.owner === M.TOKEN && lp && lp.owner === M.TOKEN);
+}
+
+/** Finalize (anyone), sent as a v0 transaction with the cluster's lookup table (`alt`, from readAlt). Raydium CPMM and
+ * Meteora DAMM v2 take launch.js's venue accounts; the Lean AMM the pool of step 1 (`prep`: { pool, lpMint }). With a
+ * protocol, its token and USDC accounts are made first by the sender, who pays their rent. The sender lends the
+ * authority launch.js LEND lamports on CPMM and DAMM v2 (what is not spent comes back in the same instruction).
+ * → { ixs, signers (keypairs), read, size }. */
+export async function finalizeTx({ read, pin, address, wallet, alt, prep = null, shown = null }) {
+  const r = await readLaunch({ read, pin, address, wallet });
+  compare(r, shown);
+  const l = r.l, raw = l.raw, net = netKey(pin), tp = r.mint.tokenProgram;
   if (phase(l, r.now) !== 'finalize') fail('On chain this launch cannot be finalized now.');
-  if (l.venue === AMM) fail('Finalize on the Lean AMM opens its pool first (OpenPool and the pool\'s accounts), which this site does not build yet: nothing is sent.');
-  if (r.wallet.lamports < L.LEND + 60_000_000n) fail(`Finalize lends the venue ${Number(L.LEND) / 1e9} SOL for its rent and pool fee (what is not spent comes back in the same instruction): this wallet needs about ${Number(L.LEND + 60_000_000n) / 1e9} SOL.`);
+  if (!alt) fail('Finalize is sent with the cluster\'s lookup table, which this page has not read.');
+  const lend = l.venue === AMM ? 0n : L.LEND;
+  if (r.wallet.lamports < lend + 60_000_000n) fail(`Finalize lends the venue ${Number(lend) / 1e9} SOL for its rent and pool fee (what is not spent comes back in the same instruction): this wallet needs about ${Number(lend + 60_000_000n) / 1e9} SOL.`);
   const quoteMint = l.quote ? r.usdc : M.NATIVE_MINT, signers = [], spare = () => Keypair.generate().publicKey.toBase58();
   let venue;
-  if (l.venue === CPMM) venue = L.cpmmVenue({ net, L: raw, program: r.program, quoteMint });
+  if (l.venue === AMM) {
+    if (!(await ammPrepared({ read, pin, r, prep }))) fail('Open the pool first (step 1).');
+    venue = L.ammPrepare({ program: r.program, net, L: raw, payer: wallet, pool: prep.pool, lpMint: prep.lpMint, rent: () => 0, tokenProgram: tp }).venue;
+  } else if (l.venue === CPMM) venue = L.cpmmVenue({ net, L: raw, program: r.program, quoteMint });
   else { const nft = Keypair.generate(); signers.push(nft); venue = L.dammVenue({ net, L: raw, quoteMint, nftMint: nft.publicKey }); }
   const wsol = Keypair.generate(), pre = [...L.computeBudget()];
   if (l.quote === SOL) signers.push(wsol);
   let protocol;
   if (l.protocol) {
-    const chk = await checkProtocol({ read, program: l.protocol.program }), dest = l.protocol.destination;
+    const chk = await checkProtocol({ read, program: l.protocol.program }), dest = l.protocol.destination, lpMint = b58(venue.lpMint);
     if (!chk.frozen || chk.hash !== l.protocol.hash) fail('The protocol program is not frozen, or not of the pinned bytes: Finalize would fail. Refunds open at the deadline.');
     pre.push(M.createAta({ payer: wallet, owner: dest, mint: l.mint, tokenProgram: tp }));
     if (l.quote) pre.push(M.createAta({ payer: wallet, owner: dest, mint: r.usdc, tokenProgram: M.TOKEN }));
-    protocol = { programData: chk.programData || spare(), token: M.ataAddress(dest, l.mint, tp), quote: l.quote ? M.ataAddress(dest, r.usdc, M.TOKEN) : spare(), lp: l.lpMode ? M.ataAddress(dest, venue.lpMint.toBase58(), M.TOKEN) : spare() };
+    protocol = { programData: chk.programData || spare(), token: M.ataAddress(dest, l.mint, tp), quote: l.quote ? M.ataAddress(dest, r.usdc, M.TOKEN) : spare(), lp: l.lpMode && lpMint ? M.ataAddress(dest, lpMint, M.TOKEN) : spare() };
   }
   const ixs = [...pre, ...L.finalizePrelude({ program: r.program, L: raw, finalizer: wallet, wsol: wsol.publicKey, rent165: M.rent(165) }),
     L.finalize({ program: r.program, net, L: raw, finalizer: wallet, tokenProgram: tp, quoteSource: wsol.publicKey, venue, protocol })];
-  const size = txSize(ixs, wallet);
-  if (size > 1232) fail(`This Finalize is ${size} bytes, over the 1,232 a transaction can carry (it needs an address lookup table, which this site does not build yet): nothing is sent.`);
+  const size = txSize(ixs, wallet, alt);
+  if (size > 1232) fail(`This Finalize is ${size} bytes, over the 1,232 a transaction can carry: nothing is sent.`);
   return { ixs, signers, read: r, size };
 }
 
