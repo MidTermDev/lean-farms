@@ -325,6 +325,10 @@ put(fake, { sponsor: attacker, ...T });
   const agree = V.rpcReader(["n1", "n2"], nodes((u, ks) => honestNode(ks)));
   const f = await V.fundTx({ read: agree, pin, address: canonX, claim: apiView(canonX, X), contributor: me, receipt, amount: 10n ** 9n, now: NOW });
   check("two nodes that agree: built; the reader says who answered", f.ixs.length === 2 && agree.last.asked === 2 && agree.last.answered.length === 2);
+  { // a node that refuses more than ~15 accounts a request (publicnode): 26 accounts go as 10, 10 and 6 to each node
+    const sizes = [], strict = V.rpcReader(["n1", "n2"], async (u, opt) => { const ks = JSON.parse(opt.body).params[0]; sizes.push(ks.length); return ks.length > 15 ? { status: 403, json: async () => ({}) } : answer(ks.map(() => null)); }, { retryMs: 1 });
+    const keys = Array.from({ length: 26 }, (_, i) => addr(`k${i}`)), got = await strict(keys);
+    check("a read of 26 accounts goes to each node ten at a time (publicnode refuses more than about 15), and is whole", got.length === 26 && sizes.length === 6 && sizes.every((n) => n <= 10)); }
   { // the Clock sysvar read from two nodes a slot apart agrees; far apart, or any other account differing, does not
     const CK = "SysvarC1ock11111111111111111111111111111111", ck = (slot, t) => { const d = Buffer.alloc(40); d.writeBigUInt64LE(BigInt(slot), 0); d.writeBigInt64LE(BigInt(t), 32); return { owner: "Sysvar1111111111111111111111111111111111111", lamports: 1169280, executable: false, data: [d.toString("base64"), "base64"] }; };
     const clk = (dSlot, dT) => V.rpcReader(["n1", "n2"], async (u) => answer([ck(1000 + (u === "n2" ? dSlot : 0), 5000 + (u === "n2" ? dT : 0))]), { retryMs: 1 });

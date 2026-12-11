@@ -23,7 +23,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------------------------------------------------------------- the chain, read directly
 
+/** One node's accounts at `addresses`, asked ten at a time (publicnode refuses getMultipleAccounts of more than about
+ * fifteen with a 403: found 2026-12-11, reading Raydium's 26 fee tiers). */
 async function ask(url, addresses, fetchFn) {
+  const out = [];
+  for (let i = 0; i < addresses.length; i += ASK_MAX) out.push(...(await askSome(url, addresses.slice(i, i + ASK_MAX), fetchFn)));
+  return out;
+}
+const ASK_MAX = 10;
+async function askSome(url, addresses, fetchFn) {
   const r = await fetchFn(url, { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getMultipleAccounts', params: [addresses, { encoding: 'base64', commitment: 'confirmed' }] }) });
   const j = await r.json();
