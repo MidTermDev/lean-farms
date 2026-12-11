@@ -64,23 +64,23 @@ setProgram(h.w, LAUNCH.upgProto, { so: Buffer.from("a protocol still being writt
     l: { venue: LV.CPMM, announced: T - 3 * 86400, start: T - 86400, end: T + 2 * 86400 + 3600, deadline: T + 2 * 86400 + 4200, soft: 50n * SOLU, hard: 200n * SOLU, raised: 132_500_000_000n, poolBps: 9500, table: table(1_000_000_000n * E6, 50n) } }).launch;
   const tSeed = new TextEncoder().encode("tide"), tide = dest(tSeed, LAUNCH.upgProto);
   LAUNCH.tide = addLaunch(h.w, { program: LAUNCH.amm, name: "tidepool", token: { name: "Tidepool", symbol: "TIDE", decimals: 9 },
-    l: { venue: LV.AMM, announced: T - 3600, start: T + 20 * 3600, end: T + 4 * 86400, deadline: T + 4 * 86400 + 600, soft: 20n * SOLU, hard: 80n * SOLU, raised: 0n, poolBps: 8000, mintMode: 1, lpMode: 1, table: table(21_000_000n * SOLU, 0n, 100n, 8000),
+    l: { venue: LV.AMM, announced: T - 3600, start: T + 20 * 3600, end: T + 4 * 86400, deadline: T + 4 * 86400 + 600, soft: 20n * SOLU, hard: 80n * SOLU, raised: 0n, poolBps: 8000, mintMode: 1, lpToProtocol: true, table: table(21_000_000n * SOLU, 0n, 100n, 8000),
       protocol: { program: LAUNCH.upgProto, hash: "ab".repeat(32), ...tide } } }).launch;
   LAUNCH.kelp = addLaunch(h.w, { program: LAUNCH.damm, name: "kelp", token: { name: "Kelp", symbol: "KELP", decimals: 6 }, usdc: L.NETS.devnet.usdc, receipts: [{ contributor: me, amount: 2000n * USD }, ...others(311, 443_729_903n)],
     l: { venue: LV.DAMM, announced: T - 5 * 86400, start: T - 3 * 86400, end: T - 120, deadline: T + 480, soft: 25_000n * USD, hard: 100_000n * USD, raised: 140_000n * USD, poolBps: 9500, table: table(100_000_000n * E6, 80n) } }).launch;
   const eSeed = new TextEncoder().encode("treasury"), ember = dest(eSeed, LAUNCH.proto);
   LAUNCH.ember = addLaunch(h.w, { program: LAUNCH.cpmm, name: "ember", token: { name: "Ember", symbol: "EMBR", decimals: 6 }, receipts: [{ contributor: me, amount: 6n * SOLU }, ...others(20, 10n * SOLU)],
     l: { venue: LV.CPMM, state: L.FINALIZED, announced: T - 40 * 86400, start: T - 38 * 86400, end: T - 31 * 86400, deadline: T - 31 * 86400 + 600, soft: 100n * SOLU, hard: 300n * SOLU, raised: 360n * SOLU, used: 300n * SOLU, opened: T - 30 * 86400,
-      claimed: 150_000_000n * E6, teamClaimed: 3_000_000n * E6, paidBack: 30n * SOLU, open: 21, pool: addr("ember-pool"), poolBps: 7000, mintMode: 1, lpMode: 1, team: addr("ember-team"), table: table(1_000_000_000n * E6, 80n, 200n, 7000),
+      claimed: 150_000_000n * E6, teamClaimed: 3_000_000n * E6, paidBack: 30n * SOLU, open: 21, pool: addr("ember-pool"), lpDone: 1, lpKey: addr("ember-lp"), poolBps: 7000, mintMode: 1, lpToProtocol: true, team: addr("ember-team"), table: table(1_000_000_000n * E6, 80n, 200n, 7000),
       protocol: { program: LAUNCH.proto, hash: pd(protoSo), ...ember } } }).launch;
   LAUNCH.drift = addLaunch(h.w, { program: LAUNCH.amm, name: "driftwood", token: { name: "Driftwood", symbol: "DRFT", decimals: 6, spl: true }, receipts: [{ contributor: me, amount: 1_200_000_000n }, ...others(8, 1_387_500_000n)],
     l: { venue: LV.AMM, announced: T - 9 * 86400, start: T - 8 * 86400, end: T - 2 * 86400, deadline: T - 2 * 86400 + 600, soft: 40n * SOLU, hard: 120n * SOLU, raised: 12_300_000_000n, poolBps: 9500, table: table(10_000_000n * E6, 0n) } }).launch;
-  LAUNCH.lumen = addLaunch(main, { program: LAUNCH.main, name: "lumen", token: { name: "Lumen", symbol: "LUMEN", decimals: 6 },
+  LAUNCH.lumen = addLaunch(main, { program: LAUNCH.main, name: "lumen", net: L.NETS.mainnet, token: { name: "Lumen", symbol: "LUMEN", decimals: 6 },
     l: { venue: LV.CPMM, announced: T - 1800, start: T + 2 * 86400, end: T + 5 * 86400, deadline: T + 7 * 86400, soft: 500n * SOLU, hard: 2000n * SOLU, raised: 0n, poolBps: 9500, table: table(1_000_000_000n * E6, 100n) } }).launch;
   // a live launch handing a protocol the LP and the mint authority; a tiny one awaiting Finalize whose fee cuts fall
   // below the rent of an empty account (the devnet fee accounts are empty on this fake chain)
   LAUNCH.mosaic = addLaunch(h.w, { program: LAUNCH.cpmm, name: "mosaic", token: { name: "Mosaic", symbol: "MOS", decimals: 6 }, receipts: [{ contributor: me, amount: SOLU }],
-    l: { venue: LV.CPMM, announced: T - 3 * 86400, start: T - 3600, end: T + 86400, deadline: T + 87000, soft: 10n * SOLU, hard: 40n * SOLU, raised: 12n * SOLU, poolBps: 7500, mintMode: 1, lpMode: 1, table: table(100_000_000n * E6, 0n, 150n, 7500),
+    l: { venue: LV.CPMM, announced: T - 3 * 86400, start: T - 3600, end: T + 86400, deadline: T + 87000, soft: 10n * SOLU, hard: 40n * SOLU, raised: 12n * SOLU, poolBps: 7500, mintMode: 1, lpToProtocol: true, table: table(100_000_000n * E6, 0n, 150n, 7500),
       protocol: { program: LAUNCH.proto, hash: pd(protoSo), ...ember } } }).launch;
   LAUNCH.pebble = addLaunch(h.w, { program: LAUNCH.cpmm, name: "pebble", token: { name: "Pebble", symbol: "PBL", decimals: 6 },
     l: { venue: LV.CPMM, announced: T - 4 * 86400, start: T - 3 * 86400, end: T - 60, deadline: T + 540, soft: 10_000_000n, hard: 50_000_000n, raised: 20_000_000n, poolBps: 9500, table: table(1_000_000n * E6, 0n) } }).launch;
@@ -88,12 +88,30 @@ setProgram(h.w, LAUNCH.upgProto, { so: Buffer.from("a protocol still being writt
   // the devnet lookup table every Finalize is sent with: frozen, the builds' fixed addresses
   LAUNCH.reef = addLaunch(h.w, { program: LAUNCH.amm, name: "reef", token: { name: "Reef", symbol: "REEF", decimals: 6, spl: true }, receipts: [{ contributor: me, amount: 4n * SOLU }],
     l: { venue: LV.AMM, announced: T - 4 * 86400, start: T - 3 * 86400, end: T - 60, deadline: T + 540, soft: 20n * SOLU, hard: 60n * SOLU, raised: 44n * SOLU, poolBps: 9500, table: table(50_000_000n * E6, 0n) } }).launch;
-  Object.assign(LAUNCH, { reefPool: addr("reef-pool"), reefLp: addr("reef-lp-mint"), alt: addr("devnet-alt") });
+  Object.assign(LAUNCH, { reefPool: addr("reef-pool"), reefLp: addr("reef-lp-mint"), alt: addr("devnet-alt"), tier0: L.NETS.devnet.cpmmConfig, lock: L.NETS.devnet.lock });
   setAccount(h.w, LAUNCH.reefPool, { owner: L.NETS.devnet.amm, lamports: 2_672_640, data: Buffer.alloc(256) });
   setAccount(h.w, LAUNCH.reefLp, { owner: M.TOKEN, lamports: 1_461_600, data: Buffer.alloc(82) });
   setAccount(h.w, M.ataAddress(LV.authority(LAUNCH.reef, LAUNCH.amm)[0], LAUNCH.reefLp, M.TOKEN), { owner: M.TOKEN, lamports: 2_039_280, data: tokenAccountBytes({ mint: LAUNCH.reefLp, owner: LV.authority(LAUNCH.reef, LAUNCH.amm)[0], amount: 0n }) });
   { const keys = L.altAddresses(L.NETS.devnet), d = Buffer.alloc(56 + 32 * keys.length); d.writeUInt32LE(1, 0); d.writeBigUInt64LE(2n ** 64n - 1n, 4); keys.forEach((k, i) => d.set(k.toBytes(), 56 + 32 * i));
     setAccount(h.w, LAUNCH.alt, { owner: "AddressLookupTab1e1111111111111111111111111", lamports: 3_000_000, data: d }); }
+  // Raydium CPMM's fee tiers on both fake clusters (index 0 at 0.25%, a 1% one, and one closed to new pools)
+  const ammConfig = ({ index, fee, closed = 0 }) => { const d = Buffer.alloc(236); Buffer.from("daf42168cbcb2b6f", "hex").copy(d, 0); d[8] = 255; d[9] = closed; d.writeUInt16LE(index, 10); d.writeBigUInt64LE(BigInt(fee), 12); return d; };
+  for (const [w, net] of [[h.w, L.NETS.devnet], [main, L.NETS.mainnet]]) {
+    setAccount(w, net.cpmmConfig, { owner: net.cpmm, lamports: 2_533_440, data: ammConfig({ index: 0, fee: 2500 }) });
+    setAccount(w, addr(`cpmm-tier-1:${net.cpmm}`), { owner: net.cpmm, lamports: 2_533_440, data: ammConfig({ index: 1, fee: 10000 }) });
+    setAccount(w, addr(`cpmm-tier-closed:${net.cpmm}`), { owner: net.cpmm, lamports: 2_533_440, data: ammConfig({ index: 9, fee: 5000, closed: 1 }) });
+  }
+  // v5: a live DAMM v2 launch that stops at its maximum, with an anti-sniper fee and the dynamic fee, its LP locked with
+  // the fees to its launcher; a finalized CPMM launch whose LP is locked, and this wallet holds its fee key
+  LAUNCH.comet = addLaunch(h.w, { program: LAUNCH.damm, name: "comet", token: { name: "Comet", symbol: "CMT", decimals: 6 }, receipts: [{ contributor: me, amount: 3n * SOLU }, ...others(30, 1_000_000_000n)],
+    l: { venue: LV.DAMM, announced: T - 2 * 86400, start: T - 3600, end: T + 86400, deadline: T + 87000, soft: 20n * SOLU, hard: 40n * SOLU, raised: 33n * SOLU, poolBps: 9500, table: table(1_000_000_000n * E6, 0n),
+      terms: { fill: 1, cliff: 250_000_000n, periods: 10, period: 60n, reduction: 24_000_000n, collect: 1, dynamicFee: 1, ...L.dynamicFeeTerms(10_000_000n) } } }).launch;
+  LAUNCH.sparkKey = addr("spark-fee-key");
+  LAUNCH.spark = addLaunch(h.w, { program: LAUNCH.cpmm, name: "spark", token: { name: "Spark", symbol: "SPK", decimals: 6 }, receipts: [{ contributor: me, amount: 2n * SOLU }, ...others(12, 2n * SOLU)],
+    l: { venue: LV.CPMM, state: L.FINALIZED, announced: T - 9 * 86400, start: T - 8 * 86400, end: T - 5 * 86400, deadline: T - 3 * 86400, opened: T - 5 * 86400 + 600, soft: 10n * SOLU, hard: 30n * SOLU, raised: 26n * SOLU, used: 26n * SOLU,
+      pool: addr("spark-pool"), poolBps: 9500, lpDone: 1, lpKey: LAUNCH.sparkKey, table: table(10_000_000n * E6, 0n), terms: { lpDest: me } } }).launch;
+  setAccount(h.w, LAUNCH.sparkKey, { owner: M.TOKEN, lamports: 1_461_600, data: Buffer.alloc(82) });
+  setAccount(h.w, M.ataAddress(me, LAUNCH.sparkKey, M.TOKEN), { owner: M.TOKEN, lamports: 2_039_280, data: tokenAccountBytes({ mint: LAUNCH.sparkKey, owner: me, amount: 1n }) });
   // the wizard's token: Token-2022 "Nova", the wallet holds its whole supply and its mint authority
   LAUNCH.nova = addr("nova-mint");
   setAccount(h.w, LAUNCH.nova, { owner: M.TOKEN_2022, lamports: 2_500_000, data: namedMint({ name: "Nova", symbol: "NOVA", decimals: 6, supply: 500_000_000n * E6, mint: LAUNCH.nova, mintAuthority: me }) });

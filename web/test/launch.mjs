@@ -19,6 +19,11 @@ const T = Math.floor(Date.now() / 1000), SOLU = 1_000_000_000n;
 
 // ---- decoding: the page's view of a record as the program writes it ----
 const w = newWorld(), P = { amm: addr('l-amm'), cpmm: addr('l-cpmm'), damm: addr('l-damm') }, me = addr('me'), other = addr('someone');
+// Raydium CPMM's fee tiers on this chain: the build's config (index 0, 0.25%), a 1% one, one closed to new pools
+const ammConfig = ({ index, fee, closed = 0 }) => { const d = Buffer.alloc(236); Buffer.from('daf42168cbcb2b6f', 'hex').copy(d, 0); d[8] = 255; d[9] = closed; d.writeUInt16LE(index, 10); d.writeBigUInt64LE(BigInt(fee), 12); return d; };
+setAccount(w, L.NETS.devnet.cpmmConfig, { owner: L.NETS.devnet.cpmm, lamports: 1, data: ammConfig({ index: 0, fee: 2500 }) });
+setAccount(w, addr('tier-1'), { owner: L.NETS.devnet.cpmm, lamports: 1, data: ammConfig({ index: 1, fee: 10000 }) });
+setAccount(w, addr('tier-closed'), { owner: L.NETS.devnet.cpmm, lamports: 1, data: ammConfig({ index: 9, fee: 5000, closed: 1 }) });
 const read = async (keys) => keys.map((k) => { const a = w.accounts.get(k); return a ? { owner: a.owner, lamports: a.lamports, data: Uint8Array.from(a.data), executable: !!a.executable } : null; });
 const pin = LV.pinnedLaunches({ devnet: { amm: { program: P.amm }, cpmm: { program: P.cpmm }, damm: { program: P.damm } } }, 'devnet');
 const table = (s, team = 0n, proto = 0n, bps = 9500) => { const t = LV.solveTable(s, team, proto, bps); return [{ kind: 1, amount: t.presale }, { kind: 2, amount: t.pool }, ...(t.team ? [{ kind: 3, amount: t.team }] : []), ...(t.protocol ? [{ kind: 4, amount: t.protocol }] : [])]; };
@@ -117,13 +122,17 @@ setAccount(w, me, { owner: M.SYSTEM, lamports: 50n * SOLU });
   const LUT = 'AddressLookupTab1e1111111111111111111111111', table0 = (frozen, keys = L.altAddresses(L.NETS.devnet)) => { const d = Buffer.alloc(56 + 32 * keys.length); d.writeUInt32LE(1, 0); d.writeBigUInt64LE(2n ** 64n - 1n, 4); if (!frozen) { d[21] = 1; d.set(M.key(me), 22); } keys.forEach((k, i) => d.set(k.toBytes(), 56 + 32 * i)); return d; };
   setAccount(w, addr('alt'), { owner: LUT, lamports: 1, data: table0(true) }); setAccount(w, addr('alt-open'), { owner: LUT, lamports: 1, data: table0(false) }); setAccount(w, addr('alt-short'), { owner: LUT, lamports: 1, data: table0(true, L.altAddresses(L.NETS.devnet).slice(1)) });
   const alt = await LV.readAlt({ read, pin, address: addr('alt') });
-  check('the lookup table is taken only if frozen and exactly the builds\' fixed addresses (launch.js altOk); none pinned: said so', alt.state.addresses.length === 19 && await throws(() => LV.readAlt({ read, pin, address: addr('alt-open') }), /not frozen/)
+  check('the lookup table is taken only if frozen and exactly the builds\' fixed addresses (launch.js altOk); none pinned: said so', alt.state.addresses.length === 22 && await throws(() => LV.readAlt({ read, pin, address: addr('alt-open') }), /not frozen/)
     && await throws(() => LV.readAlt({ read, pin, address: addr('alt-short') }), /not frozen, or not exactly/) && await throws(() => LV.readAlt({ read, pin: { ...pin, alt: null } }), /no lookup table/));
   const fc = await LV.finalizeTx({ read, pin, address: mk('fc', P.cpmm, 2), wallet: me, alt }), fd = await LV.finalizeTx({ read, pin, address: mk('fd', P.damm, 3), wallet: me, alt });
   const last = (t) => t.ixs.at(-1);
-  check(`finalize on CPMM (${fc.size} bytes) and DAMM v2 (${fd.size} bytes) as v0 transactions with the table: the compute budget, the wSOL account, the lent lamports, one Finalize of the pinned program with launch.js's accounts (24 and 22)`,
-    prog(last(fc)) === P.cpmm && last(fc).data[0] === 4 && last(fc).keys.length === 24 && prog(last(fd)) === P.damm && last(fd).keys.length === 22 && last(fd).data.length === 34 && fc.size <= 1232 && fd.size <= 1232
-    && fc.signers.length === 1 && fd.signers.length === 2 && prog(fc.ixs[0]) === 'ComputeBudget111111111111111111111111111111');
+  const finIx = (t) => t.ixs.find((i) => prog(i) === P.cpmm && i.data[0] === 4);
+  check(`finalize on CPMM (${fc.size} bytes, then LockLp in the same transaction) and DAMM v2 (${fd.size} bytes) as v0 transactions with the table: the compute budget, the wSOL account, the lent lamports, one Finalize of the pinned program with launch.js's accounts (24, LockLp's 22; DAMM v2 25)`,
+    finIx(fc).keys.length === 24 && prog(last(fc)) === P.cpmm && last(fc).data[0] === 11 && last(fc).keys.length === 22 && prog(last(fd)) === P.damm && last(fd).keys.length === 25 && last(fd).data.length === 34 && fc.size <= 1232 && fd.size <= 1232
+    && fc.signers.length === 2 && fd.signers.length === 2 && !fc.later && prog(fc.ixs[0]) === 'ComputeBudget111111111111111111111111111111');
+  check('the LP is locked with its fee key to the launcher by default (CPMM: a fee key NFT signing LockLp; DAMM v2: the position NFT to the launcher\'s account)',
+    pk(last(fc).keys[13]) === LV.decode(w.accounts.get(pk(last(fc).keys[0])).data).launcher && last(fc).keys[17].isSigner
+    && pk(last(fd).keys[23]) === M.ataAddress(LV.decode(w.accounts.get(pk(last(fd).keys[0])).data).launcher, pk(last(fd).keys[13]), M.TOKEN_2022));
   check('finalize without the table is refused', await throws(() => LV.finalizeTx({ read, pin, address: mk('fn', P.cpmm, 2), wallet: me }), /lookup table/));
   // the Lean AMM: step 1 opens the pool; step 2 refuses until it is on chain, then builds
   const fa = mk('fa', P.amm, 1), prep = await LV.ammPrepareTx({ read, pin, address: fa, wallet: me });
@@ -133,18 +142,19 @@ setAccount(w, me, { owner: M.SYSTEM, lamports: 50n * SOLU });
   setAccount(w, prep.pool, { owner: L.NETS.devnet.amm, lamports: 1, data: Buffer.alloc(256) }); setAccount(w, prep.lpMint, { owner: M.TOKEN, lamports: 1, data: Buffer.alloc(82) });
   setAccount(w, M.ataAddress(auth, prep.lpMint, M.TOKEN), { owner: M.TOKEN, lamports: 1, data: tokenAccountBytes({ mint: prep.lpMint, owner: auth }) });
   const f2 = await LV.finalizeTx({ read, pin, address: fa, wallet: me, alt, prep: { pool: prep.pool, lpMint: prep.lpMint } });
-  check(`the Lean AMM, step 2 once the pool is there (${f2.size} bytes): Finalize of the pinned program naming that pool`, prog(last(f2)) === P.amm && last(f2).keys.length === 19 && pk(last(f2).keys[13]) === prep.pool && f2.size <= 1232);
+  check(`the Lean AMM, step 2 once the pool is there (${f2.size} bytes): Finalize of the pinned program naming that pool`, prog(last(f2)) === P.amm && last(f2).keys.length === 21 && pk(last(f2).keys[13]) === prep.pool && f2.size <= 1232);
   // with a protocol frozen and of the pinned bytes: its accounts; an upgradeable one: refused
   const so = Buffer.from('a protocol '.repeat(300)); setProgram(w, addr('proto'), { so, authority: null }); setProgram(w, addr('proto-upg'), { so, authority: other });
   const hash = M.hex(M.sha256(Buffer.concat([so, Buffer.alloc(300)]))), seed = new TextEncoder().encode('t'), [, bump] = M.findProgramAddress([seed], addr('proto'));
-  const withP = (name, pr) => mk(name, P.cpmm, 2, { poolBps: 8000, mintMode: 1, lpMode: 1, table: table(S, 0n, S / 10n, 8000), protocol: { program: pr, hash, seed, destBump: bump, destination: LV.destination(seed, bump, pr) } });
+  const withP = (name, pr) => mk(name, P.cpmm, 2, { poolBps: 8000, mintMode: 1, lpToProtocol: true, table: table(S, 0n, S / 10n, 8000), protocol: { program: pr, hash, seed, destBump: bump, destination: LV.destination(seed, bump, pr) } });
   const chk = await LV.checkProtocol({ read, program: addr('proto') }), chk2 = await LV.checkProtocol({ read, program: addr('proto-upg') });
   check('the protocol check reads the program as Finalize does: frozen or not, and the SHA-256 of its program data after the header (zeros and all)', chk.frozen && chk.hash === hash && !chk2.frozen && chk2.authority === other && (await LV.checkProtocol({ read, program: me })).problem);
   check('finalize of a launch whose protocol can still be upgraded is refused', await throws(() => LV.finalizeTx({ read, pin, address: withP('fu', addr('proto-upg')), wallet: me, alt }), /not frozen/));
   const fp = await LV.finalizeTx({ read, pin, address: withP('fp', addr('proto')), wallet: me, alt });
-  check(`finalize with a protocol on CPMM (LP and mint authority handed over) fits with the table: ${fp.size} bytes, 30 accounts`, fp.size <= 1232 && last(fp).keys.length === 30);
+  check(`finalize with a protocol on CPMM (the LP sent to it unlocked, the mint authority handed over) fits with the table: ${fp.size} bytes, 29 accounts${fp.later ? '; LockLp then in a second transaction' : ', LockLp in it'}`,
+    fp.size <= 1232 && finIx(fp).keys.length === 29 && (fp.later ? fp.later.ixs.at(-1).data[0] === 11 && LV.txSize(fp.later.ixs, me, alt) <= 1232 : last(fp).data[0] === 11));
   const at = LV.altTxs({ pin, wallet: me, recentSlot: 1000 });
-  check('making the table: create, fill with the 19 fixed addresses, freeze', at.txs.length === 3 && M.isKey(at.address) && at.txs.every((t) => t.length === 1));
+  check('making the table: create, fill with the 22 fixed addresses, freeze', at.txs.length === 3 && M.isKey(at.address) && at.txs.every((t) => t.length === 1));
   check('a pinned program not on chain is not used: the page says "not deployed yet"', (await LV.deployed({ read, pin: LV.pinnedLaunches({ devnet: { amm: { program: P.amm }, cpmm: { program: addr('not-deployed') } } }, 'devnet') })).programs.length === 0
     && (setProgram(w, P.amm, { so: Buffer.from('x') }), (await LV.deployed({ read, pin })).programs.map((p) => p.venue).join() === '1')); }
 { // the wizard's Announce
@@ -155,17 +165,25 @@ setAccount(w, me, { owner: M.SYSTEM, lamports: 50n * SOLU });
   check('the token step: the wallet holds the supply; its mint authority is to be revoked in the same transaction', tok.problems.length === 0 && tok.fixes.length === 1 && tok.fixes[0].kind === 0 && tok.name.name === 'Nova');
   check('the token step: another wallet that does not hold the supply or the authority is told so', (await LV.readToken({ read, mint, launcher: other })).problems.length === 2);
   const t0 = LV.solveTable(S2, S2 / 20n, 0n, 9500), now = Math.floor(Date.now() / 1000);
-  const terms = { quote: 0, start: now + 3600, end: now + 9 * 3600, soft: 10n * SOLU, hard: 50n * SOLU, bps: 9500, table: [[1, t0.presale], [2, t0.pool], [3, t0.team]], team: addr('team-wallet'), protocol: null };
+  const terms = { quote: 0, start: now + 3600, end: now + 9 * 3600, soft: 10n * SOLU, hard: 50n * SOLU, bps: 9500, table: [[1, t0.presale], [2, t0.pool], [3, t0.team]], team: addr('team-wallet'), protocol: null,
+    terms: { lpLock: 0, lpDest: me, config: L.NETS.devnet.cpmmConfig } };
   const a = await LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('new-launch'), mint, t: terms, now }), ai = a.ixs.at(-1);
-  check('announce: SetAuthority (revoke), the launch account (600 bytes), the vault, then Announce of the pinned CPMM build: 196 bytes, launch and launcher signing',
-    a.ixs.map(prog).join() === [M.TOKEN_2022, M.SYSTEM, M.ATA, P.cpmm].join() && ai.data.length === 196 && ai.data.readBigUInt64LE(18) === 10n * SOLU && pk(ai.keys[0]) === addr('new-launch') && ai.keys[0].isSigner && ai.keys[1].isSigner
+  check('announce: SetAuthority (revoke), the launch account (744 bytes), the vault, then Announce of the pinned CPMM build: 304 bytes, the pool and LP terms at 196, launch and launcher signing',
+    a.ixs.map(prog).join() === [M.TOKEN_2022, M.SYSTEM, M.ATA, P.cpmm].join() && ai.data.length === 304 && M.b58encode(ai.data.slice(240, 272)) === me && M.b58encode(ai.data.slice(272, 304)) === L.NETS.devnet.cpmmConfig && ai.data.readBigUInt64LE(18) === 10n * SOLU && pk(ai.keys[0]) === addr('new-launch') && ai.keys[0].isSigner && ai.keys[1].isSigner
     && pk(ai.keys[3]) === a.vault && a.ixs[0].data.join() === '6,0,0');
   check('announce refuses a window that opens before the notice, a table that is not the supply, a cap order upside down', await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x'), mint, t: { ...terms, start: now + 10 }, now }), /out of the program's rules/)
     && await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x'), mint, t: { ...terms, table: [[1, t0.presale], [2, t0.pool]] }, now }), /out of the program's rules/)
-    && await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x'), mint, t: { ...terms, soft: 60n * SOLU }, now }), /out of the program's rules/)); }
+    && await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x'), mint, t: { ...terms, soft: 60n * SOLU }, now }), /out of the program's rules/));
+  check('announce refuses pool and LP terms out of the rules (CPMM with the LP burned; locked with no destination), and a Raydium fee tier closed to new pools or not CPMM\'s',
+    await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x'), mint, t: { ...terms, terms: { lpLock: 2, config: L.NETS.devnet.cpmmConfig } }, now }), /pool and LP terms/)
+    && await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x'), mint, t: { ...terms, terms: { lpLock: 0, config: L.NETS.devnet.cpmmConfig } }, now }), /pool and LP terms/)
+    && await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x'), mint, t: { ...terms, terms: { ...terms.terms, config: addr('tier-closed') } }, now }), /fee tier/)
+    && await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x'), mint, t: { ...terms, terms: { ...terms.terms, config: me } }, now }), /fee tier/));
+  const tiers = await LV.cpmmTiers({ read, pin, addresses: [addr('tier-1'), addr('tier-closed'), L.NETS.devnet.cpmmConfig, me] });
+  check('the fee tiers read from the chain: only CPMM configs open to new pools, cheapest first', tiers.map((t) => `${t.index}:${t.fee}`).join() === '0:2500,1:10000'); }
 { // the red team's findings (2026-12-11)
   const now = Math.floor(Date.now() / 1000), mint = addr('nova'), S2 = 1_000_000n * 1_000_000n;
-  const terms = (t, extra = {}) => ({ quote: 0, start: now + 3600, end: now + 9 * 3600, soft: 10n * SOLU, hard: 50n * SOLU, bps: 9500, table: [[1, t.presale], [2, t.pool], ...(t.team ? [[3, t.team]] : []), ...(t.protocol ? [[4, t.protocol]] : [])], team: LV.NO_TEAM, protocol: null, burn: t.burn, ...extra });
+  const terms = (t, extra = {}) => ({ quote: 0, start: now + 3600, end: now + 9 * 3600, soft: 10n * SOLU, hard: 50n * SOLU, bps: 9500, table: [[1, t.presale], [2, t.pool], ...(t.team ? [[3, t.team]] : []), ...(t.protocol ? [[4, t.protocol]] : [])], team: LV.NO_TEAM, protocol: null, burn: t.burn, terms: { lpLock: 0, lpDest: me, config: L.NETS.devnet.cpmmConfig }, ...extra });
   // 4. team: no dust to a 0% team; the launcher is never the recipient; no team share: the System program's address
   let gapOk = true, n = 0;
   for (let i = 0; i < 3000 && gapOk; i++) { const S = 10_000n + BigInt(i) * 7_919n, t = LV.solveTable(S, 0n, 0n, 9500); if (t.burn) n++; gapOk = t.team === 0n && t.protocol === 0n && t.burn <= 1n && t.presale + t.pool === S - t.burn && t.pool === (t.presale * 9500n) / 10000n; }
@@ -178,11 +196,11 @@ setAccount(w, me, { owner: M.SYSTEM, lamports: 50n * SOLU });
   check('Announce of a supply that does not split: a Burn of one base unit from the launcher\'s account first, the team recipient the System program, the table the supply less that unit', prog(ag.ixs[0]) === M.TOKEN_2022 && ag.ixs[0].data[0] === 8 && ag.ixs[0].data[1] === 1
     && pk(ai.keys[7]) === M.SYSTEM && ai.data[46 + 9 * 2] === 0);
   check('Announce may name the launcher as the team recipient (lean-launch 7111bef: the account may repeat)', (await LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x2'), mint: m2, t: terms(tg, { team: me }), now })).ixs.at(-1).keys[7].pubkey.toBase58() === me);
-  check('the lookup table lists each fixed address once: 17 on mainnet (no USDC fee accounts), 19 on devnet', L.altAddresses(L.NETS.mainnet).length === 17 && L.altAddresses(L.NETS.devnet).length === 19);
+  check('the lookup table lists each fixed address once: 20 on mainnet (no USDC fee accounts), 22 on devnet (with Raydium\'s locking program, its authority, Metaplex)', L.altAddresses(L.NETS.mainnet).length === 20 && L.altAddresses(L.NETS.devnet).length === 22);
   const mainPin = LV.pinnedLaunches({ 'mainnet-beta': { cpmm: { program: P.cpmm } } }, 'mainnet-beta');
   check('mainnet takes SOL launches only: USDC is refused before anything is built', !LV.usdcOn('mainnet-beta') && LV.usdcOn('devnet') && await throws(() => LV.announceTx({ read, pin: mainPin, venue: 2, launcher: me, launch: addr('x3'), mint: m2, t: terms(tg, { quote: 1 }), now }), /SOL launches only/));
   const proto = addr('proto'), pseed = new TextEncoder().encode('p'), [, pb] = M.findProgramAddress([pseed], proto), ph = (await LV.checkProtocol({ read, program: proto })).hash, tpr = LV.solveTable(gapSupply, 0n, gapSupply / 10n, 8000);
-  const pt = (pr, hash = ph) => terms(tpr, { bps: 8000, protocol: { program: pr, hash, seed: pseed, destBump: pb, mintMode: 0, lpMode: 0 } });
+  const pt = (pr, hash = ph) => terms(tpr, { bps: 8000, protocol: { program: pr, hash, seed: pseed, destBump: pb, mintMode: 0 } });
   const ap = await LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x4'), mint: m2, t: pt(proto), now }), ak = ap.ixs.at(-1).keys.map((k) => k.pubkey.toBase58());
   check('Announce with a protocol names its program and program-data account last (as Announce now checks it); an upgradeable protocol, or other bytes, are refused before anything is built',
     ak.length === 10 && ak[8] === proto && ak[9] === (await LV.checkProtocol({ read, program: proto })).programData && !ap.ixs.some((i) => prog(i) === M.TOKEN_2022 && i.data[0] === 8)
@@ -227,6 +245,28 @@ setAccount(w, me, { owner: M.SYSTEM, lamports: 50n * SOLU });
   const answer = (list) => async () => ({ json: async () => ({ result: list.map((pubkey) => ({ pubkey })) }) }), fails = async () => { throw new Error('down'); };
   const f = (u) => (u === 'a' ? answer([open.launch])() : u === 'b' ? answer([open.launch, open.mint])() : fails());
   check('the scan takes the union of the nodes that answer, and fails only when none does', (await LV.scan(['a', 'b', 'c'], f, P.cpmm, [])).length === 2 && await throws(() => LV.scan(['c'], f, P.cpmm, []), /no node answered/)); }
+
+{ // v5: a launch that stops at its maximum; the LP's fee rights after Finalize; LockLp alone
+  const now = Math.floor(Date.now() / 1000);
+  const fl = addLaunch(w, { program: P.damm, name: 'full', token: { name: 'F', symbol: 'F', decimals: 6 }, receipts: [{ contributor: me, amount: 40n * SOLU }], launcher: me,
+    l: { ...base, venue: 3, start: now - 99, end: now + 9999, deadline: now + 19999, soft: 10n * SOLU, hard: 40n * SOLU, raised: 40n * SOLU, table: table(S), terms: { fill: 1 } } });
+  const Lf = LV.decode(w.accounts.get(fl.launch).data, fl.launch);
+  check('a launch that stops at its maximum and is full: phase finalize before its end, contributions refused in words; takes() caps what one would take',
+    LV.full(Lf) && LV.phase(Lf, now) === 'finalize' && await throws(() => LV.contributeTx({ read, pin, address: fl.launch, wallet: me, amount: SOLU, receipt: addr('r-full') }), /reached its maximum/)
+    && LV.takes({ ...Lf, raw: { ...Lf.raw, raised: 35n * SOLU } }, 9n * SOLU) === 5n * SOLU && LV.takes({ ...Lf, raw: { ...Lf.raw, terms: { ...Lf.raw.terms, fill: 0 }, raised: 35n * SOLU } }, 9n * SOLU) === 9n * SOLU);
+  const key = addr('fee-key'), fin = (name, extra) => addLaunch(w, { program: P.cpmm, name, token: { name, symbol: name, decimals: 6 }, launcher: me,
+    l: { ...base, venue: 2, state: L.FINALIZED, start: now - 9999, end: now - 999, deadline: now + 999, raised: 50n * SOLU, used: 50n * SOLU, pool: addr(`${name}-pool`), table: table(S), ...extra } });
+  const done = fin('locked-done', { lpDone: 1, lpKey: key });
+  setAccount(w, M.ataAddress(me, key, M.TOKEN), { owner: M.TOKEN, lamports: 1, data: tokenAccountBytes({ mint: key, owner: me, amount: 1n }) });
+  const rd = await LV.readLaunch({ read, pin, address: done.launch, wallet: me }), fr = await LV.feeRights({ read, pin, r: rd, wallet: me }), fo = await LV.feeRights({ read, pin, r: rd, wallet: other });
+  const ft = await LV.feesTx({ read, pin, address: done.launch, wallet: me }), lock = ft.ixs.at(-1);
+  check('after Finalize: the record names the fee key; the wallet that holds it is told so, another is not; claiming builds collect_cp_fees of Raydium\'s locking program signed by the holder',
+    fr.kind === 'feeKey' && fr.mint === key && fr.held && !fo.held && prog(lock) === L.NETS.devnet.lock && lock.keys[1].isSigner && pk(lock.keys[1]) === me && pk(lock.keys[2]) === M.ataAddress(me, key, M.TOKEN)
+    && await throws(() => LV.feesTx({ read, pin, address: done.launch, wallet: other }), /does not hold/));
+  const pending = fin('locked-pending', { lpDone: 0 });
+  const lk = await LV.lockLpTx({ read, pin, address: pending.launch, wallet: other });
+  check('a CPMM launch finalized without its LockLp: anyone can send it alone (the fee key a fresh keypair that signs); once done it is refused',
+    lk.ixs.at(-1).data[0] === 11 && lk.signers.length === 1 && pk(lk.ixs.at(-1).keys[1]) === other && await throws(() => LV.lockLpTx({ read, pin, address: done.launch, wallet: other }), /not waiting/)); }
 
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

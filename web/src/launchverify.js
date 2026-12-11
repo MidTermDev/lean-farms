@@ -31,8 +31,14 @@ export function view(raw) {
   const p = raw.protocol;
   return { ...raw, raw, key: b58(raw.key), mint: b58(raw.mint), vault: b58(raw.vault), quoteVault: b58(raw.quoteVault), launcher: b58(raw.launcher), team: b58(raw.team), pool: b58(raw.pool),
     announced: Number(raw.announced), start: Number(raw.start), end: Number(raw.end), deadline: Number(raw.deadline), opened: Number(raw.opened),
-    mintMode: p?.mintMode ?? 0, lpMode: p?.lpMode ?? 0, protocol: p ? { program: b58(p.program), hash: M.hex(p.hash), destination: b58(p.destination), seed: p.seed, destBump: p.destBump } : null };
+    mintMode: p?.mintMode ?? 0, protocol: p ? { program: b58(p.program), hash: M.hex(p.hash), destination: b58(p.destination), seed: p.seed, destBump: p.destBump } : null,
+    terms: { ...raw.terms, lpDest: b58(raw.terms.lpDest), config: b58(raw.terms.config) }, lpKey: b58(raw.lpKey),
+    // the LP goes to the pinned protocol (unlocked or with its fee rights)
+    lpToProtocol: !!(p && raw.terms.lpDest && b58(raw.terms.lpDest) === b58(p.destination)) };
 }
+/** Is a launch that stops at its hard cap full? What a contribution of `amount` would take. */
+export const full = (l) => L.full(l.raw);
+export const takes = (l, amount) => L.takes(l.raw, amount);
 export const decode = (data, address) => { const raw = L.decodeLaunch(data, address); return raw && view(raw); };
 export const phase = (l, now) => L.phase(l.raw, now);
 export const refundable = (l, now) => L.refundable(l.raw, now);
@@ -186,6 +192,7 @@ export async function contributeTx({ read, pin, address, wallet, amount, receipt
   const r = await readLaunch({ read, pin, address, wallet, receipts: existing ? [existing] : [] });
   await gate({ read, pin, program: r.program });
   compare(r, shown);
+  if (L.full(r.l.raw)) fail('This presale has reached its maximum and takes no more.');
   if (phase(r.l, r.now) !== 'open') fail('The presale window is not open on chain.');
   if (r.l.paidBack !== 0n) fail('This launch has paid something back: it takes no more contributions.');
   const amt = BigInt(amount);
@@ -301,8 +308,11 @@ export async function finalizeTx({ read, pin, address, wallet, alt, prep = null,
   if (l.venue === AMM) {
     if (!(await ammPrepared({ read, pin, r, prep }))) fail('Open the pool first (step 1).');
     venue = L.ammPrepare({ program: r.program, net, L: raw, payer: wallet, pool: prep.pool, lpMint: prep.lpMint, rent: () => 0, tokenProgram: tp }).venue;
-  } else if (l.venue === CPMM) venue = L.cpmmVenue({ net, L: raw, program: r.program, quoteMint });
-  else { const nft = Keypair.generate(); signers.push(nft); venue = L.dammVenue({ net, L: raw, quoteMint, nftMint: nft.publicKey }); }
+  } else if (l.venue === CPMM) {
+    venue = L.cpmmVenue({ net, L: raw, program: r.program, quoteMint });
+    const cfg = (await read([venue.keys[0][0].toBase58()]))[0];
+    if (!cpmmConfigOk(cfg, net)) fail('The launch\'s Raydium fee tier is not a CPMM config open to new pools now: Finalize would fail. Refunds open at the deadline.');
+  } else { const nft = Keypair.generate(); signers.push(nft); venue = L.dammVenue({ net, L: raw, quoteMint, nftMint: nft.publicKey }); }
   const wsol = Keypair.generate(), pre = [...L.computeBudget()];
   if (l.quote === SOL) signers.push(wsol);
   let protocol;
@@ -311,13 +321,65 @@ export async function finalizeTx({ read, pin, address, wallet, alt, prep = null,
     if (!chk.frozen || chk.hash !== l.protocol.hash) fail('The protocol program is not frozen, or not of the pinned bytes: Finalize would fail. Refunds open at the deadline.');
     pre.push(M.createAta({ payer: wallet, owner: dest, mint: l.mint, tokenProgram: tp }));
     if (l.quote) pre.push(M.createAta({ payer: wallet, owner: dest, mint: r.usdc, tokenProgram: M.TOKEN }));
-    protocol = { programData: chk.programData || spare(), token: M.ataAddress(dest, l.mint, tp), quote: l.quote ? M.ataAddress(dest, r.usdc, M.TOKEN) : spare(), lp: l.lpMode && lpMint ? M.ataAddress(dest, lpMint, M.TOKEN) : spare() };
+    void lpMint;
+    protocol = { programData: chk.programData || spare(), token: M.ataAddress(dest, l.mint, tp), quote: l.quote ? M.ataAddress(dest, r.usdc, M.TOKEN) : spare() };
   }
   const ixs = [...pre, ...L.finalizePrelude({ program: r.program, L: raw, finalizer: wallet, wsol: wsol.publicKey, rent165: M.rent(165) }),
     L.finalize({ program: r.program, net, L: raw, finalizer: wallet, tokenProgram: tp, quoteSource: wsol.publicKey, venue, protocol })];
+  // CPMM: LockLp in the same transaction, or (too large: with a protocol) in a second one right after
+  let later = null;
+  if (l.venue === CPMM) {
+    const nft = Keypair.generate(), lk = L.lockLp({ program: r.program, net, L: raw, payer: wallet, nftMint: nft.publicKey });
+    const lkSigners = l.terms.lpLock === 0 ? [nft] : [];
+    if (txSize([...ixs, ...lk.instructions], wallet, alt) <= 1232) { ixs.push(...lk.instructions); signers.push(...lkSigners); }
+    else later = { ixs: [...L.computeBudget(300000), ...lk.instructions], signers: lkSigners };
+  }
   const size = txSize(ixs, wallet, alt);
   if (size > 1232) fail(`This Finalize is ${size} bytes, over the 1,232 a transaction can carry: nothing is sent.`);
-  return { ixs, signers, read: r, size };
+  return { ixs, signers, read: r, size, later };
+}
+
+/** A CPMM AmmConfig as read: CPMM's, 236 bytes, its discriminator, open to new pools (what Finalize checks). */
+export const cpmmConfigOk = (a, net) => !!a && a.owner === String(net.cpmm) && a.data.length === 236 && M.hex(Uint8Array.from(a.data).slice(0, 8)) === 'daf42168cbcb2b6f' && a.data[9] === 0;
+/** A CPMM fee tier as read: { address, index, fee (the trade fee, of 10^6), open }. */
+export const cpmmTier = (address, a) => { const d = new DataView(Uint8Array.from(a.data).buffer); return { address, index: d.getUint16(10, true), fee: Number(d.getBigUint64(12, true)), open: a.data[9] === 0 }; };
+/** CPMM's fee tiers open to new pools among `addresses` (a scan of CPMM's 236-byte accounts), cheapest first. */
+export async function cpmmTiers({ read, pin, addresses }) {
+  const net = netKey(pin), got = await read(addresses);
+  return addresses.map((k, i) => (cpmmConfigOk(got[i], net) ? cpmmTier(k, got[i]) : null)).filter(Boolean).sort((a, b) => a.fee - b.fee || a.index - b.index);
+}
+
+/** CPMM, after a Finalize whose LockLp did not go (or went in a second transaction that failed): LockLp alone, by
+ * anyone (`wallet` pays the locking program's new accounts). → { ixs, signers, read }. */
+export async function lockLpTx({ read, pin, address, wallet, shown = null }) {
+  const r = await readLaunch({ read, pin, address, wallet });
+  await gate({ read, pin, program: r.program });
+  compare(r, shown);
+  if (r.l.venue !== CPMM || r.l.state !== L.FINALIZED || r.l.raw.lpDone !== 0) fail('On chain this launch\'s LP is not waiting to be locked or sent.');
+  const nft = Keypair.generate(), lk = L.lockLp({ program: r.program, net: netKey(pin), L: r.l.raw, payer: wallet, nftMint: nft.publicKey });
+  return { ixs: [...L.computeBudget(300000), ...lk.instructions], signers: r.l.terms.lpLock === 0 ? [nft] : [], read: r };
+}
+
+/** Who holds the LP's fee rights of a launched launch, as read: { kind: 'feeKey' | 'position' | 'lp' | null, mint,
+ * holder (the destination recorded at Announce), held (the connected wallet holds it) }. */
+export async function feeRights({ read, pin, r, wallet = null }) {
+  const l = r.l, mint = l.lpKey;
+  if (l.state !== L.FINALIZED || !mint || l.terms.lpLock === 2) return { kind: null };
+  const kind = l.venue === DAMM ? 'position' : l.terms.lpLock === 0 ? 'feeKey' : 'lp';
+  if (!wallet) return { kind, mint, holder: l.terms.lpDest, held: false };
+  const tp = kind === 'position' ? M.TOKEN_2022 : M.TOKEN, [a] = await read([M.ataAddress(wallet, mint, tp)]), t = tokenOf(a, tp);
+  return { kind, mint, holder: l.terms.lpDest, held: !!t && t.mint === mint && t.owner === wallet && t.amount > 0n };
+}
+/** The connected wallet claims the LP's share of the pool's fees: CPMM through Raydium's locking program (it holds the
+ * fee key), DAMM v2 from the position (it holds the NFT). → { ixs, kind, read }. */
+export async function feesTx({ read, pin, address, wallet }) {
+  const r = await readLaunch({ read, pin, address, wallet });
+  const f = await feeRights({ read, pin, r, wallet }), net = netKey(pin);
+  if (!f.kind || f.kind === 'lp') fail('This launch has no fee key or position to claim with: its LP was sent as tokens (claim from the venue) or burned.');
+  if (!f.held) fail('This wallet does not hold this launch\'s fee key or position NFT.');
+  const ixs = f.kind === 'feeKey' ? L.cpmmCollectFees({ net, L: r.l.raw, program: r.program, owner: wallet, feeKey: f.mint, tokenProgram: r.mint.tokenProgram })
+    : L.dammClaimFees({ net, L: r.l.raw, owner: wallet, nftMint: f.mint, tokenProgram: r.mint.tokenProgram });
+  return { ixs: [...L.computeBudget(400000), ...ixs], kind: f.kind, read: r };
 }
 
 /** A program as read: { loader, executable, frozen (upgradeable loader, no authority), authority, programData, bytes
@@ -410,7 +472,7 @@ export async function readToken({ read, mint, launcher, mintMode = 0 }) {
 }
 
 /** Announce: { ixs, launch, auth, vault, program, fixes }. `t`: { quote, start, end, soft, hard, bps, table, team,
- * protocol } as the wizard holds them; `launch`: a fresh keypair's address (it signs). Every term is checked here as
+ * protocol, terms } as the wizard holds them (`terms`: the pool and LP terms, launch.js encodeTerms); `launch`: a fresh keypair's address (it signs). Every term is checked here as
  * Announce checks it (launch.js `checkTerms`), against the mint as read now and the cluster's notice. */
 export async function announceTx({ read, pin, venue, launcher, launch, mint, t, now = Math.floor(Date.now() / 1000) }) {
   needPin(pin);
@@ -421,7 +483,9 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, t, 
   if (tok.problems.length) fail(`The token cannot be launched as it is: ${tok.problems.join('; ')}.`);
   const m = tok.mint, burnt = BigInt(t.burn || 0), code = L.checkTerms({ now: now + 30, notice: pin.notice, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps, table: t.table, supply: m.supply - burnt, protocol: t.protocol, protocolDataLen: t.protocol ? (await checkProtocol({ read, program: t.protocol.program })).size + 45 : undefined });
   if (code) fail(`The terms are out of the program's rules: ${L.ERRORS[code]}.`);
-  if (t.protocol?.lpMode && venue === DAMM) fail('The Meteora DAMM v2 build does not hand the position over yet.');
+  const pt = L.checkPoolTerms(venue, t.terms);
+  if (pt) fail(`The pool and LP terms are out of the program's rules: ${L.ERRORS[pt]}.`);
+  if (venue === CPMM && !cpmmConfigOk((await read([b58(t.terms.config)]))[0], netKey(pin))) fail('That Raydium fee tier is not a CPMM config open to new pools on this cluster.');
   if (!M.isKey(t.team) || !M.isKey(launch)) fail('not an address');
   if (burnt > 1n) fail('At most one base unit is burned to make the table exact.');
   const [auth] = authority(launch, prog.program), usdc = t.quote === USDC ? pin.usdc : null;
@@ -431,7 +495,7 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, t, 
   const ixs = [...(burnt ? [burn({ tokenProgram: m.tokenProgram, account: tok.ata, mint, owner: launcher, amount: burnt })] : []), ...fixes, M.createAccount({ from: launcher, to: launch, space: L.LAUNCH_SIZE, owner: prog.program }), M.createAta({ payer: launcher, owner: auth, mint, tokenProgram: m.tokenProgram }),
     ...(usdc ? [M.createAta({ payer: launcher, owner: auth, mint: usdc, tokenProgram: M.TOKEN })] : []),
     L.announce({ program: prog.program, quote: t.quote, launch, launcher, launcherToken: tok.ata, mint, tokenProgram: m.tokenProgram, team: t.team, usdc, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps,
-      table: t.table, protocol: p && { program: p.program, hash: Uint8Array.from(p.hash.match(/../g), (h) => parseInt(h, 16)), seed: p.seed, bump: p.destBump, mintMode: p.mintMode, lpMode: p.lpMode, programData: pc.programData } })];
+      table: t.table, terms: t.terms, protocol: p && { program: p.program, hash: Uint8Array.from(p.hash.match(/../g), (h) => parseInt(h, 16)), seed: p.seed, bump: p.destBump, mintMode: p.mintMode, programData: pc.programData } })];
   return { ixs, launch, auth, vault: M.ataAddress(auth, mint, m.tokenProgram), program: prog.program, fixes: tok.fixes };
 }
 

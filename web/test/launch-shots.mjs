@@ -71,11 +71,11 @@ for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["desktop", 
   await tab.click('#launch [data-net="devnet"]'); await tab.waitForTimeout(300); t = await text(tab);
   const heads2 = await tab.locator("#launch .sec > h2").allTextContents();
   check(`${tag}: on devnet the list groups the launches by phase in plain words (live now, starting soon, ready to launch, refunding, launched), each with its venue, currency and when`,
-    heads2.map((h) => h.replace(/\s+\d+$/, "")).join() === "Live now,Starting soon,Ready to launch,Refunding,Launched" && (await tab.locator("#launch .lcard").count()) === 8
+    heads2.map((h) => h.replace(/\s+\d+$/, "")).join() === "Live now,Starting soon,Ready to launch,Refunding,Launched" && (await tab.locator("#launch .lcard").count()) === 10
     && !missing(t, /Raydium/, /Meteora/, /USDC/, /Opens\s*in/, /Minimum not reached/), `${heads2.join()} ${await tab.locator("#launch .lcard").count()} ${missing(t, /Raydium/, /Meteora/, /USDC/, /Opens\s*in/, /Minimum not reached/)}`);
   check(`${tag}: the list: nothing past the screen's edge, no forbidden word, no console error`, (await wide(tab)).length === 0 && !FORBIDDEN.test(clean(t)) && errors.length === 0, `${await wide(tab)} ${FORBIDDEN.exec(clean(t))} ${errors.slice(0, 2)}`);
   check(`${tag}: the list: a launch that pins a protocol carries a red notice saying what the protocol gets (3 of them); the LP line says where the LP goes; programs carry what the page read (frozen, pinned build), not the backend's tier`,
-    (await tab.locator("#launch .lcard .lc-proto").count()) === 3 && /can withdraw the pool's liquidity/.test(t) && /can mint more tokens/.test(t) && /LP goes to a protocol/i.test(t) && /LP burned/i.test(t) && /✓ frozen code/i.test(t) && !/Listed, unproven/i.test(t));
+    (await tab.locator("#launch .lcard .lc-proto").count()) === 3 && /can withdraw the pool's liquidity/.test(t) && /can mint more tokens/.test(t) && /LP unlocked, to the protocol program/i.test(t) && /LP burned/i.test(t) && /liquidity locked/i.test(t) && /Stops at its maximum: first come, first served/.test(t) && /✓ frozen code/i.test(t) && !/Listed, unproven/i.test(t));
   await shot(tab, `launch-list-${tag}`);
   await tab.click('#launch [data-net="mainnet-beta"]'); await tab.waitForTimeout(300);
   check(`${tag}: the mainnet tab lists the mainnet launch only`, (await tab.locator("#launch .lcard").count()) === 1 && /Lumen/.test(await text(tab)));
@@ -149,7 +149,7 @@ for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["desktop", 
   // finalized, with a protocol
   await goLaunch(tab, LA.ember); t = await text(tab);
   check(`${tag}: a finalized launch with a protocol: frozen and of the pinned bytes (read now), its share, the mint authority and the LP handed over, the team's vesting, the wallet's claim`,
-    /Launched/.test(t) && /frozen and its bytes hash to the pinned SHA-256/.test(t) && /the mint authority/.test(t) && /Team vesting/.test(t) && (await tab.locator("[data-claim]").count()) === 1 && /handed to the protocol/.test(t));
+    /Launched/.test(t) && /frozen and its bytes hash to the pinned SHA-256/.test(t) && /the mint authority/.test(t) && /Team vesting/.test(t) && (await tab.locator("[data-claim]").count()) === 1 && /sent unlocked to/.test(t) && /LP mint/.test(t));
   await shot(tab, `launch-finalized-${tag}`);
   if (theme === "blue") {
     const n = await nSigned(tab);
@@ -174,6 +174,25 @@ for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["desktop", 
   { const m = missing(t, /Starting soon/i, /Opens\s*in/, /can still be upgraded/, /not the pinned ones/);
     check(`${tag}: an upcoming launch says when it opens, and that its pinned protocol can still be upgraded and is not of the pinned bytes (Finalize would refuse)`, !m, m); }
   await shot(tab, `launch-upcoming-${tag}`);
+  // v5: a launch that stops at its maximum, with an anti-sniper fee; a launched one whose fee key this wallet holds
+  await goLaunch(tab, LA.comet); t = await text(tab);
+  { const m = missing(t, /Stops at its maximum: first come, first served/, /It stops at 40 SOL/, /25% at the opening, falling to 1% over 10 min, plus a dynamic fee when the price moves fast; fees taken in SOL only/,
+      /Liquidity locked for ever; trading fees to the creator/, /only what fits under the maximum is taken/);
+    check(`${tag}: a launch that stops at its maximum, with an anti-sniper fee and the dynamic fee: said in words, its LP locked with the fees to its launcher`, !m, m); }
+  await tab.fill("#lAmount", "10"); await tab.waitForTimeout(300);
+  check(`${tag}: contributing past the maximum: only what fits (7 SOL) is said to be taken`, /Only 7 SOL fits under the maximum/.test(await text(tab)));
+  await shot(tab, `launch-stopmax-${tag}`);
+  await goLaunch(tab, LA.spark); t = await text(tab);
+  check(`${tag}: a launched CPMM launch whose fee key this wallet holds: its fee key shown, and Claim trading fees offered`, /Fee key NFT/.test(t) && /This wallet holds the launch's fee key/.test(t) && (await tab.locator("#lFees").count()) === 1);
+  if (theme === "blue") {
+    const n = await nSigned(tab);
+    await tab.click("#lFees"); await tab.waitForSelector("#txDialog[open]", { timeout: 20000 }); await tab.click("#txGo");
+    const tx = await signed(tab, n), i = tx.instructions.at(-1);
+    check(`${tag}: claiming builds Raydium's locking program's collect_cp_fees, signed by the fee key's holder, into its own accounts (made first)`,
+      i.programId.toBase58() === LA.lock && i.keys[1].pubkey.toBase58() === wallet && i.keys[1].isSigner && tx.instructions.filter((x) => x.programId.toBase58() === M.ATA).length === 2);
+    await tab.waitForTimeout(2500);
+  }
+  await shot(tab, `launch-fees-${tag}`);
   // mainnet
   await goLaunch(tab, LA.lumen, "mainnet-beta"); t = await text(tab);
   check(`${tag}: a mainnet launch says real funds and links to mainnet's explorer`, /Mainnet: real funds/.test(t) && !/test tokens/.test(t) && (await tab.locator('#launch a[href*="solscan.io/account"]').evaluateAll((as) => as.every((a) => !/cluster=/.test(a.href)))));
@@ -220,6 +239,7 @@ for (const vp of ["desktop", "mobile"]) {
   await tab.fill("#wSoft", "0.01"); await tab.fill("#wHard", "200"); await tab.waitForTimeout(700);
   check(`${vp}: wizard: a soft cap whose SOL fee cut is below the rent of an empty account is warned about`, /below the 0\.00089\d* SOL an empty account needs/.test(await text(tab)));
   await tab.fill("#wSoft", "50"); await tab.waitForTimeout(700);
+  check(`${vp}: wizard, presale: scaling everyone down above the maximum is the default; stopping at it (first come, first served) says bots can fill it`, (await tab.locator('[data-fill="0"][aria-pressed="true"]').count()) === 1 && /Bots can fill it in the first seconds/.test(await text(tab)));
   check(`${vp}: wizard, presale: the token's price at the minimum and the maximum`, /Token price at the minimum/.test(await text(tab)) && /Token price at the maximum/.test(await text(tab)));
   check(`${vp}: wizard, timing: presets, the notice, the last day to launch`, /The notice is at least/.test(await text(tab)) && /Last day to launch/.test(await text(tab)) && (await tab.locator('[data-open="earliest"][aria-pressed="true"]').count()) === 1 && (await tab.locator('[data-len="3"][aria-pressed="true"]').count()) === 1);
   { const s0 = await tab.inputValue("#wStart"), e0 = await tab.inputValue("#wEnd");
@@ -236,6 +256,18 @@ for (const vp of ["desktop", "mobile"]) {
   await tab.click("#wNext"); await tab.waitForTimeout(200);
   check(`${vp}: wizard, pool: Raydium is chosen by default and marked recommended`, (await tab.locator(`[data-venue="${LV.CPMM}"][aria-pressed="true"]`).count()) === 1 && /Recommended/i.test(await tab.locator(`[data-venue="${LV.CPMM}"]`).innerText()));
   await tab.click(`[data-venue="${LV.CPMM}"]`);
+  await tab.waitForSelector("[data-tier]", { timeout: 20000 });
+  check(`${vp}: wizard, pool: Raydium's fee tiers read from the chain, open ones only, 0.25% chosen; the LP locked for ever by default, its fees to the wallet`,
+    (await tab.locator("[data-tier]").allTextContents()).join() === "0.25%,1%" && (await tab.locator('[data-tier][aria-pressed="true"]').innerText()) === "0.25%"
+    && (await tab.locator('[data-lp="0"][aria-pressed="true"]').count()) === 1 && (await tab.locator('[data-lpto="me"][aria-pressed="true"]').count()) === 1 && /Raydium's fee key NFT, which collects the fees/.test(await text(tab)));
+  await tab.click('[data-lp="1"]'); await tab.waitForTimeout(300);
+  check(`${vp}: wizard, pool: an unlocked LP is said in red`, (await tab.locator("#wPanel .msg.bad").filter({ hasText: "can remove the pool's liquidity" }).count()) === 1);
+  await tab.click('[data-lp="0"]'); await tab.waitForTimeout(200);
+  await tab.click(`[data-venue="${LV.DAMM}"]`); await tab.waitForTimeout(300);
+  await tab.check("#wAnti"); await tab.waitForTimeout(300);
+  check(`${vp}: wizard, Meteora: the trading fee, an anti-sniper fee (start and minutes), the dynamic fee, fees in SOL only`, (await tab.locator("#wDFee").count()) === 1 && (await tab.locator("#wAStart").count()) === 1 && (await tab.locator("#wQOnly").isChecked()));
+  await tab.uncheck("#wAnti"); await tab.waitForTimeout(200);
+  await tab.click(`[data-venue="${LV.CPMM}"]`); await tab.waitForSelector("[data-tier]", { timeout: 20000 });
   await tab.fill("#wTeam", "5"); await tab.waitForTimeout(700);
   check(`${vp}: wizard: a team share needs a recipient other than the announcing wallet`, /Name the team's recipient/.test(await text(tab)));
   await tab.fill("#wTeamTo", wallet); await tab.waitForTimeout(700);
@@ -248,7 +280,7 @@ for (const vp of ["desktop", "mobile"]) {
   // step 4, check and launch
   await tab.click("#wNext"); await tab.check("#wAck"); await tab.waitForTimeout(300);
   t = await text(tab);
-  check(`${vp}: wizard, review: the launch in plain sentences (none of the money to the creator), and what will be disclosed on chain (currency, venue, caps, window, the table, the LP burned); every step complete`, /You receive none of the money raised/.test(t) && /Everything that goes on chain/.test(t) && /Table: contributors/.test(t) && /burned/.test(t) && /4 of 4 steps complete/.test(t) && !FORBIDDEN.test(clean(t)));
+  check(`${vp}: wizard, review: the launch in plain sentences (none of the money to the creator), and what will be disclosed on chain (currency, venue, caps, window, the table, the LP burned); every step complete`, /You receive none of the money raised/.test(t) && /Everything that goes on chain/.test(t) && /Table: contributors/.test(t) && /locked for ever, its fee rights sent/.test(t) && /you earn the locked liquidity's trading fees/.test(t) && /0\.25% trading fee/.test(t) && /4 of 4 steps complete/.test(t) && !FORBIDDEN.test(clean(t)));
   check(`${vp}: wizard: nothing past the screen's edge`, (await wide(tab)).length === 0, String(await wide(tab)));
   await shot(tab, `wizard-review-${vp}`);
   const n = await nSigned(tab);
@@ -258,8 +290,8 @@ for (const vp of ["desktop", "mobile"]) {
   const tx = await signed(tab, n), progs = tx.instructions.map((x) => x.programId.toBase58()), a = tx.instructions.at(-1);
   const sup = 500_000_000n * 1_000_000n, tb = LV.solveTable(sup, 0n, 0n, 9500), ann = progs.length - 1;
   const entry = (i) => [a.data[46 + 9 * i], a.data.readBigUInt64LE(47 + 9 * i)];
-  check(`${vp}: Announce: ${tb.burn ? "burn one base unit, " : ""}revoke the mint authority, make the launch account and the vault, then one Announce of the pinned CPMM build: 196 bytes, the caps, the table the supply, no team share and the System program as its recipient`,
-    progs.join() === [...(tb.burn ? [M.TOKEN_2022] : []), M.TOKEN_2022, M.SYSTEM, M.ATA, LA.cpmm].join() && a.data.length === 196 && a.data[0] === 0 && a.data.readBigUInt64LE(18) === 50_000_000_000n && a.data.readBigUInt64LE(26) === 200_000_000_000n
+  check(`${vp}: Announce: ${tb.burn ? "burn one base unit, " : ""}revoke the mint authority, make the launch account and the vault, then one Announce of the pinned CPMM build: 304 bytes, its LP locked with the fee key to the wallet at the 0.25% tier, the caps, the table the supply, no team share and the System program as its recipient`,
+    progs.join() === [...(tb.burn ? [M.TOKEN_2022] : []), M.TOKEN_2022, M.SYSTEM, M.ATA, LA.cpmm].join() && a.data.length === 304 && a.data[197] === 0 && new PublicKey(a.data.slice(240, 272)).toBase58() === wallet && new PublicKey(a.data.slice(272, 304)).toBase58() === LA.tier0 && a.data[0] === 0 && a.data.readBigUInt64LE(18) === 50_000_000_000n && a.data.readBigUInt64LE(26) === 200_000_000_000n
     && a.data.readBigUInt64LE(34) === 9500n && entry(0).join() === `1,${tb.presale}` && entry(1).join() === `2,${tb.pool}` && entry(2)[0] === 0 && tb.presale + tb.pool === sup - tb.burn && a.keys[7].pubkey.toBase58() === M.SYSTEM, progs.join());
   check(`${vp}: no console error in the wizard`, errors.length === 0, errors.slice(0, 3).join(" | "));
   await ctx.close();
