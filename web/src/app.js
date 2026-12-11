@@ -1183,7 +1183,9 @@ $("tExpiry").value = new Date(Date.now() + 30 * 86400000 - new Date().getTimezon
   }
   $("cluster").textContent = C.cluster;
   // with the reference farm on mainnet, "only read" would be untrue of its page: say what is so
-  if (cfg.farms?.["mainnet-beta"]?.program) $("betaNote").textContent = "Mainnet programs are only read by the directory; the reference farm's mainnet page moves real funds.";
+  if (cfg.farms?.["mainnet-beta"]?.program) $("betaNote").textContent = cfg.launches?.["mainnet-beta"]?.amm
+    ? "Mainnet programs are only read by the directory; the reference farm's and the launches' mainnet pages move real funds."
+    : "Mainnet programs are only read by the directory; the reference farm's mainnet page moves real funds.";
   loadInvited();
   route();
   setTimeout(async () => {

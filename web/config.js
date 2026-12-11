@@ -28,16 +28,19 @@ window.LPM = {
   // market: the pages build Announce, Contribute, Claim, Refund, Reclaim, TeamClaim and Finalize for these programs only.
   // `build`, `size`: the SHA-256 and length of the build's .so (lean-launch build/SHA256SUMS): F2, read by the pages; on
   // mainnet they build nothing for a program that is not frozen and of exactly these bytes (followed by zeros).
-  // devnet: the v3 deployment (lean-launch 1436381, devnet.json: --final, each dump equal to its build), and its frozen
-  // lookup table. mainnet: no build exists yet (its fee addresses are pending), so nothing is pinned and the pages say
-  // "not deployed yet" there and build nothing.
+  // mainnet: the deployment of 2026-12-11 (lean-launch 1937adc, DEPLOY.md §4.8: --final, each dump equal to its build)
+  // and its frozen lookup table. devnet: the v4 deployment (lean-launch e2bc2c4, devnet.json), the same program source.
   launches: {
-    "mainnet-beta": { amm: null, cpmm: null, damm: null, alt: null },
-    devnet: { amm: { program: "2hBNXjjw1A2WoL18oXvrNCxm7LvEAqZ9BR6fSS9nLLKg", build: "b309b63b95a5e816f460644b3d7be0c9fb274be66243a582b91ba990488a7a85", size: 64320 },
-      cpmm: { program: "BrshD1zxda84WwEufn99r9z4JqvEazM9ngfy4cJYTvWD", build: "5b005a5aca493305faf74505a99505fe8986de2428eae66c09bfd580ce5e1915", size: 66376 },
-      damm: { program: "GufiF1SkXDVYNboDWGXY2pkThueobWAc27AacM3SZBGd", build: "1b066081bb0706c794fc52b39b640db600f5700d497416ce126f623ead2cdcd5", size: 64888 },
+    "mainnet-beta": { amm: { program: "3n692FrkAEfVgvrX3e9tgFMnrQTu5o6Y44phakKVTbkG", build: "7ac182947e8949f1ea2f8f216127480bd618b69a1bc6ac9b2c81abdb2cdcb449", size: 58152 },
+      cpmm: { program: "AYfyDUMDZ6ByEF2YuneQUdmbvj6BX6cuyd2GJ15JG1Yt", build: "de5d2581a7b1816e5d5343da1327ebc21e0034670775fc2af6e1a46c6284af75", size: 60160 },
+      damm: { program: "3mYWY2kgxzKf2JuitQReA8i8hXXjfXAmY7JQDj5nchKx", build: "bc7c0a4f7aadc035fa6aae0e5ebbc8bd7ca1be933b02b151ee2b9914478df344", size: 58680 },
+      alt: "AJEm4911Hhezf2i7rL9jGZp4gGdG8nP2QdyWmhbfVXzX" },
+    devnet: { amm: { program: "9ZdUWupirbetjYc5FSsuLFE7xBsSc9LEwM1C3uFZGq8J", build: "ec6451da2aef7739b85e740a2b9fc3d2ca0863f66df8067c1afd0578557e352c", size: 64584 },
+      cpmm: { program: "6dBM48nuy4M5EbxDro9uXFePVKeywN2McmkV8K2z6abP", build: "c669b135eadc47e1beb1dbcda5dd4f8eef0ea173971512765f91c6e8d8c3b0da", size: 66592 },
+      damm: { program: "EFen8qeoojRCVpd8VVVK4cGkmTFEVt9TJJV8SG3TDAdg", build: "017b491b01199cebc39f7f1e0c073d0162161513875acee2ca43201ee79cf20c", size: 65144 },
       alt: "9T4ks5mBhimsvxxCbdUH2eNWRszN9zQW3o5qErxHHDmU" },
   },
+
   // Nodes the page asks directly (not through the backend's relay) before it builds a transaction or calls a vault
   // canonical. All are asked; at least `verifyMin` must answer and all that answer must give the same bytes. On
   // mainnet two is the least, whatever is written here. These are public endpoints that answer a browser today

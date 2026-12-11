@@ -1,4 +1,4 @@
-// Copied unchanged from lean-launch web/launch.js at commit 1436381 (2026-12-11, the v3 devnet deployment); the interface it implements is lean-launch web/INTERFACE.md at the same commit. Do not edit here: copy it again.
+// Copied unchanged from lean-launch web/launch.js at commit 1937adc (2026-12-11, the mainnet deployment and the v4 devnet deployment); the interface it implements is lean-launch web/INTERFACE.md at the same commit. Do not edit here: copy it again.
 // Lean Launch for a front end: the program's instructions, its two records, and every figure a page shows, as the
 // program computes them (LeanLaunch/Program.lean; web/INTERFACE.md says the same in prose). One dependency,
 // @solana/web3.js 1.x (PublicKey, TransactionInstruction). Amounts are BigInt in what the decoders return; builders
@@ -35,9 +35,9 @@ export const LEND = 1000000000n;
 export const NETS = {
   mainnet: {
     notice: 86400n, window: 172800n, usdc: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
-    // the fee: two addresses the owner controls (PLACEHOLDERS until he gives them: no mainnet build exists before);
+    // the fee: the two addresses the owner controls (scripts/keys.mjs MAINNET), treasury share and buyback share;
     // no USDC launches yet (turning them on: the two addresses' associated USDC accounts, and usdcLaunches true)
-    treasury: '8J8hBo1wnkVfCBqattyMrTesvQXfHjiK1BjExsmhxAf2', buyback: '8J8hBo1wnkVfCBqattyMrTesvQXfHjiK18ijd2bxqohh',
+    treasury: '5nz2dksxmDg2wwbbTEdQuYsn6KgwWmgMxog4xeYqC61F', buyback: '5PHS2HPbzMHQ5PVWMJMdABqhUNoZdKvLjqDfybHdySk8',
     treasuryUsdc: '11111111111111111111111111111111', buybackUsdc: '11111111111111111111111111111111', usdcLaunches: false,
     amm: 'BgUcdcjV71LtCFMa8cKqa2EitBgVVuSsffxC9cs57ptN', cpmm: 'CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C',
     cpmmConfig: 'D4FPEruKEHrG5TenZ2mpDGEfu1iUvTiqBxvpU8HLBvC2', cpmmAuth: 'GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL',
@@ -57,10 +57,10 @@ export const NETS = {
 /** The six program ids (the keypairs DEPLOY.md generated; deployed per DEPLOY.md). */
 export const PROGRAM_IDS = {
   mainnet: { amm: '3n692FrkAEfVgvrX3e9tgFMnrQTu5o6Y44phakKVTbkG', cpmm: 'AYfyDUMDZ6ByEF2YuneQUdmbvj6BX6cuyd2GJ15JG1Yt', damm: '3mYWY2kgxzKf2JuitQReA8i8hXXjfXAmY7JQDj5nchKx' },
-  devnet: { amm: '2hBNXjjw1A2WoL18oXvrNCxm7LvEAqZ9BR6fSS9nLLKg', cpmm: 'BrshD1zxda84WwEufn99r9z4JqvEazM9ngfy4cJYTvWD', damm: 'GufiF1SkXDVYNboDWGXY2pkThueobWAc27AacM3SZBGd' },
+  devnet: { amm: '9ZdUWupirbetjYc5FSsuLFE7xBsSc9LEwM1C3uFZGq8J', cpmm: '6dBM48nuy4M5EbxDro9uXFePVKeywN2McmkV8K2z6abP', damm: 'EFen8qeoojRCVpd8VVVK4cGkmTFEVt9TJJV8SG3TDAdg' },
 };
 /** The cluster's address lookup table of `altAddresses(net)`, made and frozen once (DEPLOY.md); null until then. */
-export const ALTS = { mainnet: null, devnet: '9T4ks5mBhimsvxxCbdUH2eNWRszN9zQW3o5qErxHHDmU' };
+export const ALTS = { mainnet: 'AJEm4911Hhezf2i7rL9jGZp4gGdG8nP2QdyWmhbfVXzX', devnet: '9T4ks5mBhimsvxxCbdUH2eNWRszN9zQW3o5qErxHHDmU' };
 
 /** The program's custom errors. */
 export const ERRORS = {
@@ -342,17 +342,16 @@ const SMIN = 4295048016n, SMAX = 79226673521066979257578248091n, TWO128 = 1n << 
 const ceilDiv = (a, b) => (a + b - 1n) / b;
 const amountA = (l, sp) => ceilDiv(l * (SMAX - sp), sp * SMAX);
 const amountB = (l, sp) => ceilDiv(l * (sp - SMIN), TWO128);
-/** The liquidity and Q64.64 square-root price that put `xa` tokens and `xb` quote in a whole-range position, leaving
- * as little as the integers allow (both u128). */
+/** The liquidity and Q64.64 square-root price of a whole-range position holding `xa` tokens and `xb` quote (both
+ * u128): the price at which its quote/token ratio is xb/xa (both ends of the range counted), by bisection, then the
+ * largest liquidity that fits both. */
 export function dammLiquidity(xa, xb) {
-  const two64 = 18446744073709551616, a = B(xa), b = B(xb);
-  const sp = BigInt(Math.floor(Math.sqrt(Number(b) / Number(a)) * two64));
-  const spf = Number(sp), smaxf = Number(SMAX), sminf = Number(SMIN);
-  const la = Number(a) * spf * smaxf / (smaxf - spf), lb = Number(b) * two64 * two64 / (spf - sminf);
-  let l = BigInt(Math.floor(Math.min(la, lb) * (1 - 1e-12)));
-  while (amountA(l, sp) > a || amountB(l, sp) > b) l -= l / 1000000000000n + 1n;
-  // then the highest price at which B (the quote) still fits: a SOL Finalize lets the venue leave at most 16 lamports
-  let lo = sp, hi = SMAX;
-  while (hi - lo > 1n) { const m = lo + (hi - lo) / 2n; if (amountB(l, m) <= b) lo = m; else hi = m; }
+  const a = B(xa), b = B(xb);
+  let lo = SMIN + 1n, hi = SMAX - 1n;
+  while (hi - lo > 1n) { const m = lo + (hi - lo) / 2n; if ((m - SMIN) * m * SMAX * a < b * (SMAX - m) * TWO128) lo = m; else hi = m; }
+  const la = a * lo * SMAX / (SMAX - lo), lb = b * TWO128 / (lo - SMIN);
+  let l = la < lb ? la : lb;
+  if (l >= TWO128) l = TWO128 - 1n;
+  while (amountA(l, lo) > a || amountB(l, lo) > b) l -= 1n + l / 1000000000000000n;
   return { liquidity: l, sqrtPrice: lo };
 }

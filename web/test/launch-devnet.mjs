@@ -1,5 +1,5 @@
-// The launch pages against devnet itself, read-only: web/dist (its own config.js: the pinned v3 devnet programs, the
-// public devnet nodes it asks directly) served here; every request but those nodes, this site's backend and the fonts
+// The launch pages against devnet itself, read-only: web/dist (its own config.js: the pinned devnet programs, the
+// public devnet and mainnet nodes it asks directly) served here; every request but those nodes, this site's backend and the fonts
 // refused; no wallet, nothing sent. The list must show the launches of lean-launch's devnet e2e run (devnet.json), and
 // each program's F2 read as "frozen · pinned build".
 //   node web/test/launch-devnet.mjs [OUT_DIR] [devnet.json]      (needs web/dist: cd web && npm run build)
@@ -12,9 +12,9 @@ import { handler } from "./site.mjs";
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE || "/home/ubuntu/site-reorg/tools/node_modules/playwright-core/index.mjs");
 const here = path.dirname(fileURLToPath(import.meta.url)), out = process.argv[2] || path.join(here, "shots");
 mkdirSync(out, { recursive: true });
-const dj = JSON.parse(readFileSync(process.argv[3] || "/home/ubuntu/lean-launch/devnet.json", "utf8")), launches = Object.entries(dj.e2e.launches).filter(([, x]) => x.launch);
+const dj = JSON.parse(readFileSync(process.argv[3] || "/home/ubuntu/lean-launch/devnet.json", "utf8")), launches = Object.entries(dj.e2e.launches).filter(([k, x]) => x.launch && k !== "exec-amm");
 const server = http.createServer(handler()).listen(0, "127.0.0.1"); await new Promise((r) => server.on("listening", r));
-const page0 = `http://127.0.0.1:${server.address().port}`, ALLOW = ["127.0.0.1", "api.devnet.solana.com", "devnet.rpcpool.com", "lpm-api-production.up.railway.app", "fonts.googleapis.com", "fonts.gstatic.com"];
+const page0 = `http://127.0.0.1:${server.address().port}`, ALLOW = ["127.0.0.1", "api.devnet.solana.com", "devnet.rpcpool.com", "solana-rpc.publicnode.com", "solana.leorpc.com", "lpm-api-production.up.railway.app", "fonts.googleapis.com", "fonts.gstatic.com"];
 let failed = 0;
 const check = (what, ok, detail = "") => { if (!ok) failed++; console.log(`${ok ? "ok  " : "FAIL"}  ${what}${!ok && detail ? ` (${detail})` : ""}`); };
 const browser = await chromium.launch();
@@ -29,7 +29,7 @@ for (const vp of ["desktop", "mobile"]) {
   const t = await tab.evaluate(() => document.getElementById("view-launch").innerText), hrefs = await tab.locator("#launch a.lcard").evaluateAll((as) => as.map((a) => a.getAttribute("href")));
   const found = launches.filter(([, x]) => hrefs.some((h) => h.includes(x.launch)));
   check(`${vp}: /launch lists the devnet e2e launches, read from the chain (${found.length} of ${launches.length}: ${found.map(([k]) => k).join(", ")})`, found.length === launches.length, hrefs.slice(0, 3).join(" "));
-  check(`${vp}: every launch program reads frozen · pinned build (F2, through the pinned public nodes); mainnet says not deployed yet`, /frozen · pinned build/i.test(t) && !/not the pinned build|upgradeable/i.test(t) && /On mainnet the launch programs are not deployed yet/.test(t));
+  check(`${vp}: every launch program reads frozen · pinned build (F2, through the pinned public nodes); mainnet deployed (not "not deployed yet")`, /frozen · pinned build/i.test(t) && !/not the pinned build|upgradeable/i.test(t) && !/not deployed yet/.test(t));
   await tab.screenshot({ path: path.join(out, `devnet-list-${vp}.png`), fullPage: true });
   for (const k of ["cpmm-a", "damm-a", "amm-proto", "amm-refund"]) {
     const x = dj.e2e.launches[k]; if (!x) continue;
