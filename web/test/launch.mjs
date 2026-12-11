@@ -202,8 +202,8 @@ setAccount(w, me, { owner: M.SYSTEM, lamports: 50n * SOLU });
   const proto = addr('proto'), pseed = new TextEncoder().encode('p'), [, pb] = M.findProgramAddress([pseed], proto), ph = (await LV.checkProtocol({ read, program: proto })).hash, tpr = LV.solveTable(gapSupply, 0n, gapSupply / 10n, 8000);
   const pt = (pr, hash = ph) => terms(tpr, { bps: 8000, protocol: { program: pr, hash, seed: pseed, destBump: pb, mintMode: 0 } });
   const ap = await LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x4'), mint: m2, t: pt(proto), now }), ak = ap.ixs.at(-1).keys.map((k) => k.pubkey.toBase58());
-  check('Announce with a protocol names its program and program-data account last (as Announce now checks it); an upgradeable protocol, or other bytes, are refused before anything is built',
-    ak.length === 10 && ak[8] === proto && ak[9] === (await LV.checkProtocol({ read, program: proto })).programData && !ap.ixs.some((i) => prog(i) === M.TOKEN_2022 && i.data[0] === 8)
+  check('Announce with a protocol names (on CPMM after the fee tier) its program and program-data account last (as Announce checks it); an upgradeable protocol, or other bytes, are refused before anything is built',
+    ak.length === 11 && ak[8] === L.NETS.devnet.cpmmConfig && ak[9] === proto && ak[10] === (await LV.checkProtocol({ read, program: proto })).programData && !ap.ixs.some((i) => prog(i) === M.TOKEN_2022 && i.data[0] === 8)
     && await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x5'), mint: m2, t: pt(addr('proto-upg')), now }), /must be frozen/)
     && await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x6'), mint: m2, t: pt(proto, 'ab'.repeat(32)), now }), /must be frozen and of the pinned bytes/));
   // 3. loader v2 and non-executable protocols are not taken

@@ -28,14 +28,17 @@ window.LPM = {
   // market: the pages build Announce, Contribute, Claim, Refund, Reclaim, TeamClaim and Finalize for these programs only.
   // `build`, `size`: the SHA-256 and length of the build's .so (lean-launch build/SHA256SUMS): F2, read by the pages; on
   // mainnet they build nothing for a program that is not frozen and of exactly these bytes (followed by zeros).
-  // devnet: the v5 deployment of 2026-12-11 (lean-launch v5: the pool and LP terms; --final, each dump equal to its
-  // build) and its frozen lookup table. mainnet: none yet. The v4 mainnet programs of 2026-12-11 (3n692Frk…, AYfyDUMD…,
-  // 3mYWY2kg…) take v4 launches only, which this site no longer builds; v5 is pinned here once deployed on mainnet.
+  // v5 (the pool and LP terms), deployed 2026-12-11 on both clusters (lean-launch DEPLOY.md §4.9 and devnet.json:
+  // --final, each dump equal to its build) with their frozen lookup tables. The v4 mainnet programs (3n692Frk…,
+  // AYfyDUMD…, 3mYWY2kg…) stay on chain unused: this site builds v5 launches only.
   launches: {
-    "mainnet-beta": {},
-    devnet: { amm: { program: "ANH4HVv4Y24vsAWkoGhzZF3exysbwoLzFifRC2rLkcYr", build: "f59dbc94c8cc8794094e4640b4550ddce97e5c9234e3ee3a815693e680786b93", size: 67872 },
-      cpmm: { program: "6oPwgKsPy19qjZUDnefax5a37NDX2PZDx2rc4auidEbi", build: "2a8199db9f27c7c0748ae1a6fe4a7f9b8b017d915bd63ddb16a625f2a8405f9c", size: 73296 },
-      damm: { program: "8uuutf6ixQ3Qu94jBJYhSq7Je5QjndoHPLcGuAAfuMzj", build: "798fcaec59565cda08bff856499acb0bd16d9b058882a868b120bf1c9ebae294", size: 70592 },
+    "mainnet-beta": { amm: { program: "FgaGBnR2mw3Yjqifmb78JXBpDXHH2FkxbCxutHBdx44N", build: "9b2d5ff0a40747543fd9380296e3cb45cded508f801785404eb10b2d1b8d17c0", size: 61504 },
+      cpmm: { program: "Hg6wmthzWZcsZAK2iq4kRSxYxVKLpyCgQGsfhbd3XLgd", build: "be58b16362b15034f0a4074f912dc78ea515f6b10da5941ce5bcb5a7f761f4cd", size: 66944 },
+      damm: { program: "C6ajA8V37cYSuDwxaiegExSAZ5CZNghs2ToXQwDLYFsj", build: "e3b35b3a75470bad4724b370adc174881e33608768071b57c24c6e1085ef3028", size: 64224 },
+      alt: "zUuxR62oX9oAEewDyX8ZgkwCcWsBt5o4hZR5Ch9BXqR" },
+    devnet: { amm: { program: "BWrehXKKiqkMo3hdeBRZG5Y6ycDyd6br5H6myBzftsdz", build: "ac2e621a4843436d7ad00ab425aa34920f7609a54e38a5ecd7c6b37ed70df169", size: 68064 },
+      cpmm: { program: "13uzgVZ3NRvEVkLjioR7aVtPSaQ6Gz5PFfGLc6K53bz", build: "98660f977b7efa73e5ef32f90ce4878a082d77e3ccf9fed4dd7dddb0570d029c", size: 73768 },
+      damm: { program: "MtzDSP86sqUBHzSFayUE23MG6PfgoGYYE2ZvgF9v5dK", build: "3ac3e9919a1332a0fbc4e9e6bad98574e91eaef79cc072d545582ba398d41014", size: 70784 },
       alt: "5au8bW9zybU2DE9W1t4BLMKcdypJirRWbcUrh6o2exkR" },
   },
 
