@@ -1,0 +1,315 @@
+// What the launch pages check for themselves, and every launch transaction they build (the site's model, verify.js
+// and farmverify.js): the launch programs are pinned per cluster in config.js (`launches`), never taken from the
+// backend; every account is read through the nodes the page asks directly (`rpcReader`: all asked, the answers must
+// agree); a launch must belong to a pinned program whose build calls the venue the launch names; its vault must be the
+// token account of the authority its own address derives; a receipt must be the program's, of this launch and of
+// this wallet; token accounts are the associated ones, derived here. What the page showed is only compared.
+import { Keypair, PublicKey, Transaction, TransactionInstruction } from '@solana/web3.js';
+import { Buffer } from 'buffer';
+import * as M from './market.js';
+import * as F from './farm.js';
+import * as L from './launch.js';
+import { mintOf } from './farmverify.js';
+
+const fail = (m) => { throw new Error(m); };
+export const CLOCK = 'SysvarC1ock11111111111111111111111111111111';
+const LOADER_UPG = 'BPFLoaderUpgradeab1e11111111111111111111111', LOADER_V2 = 'BPFLoader2111111111111111111111111111111111';
+const VENUE_KEYS = { amm: L.VENUE.amm, cpmm: L.VENUE.cpmm, damm: L.VENUE.damm };
+
+// ---------------------------------------------------------------- what the pages add to the program's module
+
+export const SOL = 0, USDC = 1, AMM = 1, CPMM = 2, DAMM = 3, PRESALE = 1, POOL = 2, TEAM = 3, PROTOCOL = 4;
+export const VENUES = { 1: 'Lean AMM', 2: 'Raydium CPMM', 3: 'Meteora DAMM v2' };
+export const MIN = { 0: L.MIN_SOL, 1: L.MIN_USDC };
+/** The builds' constants for a cluster ("mainnet-beta" or "devnet"): launch.js NETS, with the notice and window as numbers. */
+export const netOf = (c) => { const n = L.NETS[c === 'mainnet-beta' ? 'mainnet' : c]; return n ? { ...n, notice: Number(n.notice), window: Number(n.window) } : null; };
+const b58 = (k) => (k == null ? null : typeof k === 'string' ? k : k instanceof Uint8Array ? M.b58encode(k) : k.toBase58());
+/** A launch record as the pages show it: keys in base58, times as numbers, the protocol's hash in hex, the modes at
+ * the top; `raw` is launch.js's decoding (with its key), which the program's formulas and builders take. */
+export function view(raw) {
+  const p = raw.protocol;
+  return { ...raw, raw, key: b58(raw.key), mint: b58(raw.mint), vault: b58(raw.vault), quoteVault: b58(raw.quoteVault), launcher: b58(raw.launcher), team: b58(raw.team), pool: b58(raw.pool),
+    announced: Number(raw.announced), start: Number(raw.start), end: Number(raw.end), deadline: Number(raw.deadline), opened: Number(raw.opened),
+    mintMode: p?.mintMode ?? 0, lpMode: p?.lpMode ?? 0, protocol: p ? { program: b58(p.program), hash: M.hex(p.hash), destination: b58(p.destination), seed: p.seed, destBump: p.destBump } : null };
+}
+export const decode = (data, address) => { const raw = L.decodeLaunch(data, address); return raw && view(raw); };
+export const phase = (l, now) => L.phase(l.raw, now);
+export const refundable = (l, now) => L.refundable(l.raw, now);
+/** What a receipt of `amount` gets, if the launch had `raised` in (a what-if before the end): { tokens, back, total }. */
+export function shareOf(l, amount, raised = l.raw.raised) {
+  const r = BigInt(raised) === l.raw.raised ? l.raw : { ...l.raw, raised: BigInt(raised) };
+  return { ...L.shares(r, amount), total: L.usedOf(r) };
+}
+/** What Finalize does with the raise (a preview before it): { used, fee, treasury, buyback, pool, protocol }. */
+export function split(l) {
+  const used = L.usedOf(l.raw);
+  return { used, fee: L.fee(used), treasury: L.treasuryCut(used), buyback: L.buybackCut(used), pool: L.poolQuote(l.raw, used), protocol: L.protocolQuote(l.raw, used) };
+}
+export const vested = (l, now) => L.vested(l.raw, now);
+export const authority = (launch, program) => M.findProgramAddress([Uint8Array.from('auth', (c) => c.charCodeAt(0)), M.key(launch)], program);
+/** The protocol's destination as the program computes it at Announce: the program address of [seed, [bump]] under the
+ * protocol program, without the off-curve test (launch.js `destination` answers null where the curve test fails). */
+export const destination = (seed, bump, program) => M.b58encode(M.sha256(Uint8Array.from([...seed, bump, ...M.key(program), ...new TextEncoder().encode('ProgramDerivedAddress')])));
+/** The table's amounts for a supply, the team's and the protocol's tokens and the pool's share `bps`: the contributors'
+ * tokens are the most for which presale + ⌊presale·bps/10000⌋ fits, the pool's follow, and what does not divide (at
+ * most one base unit) goes to the team. → { presale, pool, team, protocol } or null if it cannot be made. */
+export function solveTable(supply, team, protocol, bps) {
+  const S = BigInt(supply), T = BigInt(team), P = BigInt(protocol), B = BigInt(bps), R = S - T - P;
+  if (R <= 0n || B <= 0n) return null;
+  let p = (R * 10000n) / (10000n + B);
+  while (p > 0n && p + (p * B) / 10000n > R) p--;
+  while (p + 1n + ((p + 1n) * B) / 10000n <= R) p++;
+  const pool = (p * B) / 10000n, left = R - p - pool;
+  return p > 0n && pool > 0n ? { presale: p, pool, team: T + left, protocol: P } : null;
+}
+/** SetAuthority of a mint (`kind` 0 mint tokens, 1 freeze account) to `to` (null: none), signed by its holder. */
+export const setAuthority = ({ tokenProgram, mint, holder, kind, to = null }) => ({ programId: tokenProgram, keys: [{ pubkey: mint, isSigner: false, isWritable: true }, { pubkey: holder, isSigner: true, isWritable: false }],
+  data: Uint8Array.from([6, kind, ...(to ? [1, ...M.key(to)] : [0])]) });
+
+// ---------------------------------------------------------------- the pins and the reads
+
+/** The launch programs pinned for a cluster (config.js `launches[cluster]`: { amm, cpmm, damm }, each { program,
+ * build } or null) → { cluster, programs: [{ program, venue, build }], usdc, notice, window }; programs empty: none
+ * deployed there. */
+export function pinnedLaunches(pins, cluster) {
+  const p = pins?.[cluster] || {};
+  const programs = Object.entries(VENUE_KEYS).map(([k, venue]) => (M.isKey(p[k]?.program) ? { program: p[k].program, venue, build: /^[0-9a-f]{64}$/.test(p[k].build || '') ? p[k].build : null } : null)).filter(Boolean);
+  return { ...(netOf(cluster) || {}), cluster, programs };
+}
+/** Every cluster with a pinned launch program, mainnet first. */
+export const launchClusters = (pins) => Object.keys(pins || {}).map((c) => pinnedLaunches(pins, c)).filter((k) => k.programs.length).sort((a, b) => (b.cluster === 'mainnet-beta') - (a.cluster === 'mainnet-beta'));
+const needPin = (pin) => (pin?.programs?.length ? pin : fail('no launch program is pinned for this cluster: nothing can be sent'));
+const tokenOf = (acc, tokenProgram) => (acc && acc.owner === tokenProgram ? F.decodeTokenAccount(acc.data) : null);
+/** The Clock sysvar's unix time (i64 at 32), or null. */
+export const clockTime = (acc) => (acc && acc.data.length >= 40 ? Number(new DataView(Uint8Array.from(acc.data).buffer).getBigInt64(32, true)) : null);
+
+/** A Token-2022 mint's own name and symbol (its token-metadata extension), or null: whatever its maker wrote. */
+export function selfName(data) {
+  const d = Uint8Array.from(data || []);
+  if (d.length <= 166 || d[165] !== 1) return null;
+  const v = new DataView(d.buffer), str = (o) => { const n = v.getUint32(o, true); return [new TextDecoder().decode(d.slice(o + 4, o + 4 + Math.min(n, 64))), o + 4 + n]; };
+  for (let o = 166; o + 4 <= d.length;) {
+    const type = v.getUint16(o, true), len = v.getUint16(o + 2, true);
+    if (type === 19 && len >= 72) { try { const [name, o2] = str(o + 68), [symbol] = str(o2); return { name: name.trim(), symbol: symbol.trim() }; } catch { return null; } }
+    if (!type) break;
+    o += 4 + len;
+  }
+  return null;
+}
+
+/** A launch as read directly: { address, program, venue, l (view), lamports, auth, now, mint, vault, quoteVault, wallet,
+ * receipts }. `wallet`: its associated accounts and its receipts among `receipts` (addresses from a scan or this
+ * browser's memory; only those that are, on chain, the program's receipts of this launch and this wallet are kept).
+ * `now`: the cluster's clock (the Clock sysvar), or this computer's if the sysvar was not read. */
+export async function readLaunch({ read, pin, address, wallet = null, receipts = [] }) {
+  needPin(pin);
+  if (!M.isKey(address)) fail('not an address');
+  const [la, ck] = await read([address, CLOCK]);
+  if (!la) fail('there is no account at this address');
+  const prog = pin.programs.find((p) => p.program === la.owner);
+  if (!prog) fail(`the account belongs to ${la.owner}, not to a launch program pinned for this cluster`);
+  const l = decode(la.data, address);
+  if (!l) fail('the account is not an announced launch of the pinned program');
+  if (l.venue !== prog.venue) fail('the launch names another venue than the build of its program calls');
+  const auth = M.createProgramAddress([Uint8Array.from('auth', (c) => c.charCodeAt(0)), M.key(address), [l.bump]], la.owner);
+  const keep = [...new Set(receipts.filter(M.isKey))], usdc = l.quote === USDC ? pin.usdc : null;
+  const [ma, va, qa, ...rest] = await read([l.mint, l.vault, l.quoteVault || M.SYSTEM, ...(wallet ? [wallet, ...keep] : [])]);
+  const mint = mintOf(l.mint, ma);
+  if (!mint.program) fail('the launch\'s mint is not a token mint');
+  const vault = tokenOf(va, mint.tokenProgram);
+  if (!vault || vault.owner !== auth || vault.mint !== l.mint) fail('the launch\'s vault is not a token account of the launch\'s authority for its mint');
+  let quoteVault = null;
+  if (usdc) { quoteVault = tokenOf(qa, M.TOKEN); if (!quoteVault || quoteVault.owner !== auth || quoteVault.mint !== usdc) fail('the launch\'s quote vault is not a USDC account of its authority'); }
+  let w = null, found = [];
+  if (wallet) {
+    const [wa, ...rs] = rest, tokenAta = M.ataAddress(wallet, l.mint, mint.tokenProgram), usdcAta = usdc ? M.ataAddress(wallet, usdc, M.TOKEN) : null;
+    const [ta, ua] = await read([tokenAta, usdcAta || M.SYSTEM]);
+    w = { lamports: wa ? BigInt(wa.lamports) : 0n, tokenAta, usdcAta, token: tokenOf(ta, mint.tokenProgram)?.amount ?? null, usdc: usdc ? tokenOf(ua, M.TOKEN)?.amount ?? null : null };
+    found = keep.map((k, i) => ({ address: k, a: rs[i] })).filter((x) => x.a && x.a.owner === la.owner).map((x) => ({ address: x.address, r: L.decodeReceipt(x.a.data), lamports: BigInt(x.a.lamports) }))
+      .filter((x) => x.r && x.r.launch.toBase58() === address && x.r.contributor.toBase58() === wallet);
+  }
+  const t = clockTime(ck);
+  return { address, program: la.owner, venue: prog.venue, build: prog.build, l, lamports: BigInt(la.lamports), auth, now: t ?? Math.floor(Date.now() / 1000), chainClock: t != null, mint, mintData: ma?.data, vault, quoteVault, usdc, wallet: w, receipts: found };
+}
+
+/** The terms the page showed, against the read: a difference builds nothing. */
+function compare(r, shown) {
+  if (!shown) return;
+  const d = [];
+  for (const k of ['mint', 'quote', 'venue', 'start', 'end', 'deadline', 'soft', 'hard', 'tPresale', 'tPool', 'tTeam', 'poolBps', 'team', 'launcher']) if (shown[k] !== undefined && String(shown[k]) !== String(r.l[k])) d.push(`${k}: the page showed ${shown[k]}, the chain has ${r.l[k]}`);
+  if (shown.protocol !== undefined && (shown.protocol?.program ?? null) !== (r.l.protocol?.program ?? null)) d.push('the protocol differs');
+  if (d.length) fail(`This launch is not what the page showed; nothing was sent. ${d.join('; ')}`);
+}
+const receiptOf = (r, receipt) => r.receipts.find((x) => x.address === receipt) || fail('That receipt is not, on chain, this wallet\'s receipt of this launch.');
+/** The wallet's own associated account, made if it is not there (the wallet pays its rent): never anyone else's. */
+const ownAta = (payer, owner, mint, tokenProgram, exists, what) => (exists ? [] : owner === payer ? [M.createAta({ payer, owner, mint, tokenProgram })]
+  : fail(`${what} goes to a token account of ${owner}, which has none. Only that wallet makes one from here (it pays that account's rent and owns it).`));
+const base = (r, wallet) => ({ program: r.program, L: r.l.raw, contributor: wallet, contributorUsdc: r.wallet?.usdcAta, usdc: r.usdc });
+
+/** Contribute `amount` (quote base units): into `existing` (the wallet's receipt) or a new receipt at `receipt` (a fresh
+ * keypair's address, which signs), made first. The window must be open by the cluster's clock. → { ixs, read }. */
+export async function contributeTx({ read, pin, address, wallet, amount, receipt = null, existing = null, shown = null }) {
+  const r = await readLaunch({ read, pin, address, wallet, receipts: existing ? [existing] : [] });
+  compare(r, shown);
+  if (phase(r.l, r.now) !== 'open') fail('The presale window is not open on chain.');
+  if (r.l.paidBack !== 0n) fail('This launch has paid something back: it takes no more contributions.');
+  const amt = BigInt(amount);
+  if (amt < MIN[r.l.quote]) fail(`One contribution is at least ${r.l.quote ? '1 USDC' : '0.01 SOL'}.`);
+  if (existing) receiptOf(r, existing); else if (!M.isKey(receipt)) fail('no receipt account');
+  if (r.l.quote === SOL ? r.wallet.lamports < amt + 10_000_000n : (r.wallet.usdc ?? 0n) < amt) fail(r.l.quote === SOL ? 'This wallet does not hold that much SOL (and a little for fees and the receipt\'s rent).' : 'This wallet\'s USDC account does not hold that much.');
+  const ix = L.contribute({ ...base(r, wallet), receipt: existing || receipt, amount: amt, newReceipt: !existing });
+  return { ixs: [...(existing ? [] : [M.createAccount({ from: wallet, to: receipt, space: L.RECEIPT_SIZE, owner: r.program })]), ix], read: r };
+}
+
+/** Claim of the wallet's `receipt` after Finalize: its tokens, and the quote above the hard cap. → { ixs, read, share }. */
+export async function claimTx({ read, pin, address, wallet, receipt, shown = null }) {
+  const r = await readLaunch({ read, pin, address, wallet, receipts: [receipt] });
+  compare(r, shown);
+  if (r.l.state !== L.FINALIZED) fail('On chain this launch is not finalized.');
+  const q = receiptOf(r, receipt), share = shareOf(r.l, q.r.amount), tp = r.mint.tokenProgram;
+  const pre = [...ownAta(wallet, wallet, r.l.mint, tp, r.wallet.token != null, 'The claim'), ...(r.usdc ? ownAta(wallet, wallet, r.usdc, M.TOKEN, r.wallet.usdc != null, 'The part above the hard cap') : [])];
+  return { ixs: [...pre, L.claim({ ...base(r, wallet), receipt, tokenAccount: r.wallet.tokenAta, tokenProgram: tp })], read: r, share };
+}
+
+/** Refund of the wallet's `receipt`: the whole amount, once the launch is refundable by the cluster's clock. */
+export async function refundTx({ read, pin, address, wallet, receipt, shown = null }) {
+  const r = await readLaunch({ read, pin, address, wallet, receipts: [receipt] });
+  compare(r, shown);
+  if (!refundable(r.l, r.now)) fail('On chain this launch cannot be refunded (yet).');
+  const q = receiptOf(r, receipt);
+  return { ixs: [...(r.usdc ? ownAta(wallet, wallet, r.usdc, M.TOKEN, r.wallet.usdc != null, 'The refund') : []), L.refund({ ...base(r, wallet), receipt })], read: r, amount: q.r.amount };
+}
+
+/** TeamClaim (anyone; it pays only the team recipient fixed at Announce). → { ixs, read, due }. */
+export async function teamClaimTx({ read, pin, address, wallet, shown = null }) {
+  const r = await readLaunch({ read, pin, address, wallet });
+  compare(r, shown);
+  if (r.l.state !== L.FINALIZED) fail('On chain this launch is not finalized.');
+  const due = vested(r.l, r.now).claimable;
+  if (due <= 0n) fail('Nothing has vested since the last team claim.');
+  const tp = r.mint.tokenProgram, to = M.ataAddress(r.l.team, r.l.mint, tp), [ta] = await read([to]);
+  return { ixs: [...ownAta(wallet, r.l.team, r.l.mint, tp, !!tokenOf(ta, tp), 'The team\'s tokens'), L.teamClaim({ program: r.program, L: r.l.raw, teamToken: to, tokenProgram: tp })], read: r, due };
+}
+
+/** Reclaim: the launcher takes the supply back, before the window opens or once the launch is refundable. */
+export async function reclaimTx({ read, pin, address, wallet, shown = null }) {
+  const r = await readLaunch({ read, pin, address, wallet });
+  compare(r, shown);
+  if (r.l.launcher !== wallet) fail('Only the launcher reclaims a launch\'s supply.');
+  if (r.l.state !== L.ANNOUNCED || !(r.now < r.l.start || refundable(r.l, r.now))) fail('On chain the supply cannot be reclaimed now.');
+  const tp = r.mint.tokenProgram;
+  return { ixs: [...ownAta(wallet, wallet, r.l.mint, tp, r.wallet.token != null, 'The supply'), L.reclaim({ program: r.program, L: r.l.raw, launcherToken: r.wallet.tokenAta, tokenProgram: tp })], read: r };
+}
+
+/** The size of a legacy transaction of `ixs` paid by `payer` (the network takes 1,232 bytes). */
+const toIx = (i) => (i instanceof TransactionInstruction ? i : new TransactionInstruction({ programId: new PublicKey(i.programId), keys: i.keys.map((k) => ({ ...k, pubkey: new PublicKey(k.pubkey) })), data: Buffer.from(i.data) }));
+export function txSize(ixs, payer) {
+  const m = new Transaction({ feePayer: new PublicKey(payer), recentBlockhash: M.SYSTEM }).add(...ixs.map(toIx)).compileMessage();
+  return m.serialize().length + 1 + 64 * m.header.numRequiredSignatures;
+}
+
+/** Finalize (anyone), on Raydium CPMM or Meteora DAMM v2 (launch.js's venue accounts), with the protocol's accounts
+ * when the launch pins one (its token and USDC accounts made first by the sender, who pays their rent). The sender lends
+ * the authority launch.js LEND lamports for the venue's rent and fee; what is not spent comes back in the same
+ * instruction. → { ixs, signers (keypairs), read, size }. */
+export async function finalizeTx({ read, pin, address, wallet, shown = null }) {
+  const r = await readLaunch({ read, pin, address, wallet });
+  compare(r, shown);
+  const l = r.l, raw = l.raw, net = L.NETS[pin.cluster === 'mainnet-beta' ? 'mainnet' : pin.cluster], tp = r.mint.tokenProgram;
+  if (phase(l, r.now) !== 'finalize') fail('On chain this launch cannot be finalized now.');
+  if (l.venue === AMM) fail('Finalize on the Lean AMM opens its pool first (OpenPool and the pool\'s accounts), which this site does not build yet: nothing is sent.');
+  if (r.wallet.lamports < L.LEND + 60_000_000n) fail(`Finalize lends the venue ${Number(L.LEND) / 1e9} SOL for its rent and pool fee (what is not spent comes back in the same instruction): this wallet needs about ${Number(L.LEND + 60_000_000n) / 1e9} SOL.`);
+  const quoteMint = l.quote ? r.usdc : M.NATIVE_MINT, signers = [], spare = () => Keypair.generate().publicKey.toBase58();
+  let venue;
+  if (l.venue === CPMM) venue = L.cpmmVenue({ net, L: raw, program: r.program, quoteMint });
+  else { const nft = Keypair.generate(); signers.push(nft); venue = L.dammVenue({ net, L: raw, quoteMint, nftMint: nft.publicKey }); }
+  const wsol = Keypair.generate(), pre = [...L.computeBudget()];
+  if (l.quote === SOL) signers.push(wsol);
+  let protocol;
+  if (l.protocol) {
+    const chk = await checkProtocol({ read, program: l.protocol.program }), dest = l.protocol.destination;
+    if (!chk.frozen || chk.hash !== l.protocol.hash) fail('The protocol program is not frozen, or not of the pinned bytes: Finalize would fail. Refunds open at the deadline.');
+    pre.push(M.createAta({ payer: wallet, owner: dest, mint: l.mint, tokenProgram: tp }));
+    if (l.quote) pre.push(M.createAta({ payer: wallet, owner: dest, mint: r.usdc, tokenProgram: M.TOKEN }));
+    protocol = { programData: chk.programData || spare(), token: M.ataAddress(dest, l.mint, tp), quote: l.quote ? M.ataAddress(dest, r.usdc, M.TOKEN) : spare(), lp: l.lpMode ? M.ataAddress(dest, venue.lpMint.toBase58(), M.TOKEN) : spare() };
+  }
+  const ixs = [...pre, ...L.finalizePrelude({ program: r.program, L: raw, finalizer: wallet, wsol: wsol.publicKey, rent165: M.rent(165) }),
+    L.finalize({ program: r.program, net, L: raw, finalizer: wallet, tokenProgram: tp, quoteSource: wsol.publicKey, venue, protocol })];
+  const size = txSize(ixs, wallet);
+  if (size > 1232) fail(`This Finalize is ${size} bytes, over the 1,232 a transaction can carry (it needs an address lookup table, which this site does not build yet): nothing is sent.`);
+  return { ixs, signers, read: r, size };
+}
+
+/** A program as the launch's Finalize will check it, read from the chain: { frozen, loader, authority, hash, size,
+ * problem }. `hash`: the SHA-256 of the bytes the program hashes (the program data after its 45-byte header,
+ * zeros and all; a loader-v2 program's whole data). */
+export async function checkProtocol({ read, program }) {
+  if (!M.isKey(program)) return { problem: 'not an address' };
+  const [p] = await read([program]);
+  if (!p) return { problem: 'there is no account at this address' };
+  if (p.owner === LOADER_V2) return { frozen: true, loader: 'v2', hash: M.hex(M.sha256(p.data)), size: p.data.length };
+  if (p.owner !== LOADER_UPG) return { problem: p.owner === 'LoaderV411111111111111111111111111111111111' ? 'a loader-v4 program: the launch program does not take one yet' : 'not a program of the upgradeable loader or of loader v2' };
+  const d = Uint8Array.from(p.data);
+  if (d.length < 36 || new DataView(d.buffer).getUint32(0, true) !== 2) return { problem: 'not a program account' };
+  const pd = M.b58encode(d.slice(4, 36)), [a] = await read([pd]);
+  const x = a && Uint8Array.from(a.data);
+  if (!x || a.owner !== LOADER_UPG || x.length < 45 || new DataView(x.buffer).getUint32(0, true) !== 3) return { problem: 'its program data account is not there' };
+  return { frozen: x[12] === 0, loader: 'upgradeable', programData: pd, authority: x[12] ? M.b58encode(x.slice(13, 45)) : null, hash: M.hex(M.sha256(x.slice(45))), size: x.length - 45 };
+}
+
+/** What the launcher's token step reads: the mint, and the launcher's associated account of it. → { mint, held, problems,
+ * fixes }: `fixes` are SetAuthority instructions the launcher's wallet can sign in the Announce transaction itself
+ * (it holds that authority); `problems` are what nothing on this page can fix. */
+export async function readToken({ read, mint, launcher, mintMode = 0 }) {
+  if (!M.isKey(mint)) return { problems: ['not an address'] };
+  const [ma] = await read([mint]), m = mintOf(mint, ma);
+  if (!m.program) return { problems: ['not a token mint on this cluster'] };
+  const ataAddr = launcher ? M.ataAddress(launcher, mint, m.tokenProgram) : null, [ta] = ataAddr ? await read([ataAddr]) : [null];
+  const held = ataAddr ? tokenOf(ta, m.tokenProgram)?.amount ?? 0n : null, problems = [], fixes = [];
+  const exts = m.program === '2022' ? m.extensions.filter((e) => e !== 'metadata pointer' && e !== 'token metadata') : [];
+  if (exts.length) problems.push(`its extensions (${exts.join(', ')}): the program takes metadata pointer and token metadata only`);
+  if (!launcher) return { mint: m, ata: null, held: null, problems: m.supply === 0n ? ['its supply is 0'] : [], fixes: [], name: selfName(ma?.data), unread: true };
+  if (m.freezeAuthority) { if (m.freezeAuthority === launcher) fixes.push({ kind: 1, to: null, what: 'revoke the freeze authority' }); else problems.push(`a freeze authority (${m.freezeAuthority}) that this wallet does not hold`); }
+  if (mintMode === 0 && m.mintAuthority) { if (m.mintAuthority === launcher) fixes.push({ kind: 0, to: null, what: 'revoke the mint authority (no one can ever make more)' }); else problems.push(`a mint authority (${m.mintAuthority}) that this wallet does not hold`); }
+  if (mintMode === 1 && m.mintAuthority !== launcher) problems.push('a protocol that receives the mint authority needs this wallet to hold it now (it moves to the launch\'s authority at Announce)');
+  if (mintMode === 1) fixes.push({ kind: 0, to: 'authority', what: 'move the mint authority to the launch\'s authority (handed to the protocol at Finalize)' });
+  if (m.supply === 0n) problems.push('its supply is 0');
+  if (launcher && held !== m.supply) problems.push(`this wallet's token account holds ${held} of the supply ${m.supply} base units: Announce moves the whole supply, so it must hold all of it`);
+  return { mint: m, ata: ataAddr, held, problems, fixes, name: selfName(ma?.data) };
+}
+
+/** Announce: { ixs, launch, auth, vault, program, fixes }. `t`: { quote, start, end, soft, hard, bps, table, team,
+ * protocol } as the wizard holds them; `launch`: a fresh keypair's address (it signs). Every term is checked here as
+ * Announce checks it (launch.js `checkTerms`), against the mint as read now and the cluster's notice. */
+export async function announceTx({ read, pin, venue, launcher, launch, mint, t, now = Math.floor(Date.now() / 1000) }) {
+  needPin(pin);
+  const prog = pin.programs.find((p) => p.venue === venue) || fail('no launch program is pinned for this venue on this cluster');
+  const tok = await readToken({ read, mint, launcher, mintMode: t.protocol?.mintMode || 0 });
+  if (tok.problems.length) fail(`The token cannot be launched as it is: ${tok.problems.join('; ')}.`);
+  const m = tok.mint, code = L.checkTerms({ now: now + 30, notice: pin.notice, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps, table: t.table, supply: m.supply, protocol: t.protocol });
+  if (code) fail(`The terms are out of the program's rules: ${L.ERRORS[code]}.`);
+  if (t.protocol?.lpMode && venue === DAMM) fail('The Meteora DAMM v2 build does not hand the position over yet.');
+  if (!M.isKey(t.team) || !M.isKey(launch)) fail('not an address');
+  const [auth] = authority(launch, prog.program), usdc = t.quote === USDC ? pin.usdc : null;
+  const fixes = tok.fixes.map((f) => setAuthority({ tokenProgram: m.tokenProgram, mint, holder: launcher, kind: f.kind, to: f.to === 'authority' ? auth : null }));
+  const p = t.protocol;
+  const ixs = [...fixes, M.createAccount({ from: launcher, to: launch, space: L.LAUNCH_SIZE, owner: prog.program }), M.createAta({ payer: launcher, owner: auth, mint, tokenProgram: m.tokenProgram }),
+    ...(usdc ? [M.createAta({ payer: launcher, owner: auth, mint: usdc, tokenProgram: M.TOKEN })] : []),
+    L.announce({ program: prog.program, quote: t.quote, launch, launcher, launcherToken: tok.ata, mint, tokenProgram: m.tokenProgram, team: t.team, usdc, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps,
+      table: t.table, protocol: p && { program: p.program, hash: Uint8Array.from(p.hash.match(/../g), (h) => parseInt(h, 16)), seed: p.seed, bump: p.destBump, mintMode: p.mintMode, lpMode: p.lpMode } })];
+  return { ixs, launch, auth, vault: M.ataAddress(auth, mint, m.tokenProgram), program: prog.program, fixes: tok.fixes };
+}
+
+/** Addresses of a program's accounts matching `filters`, asked of every node in `urls` (getProgramAccounts, no data):
+ * the union of those that answer. Only addresses come from here: every account is then read through `rpcReader`. */
+export async function scan(urls, fetchFn, program, filters) {
+  const got = await Promise.allSettled([...new Set(urls || [])].map(async (u) => {
+    const r = await fetchFn(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getProgramAccounts', params: [program, { encoding: 'base64', commitment: 'confirmed', dataSlice: { offset: 0, length: 0 }, filters }] }) });
+    const j = await r.json();
+    if (j.error || !Array.isArray(j.result)) throw new Error(j.error?.message || 'no answer');
+    return j.result.map((x) => x.pubkey);
+  }));
+  const ok = got.filter((g) => g.status === 'fulfilled');
+  if (!ok.length) fail(`no node answered the search (${got[0]?.reason?.message || 'no node'})`);
+  return [...new Set(ok.flatMap((g) => g.value))].filter(M.isKey);
+}

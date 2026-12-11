@@ -27,8 +27,11 @@ for (const [h, p, v, a] of OLD) {
 check("places on the front page are not routes: #read, #assumptions, #list, no hash, and anything else", ["read", "assumptions", "list", "", "nonsense", "p/", "farm/../x", "b/<script>", "farms"].every((h) => pathOfHash(h) === null)
   && ["read", "assumptions", "list"].every((h) => viewOfPath("/", h).join() === `dir,${h}`) && viewOfPath("/", "").join() === "dir," && viewOfPath("/farms/").join() === "farm," && viewOfPath("/bounties/").join() === "browse,");
 
+// the launches (added 2026-12-11): /launch, /launch/new[/<cluster>], /launch/<launch>[/<cluster>]
+const LAUNCHES = [["/launch", ""], ["/launch/", ""], ["/launch/new", "new"], ["/launch/new/mainnet-beta", "new/mainnet-beta"], [`/launch/${B}`, B], [`/launch/${B}/devnet`, `${B}/devnet`]];
+check("the launch pages are paths of their own view, with what follows /launch/ as the argument", LAUNCHES.every(([p, a]) => viewOfPath(p).join() === `launch,${a}`) && pathOfHash("launch") === null);
 // what each host answers (vercel.json): redirects, then the build's files, then the rewrites to the one page
-const index = path.join(dist, "index.html"), PATHS = ["/", ...new Set(OLD.map((o) => o[1]))];
+const index = path.join(dist, "index.html"), PATHS = ["/", ...new Set(OLD.map((o) => o[1])), "/launch", "/launch/new", `/launch/${B}/devnet`];
 for (const host of ["proofs.leanclient.app", "lean-proof-market.vercel.app"])
   check(`${host}: every page's path is the one page, the build's files are themselves, another path is not found, nothing redirects`,
     PATHS.every((p) => resolve(host, p)?.file === index) && ["app.js", "theme.js", "config.js", "logo.svg"].every((f) => resolve(host, `/${f}`)?.file === path.join(dist, f))

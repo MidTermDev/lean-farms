@@ -109,7 +109,7 @@ for (const [width, theme] of [[1440, "blue"], [390, "blue"], [390, "night"]]) {
       if (tab.url() !== `${SITE}${to}`) wrong.push(`${from} → ${tab.url()}`);
     }
     check("links with the old hash routes, to this address and to farms.leanclient.app, open the page at its path of proofs.leanclient.app", wrong.length === 0, wrong.join("; "));
-    check("the page is Lean Proofs: its title, its header, its tabs", /^Lean Proofs|· Lean Proofs$/.test(await tab.title()) && (await tab.locator(".brand").getAttribute("aria-label")) === "Lean Proofs" && (await tab.locator(".tabs a").allTextContents()).slice(0, 3).join() === "Directory,Farms,Bounties");
+    check("the page is Lean Proofs: its title, its header, its tabs", /^Lean Proofs|· Lean Proofs$/.test(await tab.title()) && (await tab.locator(".brand").getAttribute("aria-label")) === "Lean Proofs" && (await tab.locator(".tabs a").allTextContents()).slice(0, 4).join() === "Directory,Farms,Launch,Bounties");
   }
   await ctx.close();
 }

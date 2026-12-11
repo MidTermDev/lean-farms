@@ -81,7 +81,7 @@ for (const vp of ["desktop", "mobile"]) {
   await tab.goto(`${page0}/`); await tab.waitForTimeout(1500);
   const rowsText = await tab.locator("#dlist a.drow").allTextContents();
   check(`${vp}: the directory's first row is the pure farm; the upgradeable AMM follows; unproven rows are folded below`, /Reference farm/.test(rowsText[0] || "") && /Pure/i.test(rowsText[0]) && /Frozen/.test(rowsText[0]) && /Build match/.test(rowsText[0])
-    && /Lean AMM \(devnet\)/.test(rowsText[1] || "") && /Upgradeable/.test(rowsText[1]) && rowsText.length === 2 && !(await tab.locator("#dlistUnproven").isVisible()) && (await tab.locator("#dlistUnproven a.drow").count()) === 5);
+    && /Lean AMM \(devnet\)/.test(rowsText[1] || "") && /Upgradeable/.test(rowsText[1]) && rowsText.length === 2 && !(await tab.locator("#dlistUnproven").isVisible()) && (await tab.locator("#dlistUnproven a.drow").count()) === 10); // (five of them the demo's launch programs and protocol)
   const unproven = await tab.locator("#dlistUnproven a.drow").evaluateAll((els) => els.map((e) => e.textContent));
   check(`${vp}: every row leads with its address and marks its name self-described; a second program listed under the farm's name is another address in the unproven fold, not beside it`,
     rowsText.every((t) => /self-described|no name given/.test(t)) && rowsText[0].includes(farm.slice(0, 6)) && unproven.some((t) => /Reference farm/.test(t) && /Tokenz/.test(t) && /Listed, unproven/i.test(t)) && /names upgradeable code/.test(rowsText[0]));
@@ -328,7 +328,7 @@ for (const vp of ["desktop", "mobile"]) {
   await tab.click('footer a[href="/#read"]'); await tab.waitForTimeout(300); steps.push([await at(), await tab.locator("#view-dir").isVisible(), (await tab.evaluate(() => scrollY)) > 200]);
   check("the tabs and links change the path in place (Directory / Farms / Bounties, a bounty, back, forward, a place on the front page), with a title for each page",
     JSON.stringify(steps) === JSON.stringify([[`${page0}/farms`, true, "Farms · Lean Proofs"], [`${page0}/bounties/X`, true], [`${page0}/bounties`, true], [`${page0}/`, true], [`${page0}/farms`, true, true], [`${page0}/#read`, true, true]]), JSON.stringify(steps));
-  check("the header names Lean Proofs; the tabs are Directory, Farms, Bounties and the smaller ones", (await tab.locator(".brand").getAttribute("aria-label")) === "Lean Proofs" && (await tab.locator(".tabs a").allTextContents()).join() === "Directory,Farms,Bounties,Post,Mine,Checker,Treasury"
+  check("the header names Lean Proofs; the tabs are Directory, Farms, Bounties and the smaller ones", (await tab.locator(".brand").getAttribute("aria-label")) === "Lean Proofs" && (await tab.locator(".tabs a").allTextContents()).join() === "Directory,Farms,Launch,Bounties,Post,Mine,Checker,Treasury"
     && !/Lean Farms/.test(await tab.content()), `${await tab.locator(".tabs a").allTextContents()} ${/Lean Farms.{0,40}/.exec(await tab.content())}`);
   check("no console or CSP error on the old links, the two hosts and the moves", errors.length === 0, errors.slice(0, 3).join(" | "));
   await ctx.close();

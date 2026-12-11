@@ -4,6 +4,7 @@
 //   /farms, /farms/<farm>[/<cluster>], /farms/open[/<cluster>]
 //   /bounties, /bounties/<address>, /bounties/post, /bounties/mine
 //   /checker, /treasury
+//   /launch, /launch/new[/<cluster>], /launch/<launch>[/<cluster>]   the fair-presale launches (launchpage.js)
 // Until 2026-12-09 they were hash routes (#p/…, #farm/…, #b/…, #bounties, #post, #mine, #checker, #treasury), and
 // links to those were posted: `pathOfHash` gives the path each of them now is.
 
@@ -22,6 +23,7 @@ export function viewOfPath(pathname, hash = "") {
   const p = String(pathname || "/").replace(/\/+$/, "").slice(1), [head, ...rest] = p.split("/"), arg = rest.join("/");
   if (head === "p" && arg) return ["program", arg];
   if (head === "farms") return ["farm", arg];
+  if (head === "launch") return ["launch", arg];
   if (head === "bounties") return !arg ? ["browse", null] : arg === "post" || arg === "mine" ? [arg, null] : ["bounty", arg];
   if ((head === "checker" || head === "treasury") && !arg) return [head, null];
   return ["dir", ["read", "assumptions", "list"].includes(hash) ? hash : null];
@@ -29,4 +31,4 @@ export function viewOfPath(pathname, hash = "") {
 
 /** The pages' titles, by view. */
 export const TITLES = { dir: "Lean Proofs · a directory of Solana programs ranked by what is machine-checked about them", program: "Program · Lean Proofs", farm: "Farms · Lean Proofs",
-  browse: "Bounties · Lean Proofs", bounty: "Bounty · Lean Proofs", post: "Post a bounty · Lean Proofs", mine: "Your bounties and proofs · Lean Proofs", checker: "Checker · Lean Proofs", treasury: "Treasury · Lean Proofs" };
+  browse: "Bounties · Lean Proofs", bounty: "Bounty · Lean Proofs", post: "Post a bounty · Lean Proofs", mine: "Your bounties and proofs · Lean Proofs", checker: "Checker · Lean Proofs", treasury: "Treasury · Lean Proofs", launch: "Launches · Lean Proofs" };

@@ -9,9 +9,14 @@ import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { boot, seed, api, auth } from "./harness.mjs";
 import { readTar, checkPackage } from "../../web/src/pkg.js";
-import { ENV_HASH, addr, newWorld, setProgram, LOADER_V2 } from "./world.mjs";
+import { createHash } from "node:crypto";
+import { ENV_HASH, addr, newWorld, setProgram, setAccount, LOADER_V2 } from "./world.mjs";
 import { startFakeRpc } from "./fake-rpc.mjs";
-import { addFarm } from "./farmworld.mjs";
+import { addFarm, tokenAccountBytes } from "./farmworld.mjs";
+import { addLaunch, namedMint } from "./launchworld.mjs";
+import * as M from "../../web/src/market.js";
+import * as L from "../../web/src/launch.js";
+import * as LV from "../../web/src/launchverify.js";
 import * as site from "../../web/test/site.mjs";
 
 const PORT = Number(process.env.PORT || 18500);
@@ -39,10 +44,50 @@ FARMS.oldFarm = addFarm(h.w, { program: addr("old-farm-program"), name: "old", s
 FARMS.devFarm = addFarm(h.w, { program: h.farmProgram, name: "dev", stake: { mint: addr("test-stake-mint"), decimals: 6, mintAuthority: addr("faucet") }, reward: { mint: addr("test-reward-mint"), decimals: 6 },
   rate: 10000, start: 299_990_000, end: 305_000_000, total: 400_000_000n, positions: [{ owner: me, amount: 400_000_000n }] }).farm;
 Object.assign(h.w, { apply: true, market: h.market, configAddr: h.config });
+// fair-presale launches (lean-launch): the three devnet builds and a mainnet one, frozen; on devnet a live launch, an
+// upcoming one pinning an upgradeable protocol, an oversubscribed USDC one awaiting Finalize, a finalized one that
+// handed its protocol (frozen, of the pinned bytes) the mint authority and the LP, one refunding; on "mainnet" an
+// upcoming one. The test wallet has a receipt in four. A mint "Nova" whose whole supply it holds, for the wizard.
+export const LAUNCH = { amm: addr("launch-amm"), cpmm: addr("launch-cpmm"), damm: addr("launch-damm"), main: addr("mainnet-launch-cpmm"), proto: addr("ember-rebase"), upgProto: addr("tide-protocol") };
+for (const [k, w] of [["amm", h.w], ["cpmm", h.w], ["damm", h.w], ["main", main]]) setProgram(w, LAUNCH[k], { so: Buffer.from(`the lean_launch_${k} build `.repeat(500)), authority: null, slot: 300_100_000 });
+const protoSo = Buffer.from("an elastic-supply protocol in Lean ".repeat(200));
+setProgram(h.w, LAUNCH.proto, { so: protoSo, authority: null, slot: 300_050_000 });
+setProgram(h.w, LAUNCH.upgProto, { so: Buffer.from("a protocol still being written ".repeat(100)), authority: addr("tide-dev"), slot: 300_060_000 });
+{
+  const T = Math.floor(Date.now() / 1000), SOLU = 1_000_000_000n, USD = 1_000_000n, E6 = 1_000_000n;
+  const table = (supply, team, proto = 0n, bps = 9500) => { const t = LV.solveTable(supply, (supply * team) / 1000n, (supply * proto) / 1000n, bps); return [{ kind: 1, amount: t.presale }, { kind: 2, amount: t.pool }, ...(t.team ? [{ kind: 3, amount: t.team }] : []), ...(t.protocol ? [{ kind: 4, amount: t.protocol }] : [])]; };
+  const others = (n, each) => Array.from({ length: n }, (_, i) => ({ contributor: addr(`contributor-${i}`), amount: each }));
+  const pd = (so) => createHash("sha256").update(Buffer.concat([so, Buffer.alloc(300)])).digest("hex");
+  const dest = (seed, prog) => { const [, bump] = M.findProgramAddress([seed], prog); return { seed, destBump: bump, destination: LV.destination(seed, bump, prog) }; };
+  LAUNCH.orbit = addLaunch(h.w, { program: LAUNCH.cpmm, name: "orbit", token: { name: "Orbit", symbol: "ORB", decimals: 6 }, receipts: [{ contributor: me, amount: 2_500_000_000n }, ...others(46, 2_826_086_956n)],
+    l: { venue: LV.CPMM, announced: T - 3 * 86400, start: T - 86400, end: T + 2 * 86400 + 3600, deadline: T + 2 * 86400 + 4200, soft: 50n * SOLU, hard: 200n * SOLU, raised: 132_500_000_000n, poolBps: 9500, table: table(1_000_000_000n * E6, 50n) } }).launch;
+  const tSeed = new TextEncoder().encode("tide"), tide = dest(tSeed, LAUNCH.upgProto);
+  LAUNCH.tide = addLaunch(h.w, { program: LAUNCH.amm, name: "tidepool", token: { name: "Tidepool", symbol: "TIDE", decimals: 9 },
+    l: { venue: LV.AMM, announced: T - 3600, start: T + 20 * 3600, end: T + 4 * 86400, deadline: T + 4 * 86400 + 600, soft: 20n * SOLU, hard: 80n * SOLU, raised: 0n, poolBps: 8000, mintMode: 1, lpMode: 1, table: table(21_000_000n * SOLU, 0n, 100n, 8000),
+      protocol: { program: LAUNCH.upgProto, hash: "ab".repeat(32), ...tide } } }).launch;
+  LAUNCH.kelp = addLaunch(h.w, { program: LAUNCH.damm, name: "kelp", token: { name: "Kelp", symbol: "KELP", decimals: 6 }, usdc: L.NETS.devnet.usdc, receipts: [{ contributor: me, amount: 2000n * USD }, ...others(311, 443_729_903n)],
+    l: { venue: LV.DAMM, announced: T - 5 * 86400, start: T - 3 * 86400, end: T - 120, deadline: T + 480, soft: 25_000n * USD, hard: 100_000n * USD, raised: 140_000n * USD, poolBps: 9500, table: table(100_000_000n * E6, 80n) } }).launch;
+  const eSeed = new TextEncoder().encode("treasury"), ember = dest(eSeed, LAUNCH.proto);
+  LAUNCH.ember = addLaunch(h.w, { program: LAUNCH.cpmm, name: "ember", token: { name: "Ember", symbol: "EMBR", decimals: 6 }, receipts: [{ contributor: me, amount: 6n * SOLU }, ...others(20, 10n * SOLU)],
+    l: { venue: LV.CPMM, state: L.FINALIZED, announced: T - 40 * 86400, start: T - 38 * 86400, end: T - 31 * 86400, deadline: T - 31 * 86400 + 600, soft: 100n * SOLU, hard: 300n * SOLU, raised: 360n * SOLU, used: 300n * SOLU, opened: T - 30 * 86400,
+      claimed: 150_000_000n * E6, teamClaimed: 3_000_000n * E6, paidBack: 30n * SOLU, open: 21, pool: addr("ember-pool"), poolBps: 7000, mintMode: 1, lpMode: 1, team: addr("ember-team"), table: table(1_000_000_000n * E6, 80n, 200n, 7000),
+      protocol: { program: LAUNCH.proto, hash: pd(protoSo), ...ember } } }).launch;
+  LAUNCH.drift = addLaunch(h.w, { program: LAUNCH.amm, name: "driftwood", token: { name: "Driftwood", symbol: "DRFT", decimals: 6, spl: true }, receipts: [{ contributor: me, amount: 1_200_000_000n }, ...others(8, 1_387_500_000n)],
+    l: { venue: LV.AMM, announced: T - 9 * 86400, start: T - 8 * 86400, end: T - 2 * 86400, deadline: T - 2 * 86400 + 600, soft: 40n * SOLU, hard: 120n * SOLU, raised: 12_300_000_000n, poolBps: 9500, table: table(10_000_000n * E6, 0n) } }).launch;
+  LAUNCH.lumen = addLaunch(main, { program: LAUNCH.main, name: "lumen", token: { name: "Lumen", symbol: "LUMEN", decimals: 6 },
+    l: { venue: LV.CPMM, announced: T - 1800, start: T + 2 * 86400, end: T + 5 * 86400, deadline: T + 7 * 86400, soft: 500n * SOLU, hard: 2000n * SOLU, raised: 0n, poolBps: 9500, table: table(1_000_000_000n * E6, 100n) } }).launch;
+  // the wizard's token: Token-2022 "Nova", the wallet holds its whole supply and its mint authority
+  LAUNCH.nova = addr("nova-mint");
+  setAccount(h.w, LAUNCH.nova, { owner: M.TOKEN_2022, lamports: 2_500_000, data: namedMint({ name: "Nova", symbol: "NOVA", decimals: 6, supply: 500_000_000n * E6, mint: LAUNCH.nova, mintAuthority: me }) });
+  setAccount(h.w, M.ataAddress(me, LAUNCH.nova, M.TOKEN_2022), { owner: M.TOKEN_2022, lamports: 2_074_080, data: tokenAccountBytes({ mint: LAUNCH.nova, owner: me, amount: 500_000_000n * E6, token2022: true }) });
+  setAccount(h.w, me, { owner: M.SYSTEM, lamports: 25_000_000_000 });
+}
 await seed(h);
 for (const b of [{ address: h.farmProgram, cluster: "devnet", name: "Reference farm", url: "https://farms.leanclient.app/", description: "Stake one token, earn another. No owner, no parameters to change, no upgrade key." },
   { address: addr("amm-program"), cluster: "devnet", name: "Lean AMM (devnet)" }, { address: addr("counter-program"), cluster: "devnet", name: "Counter template" },
   { address: FARMS.main, cluster: "mainnet-beta", name: "Lean Proofs reference farm" },
+  { address: LAUNCH.cpmm, cluster: "devnet", name: "Lean Launch (CPMM)" }, { address: LAUNCH.amm, cluster: "devnet", name: "Lean Launch (Lean AMM)" }, { address: LAUNCH.damm, cluster: "devnet", name: "Lean Launch (DAMM v2)" },
+  { address: LAUNCH.proto, cluster: "devnet", name: "Ember rebase" }, { address: LAUNCH.main, cluster: "mainnet-beta", name: "Lean Launch (CPMM)" },
   { address: addr("mainnet-amm"), cluster: "mainnet-beta", name: "Lean AMM", url: "https://amm.leanclient.app/", description: "A constant-product pool written in Lean." }, { address: addr("old-program"), cluster: "mainnet-beta" }]) {
   const r = await api(h, "/api/programs", { method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": `203.0.113.${b.address.charCodeAt(1)}` }, body: JSON.stringify(b) });
   if (r.status !== 200) console.log("demo listing:", r.text);
@@ -72,11 +117,11 @@ http.createServer((req, res) => {
   const u = new URL(req.url, "http://x");
   // (the demo's one node stands in for the nodes asked directly; on "mainnet" its fake node, asked twice; the market,
   // config and mint and the farm programs are pinned as on the site)
-  if (u.pathname === "/config.js") return res.writeHead(200, { "Content-Type": "text/javascript" }).end(`window.LPM = { api: "${h.base}", cluster: "devnet", markets: { devnet: { program: "${h.market}", config: "${h.config}", mint: "${h.leanMint}" } }, farms: { devnet: { program: "${h.farmProgram}", superseded: ["${addr("old-farm-program")}"], token2022: true }, "mainnet-beta": { program: "${FARMS.main}", superseded: [], token2022: true } }, verify: { devnet: ["${h.base}/api/rpc"], "mainnet-beta": ["${mainRpc.url}/a", "${mainRpc.url}/b"] }, verifyMin: { devnet: 1 } };`);
+  if (u.pathname === "/config.js") return res.writeHead(200, { "Content-Type": "text/javascript" }).end(`window.LPM = { api: "${h.base}", cluster: "devnet", markets: { devnet: { program: "${h.market}", config: "${h.config}", mint: "${h.leanMint}" } }, farms: { devnet: { program: "${h.farmProgram}", superseded: ["${addr("old-farm-program")}"], token2022: true }, "mainnet-beta": { program: "${FARMS.main}", superseded: [], token2022: true } }, launches: { devnet: { amm: { program: "${LAUNCH.amm}" }, cpmm: { program: "${LAUNCH.cpmm}" }, damm: { program: "${LAUNCH.damm}" } }, "mainnet-beta": { cpmm: { program: "${LAUNCH.main}" } } }, verify: { devnet: ["${h.rpc.url}"], "mainnet-beta": ["${mainRpc.url}/a", "${mainRpc.url}/b"] }, verifyMin: { devnet: 1 } };`);
   const r = site.resolve("localhost", u.pathname); // the build's files, and vercel.json's rewrites of the pages' paths
   if (!r?.file) return res.writeHead(404).end("not found");
   res.writeHead(200, { "Content-Type": r.type }).end(readFileSync(r.file));
-}).listen(PORT + 1, "127.0.0.1", () => console.log(`demo: backend ${h.base}, page http://127.0.0.1:${PORT + 1} farms ${JSON.stringify(FARMS)}`));
+}).listen(PORT + 1, "127.0.0.1", () => console.log(`demo: backend ${h.base}, page http://127.0.0.1:${PORT + 1} farms ${JSON.stringify(FARMS)} launches ${JSON.stringify(LAUNCH)}`));
 // DEMO_UPGRADE=1: twenty seconds in, the devnet AMM is upgraded (its proof goes stale at the next reading)
 if (process.env.DEMO_UPGRADE) setTimeout(() => setProgram(h.w, addr("amm-program"), { so: Buffer.from("an upgraded AMM build ".repeat(80)), authority: addr("amm-upgrade-authority"), slot: 300_700_000 }), 20000);
 process.on("SIGTERM", () => { h.stop(); process.exit(0); });

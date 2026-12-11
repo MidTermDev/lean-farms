@@ -11,6 +11,7 @@ import * as V from "./verify.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "./pkg.js";
 import { farmPage } from "./farmpage.js";
 import * as FV from "./farmverify.js";
+import { launchPage } from "./launchpage.js";
 import { pathOfHash, viewOfPath, TITLES } from "./routes.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
@@ -183,14 +184,19 @@ function explain(e) {
     const n = parseInt(c[1], 16), why = FARM.explainError(n);
     return n === 1 ? "Refused with code 1: the token program found too few tokens in the account, or (the farm program's code 1) that vault is not this farm's." : why ? `The farm program refused it: ${why}.` : `Refused with code ${n} (the token program's, or a runtime check of the farm program).`;
   }
+  if (c && viewOf()[0] === "launch") { const n = parseInt(c[1], 16), why = LAUNCH.explainError(n); return why ? `The launch program refused it: ${why}.` : `Refused with code ${n} (a token program's, or the launch program's runtime check).`; }
   if (c && M.MARKET_ERRORS[parseInt(c[1], 16)]) return `The market refused it: ${M.MARKET_ERRORS[parseInt(c[1], 16)]}.`;
   if (/insufficient (funds|lamports)/i.test(m)) return "Not enough SOL in the wallet.";
   return m.slice(0, 300);
 }
-/** Signs (the wallet, plus `extra` keypairs), sends through the relay and waits for confirmation: the signature. */
-async function send(label, ixs, extra = [], cluster = null) {
+/** Signs (the wallet, plus `extra` keypairs), sends and waits for confirmation: the signature. Through the backend's
+ * relay, or with `direct` through the first node config.js names for the cluster (the relay passes on the market's and
+ * the farm's transactions only; a launch's go to the node directly). */
+const directs = new Map();
+const directOn = (c) => { if (!directs.has(c)) directs.set(c, new Connection((cfg.verify?.[c] || [])[0] || API + rpcPath(c), "confirmed")); return directs.get(c); };
+async function send(label, ixs, extra = [], cluster = null, direct = false) {
   if (!user) { askWallet(); throw new Error("connect a wallet first"); }
-  const connection = connectionOn(cluster), on = cluster || C.cluster; // (the cluster this transaction is for)
+  const on = cluster || C.cluster, connection = direct ? directOn(on) : connectionOn(cluster); // (the cluster this transaction is for)
   const busy = toast(label, "Waiting for your wallet to sign", "busy", null, true);
   try {
     const { blockhash } = await connection.getLatestBlockhash("confirmed");
@@ -839,6 +845,8 @@ const slotStrip = (p) => `<span class="slots">${Object.entries(p.slots || {}).ma
 const isRefFarm = (p) => !!p.address && cfg.farms?.[p.cluster]?.program === p.address; // (config.js's pin, not the backend's word)
 /** …or an earlier program of the reference farm, which the one in force superseded? */
 const isOldFarm = (p) => !!p.address && (cfg.farms?.[p.cluster]?.superseded || []).includes(p.address);
+/** Is this row one of the pinned launch programs (config.js `launches`)? → its venue's name, or null. A label, not evidence. */
+const launchVenue = (p) => { const k = Object.entries(cfg.launches?.[p.cluster] || {}).find(([, v]) => v?.program === p.address); return k ? { amm: "Lean AMM", cpmm: "Raydium CPMM", damm: "Meteora DAMM v2" }[k[0]] : null; };
 const escrowText = (p) => [BigInt(p.escrow?.sol || 0) ? `${fmt(p.escrow.sol, "sol", 2)} SOL` : "", BigInt(p.escrow?.lean || 0) ? `${fmt(p.escrow.lean, "lean", 0)} $LEAN` : ""].filter(Boolean).join(" · ");
 
 async function loadDir(force = false) {
@@ -850,7 +858,7 @@ async function loadDir(force = false) {
 function dirRow(p) {
   const [fc, fw] = frozenFact(p.facts), [bc, bw] = buildFact(p), n = p.counts?.slots ?? 0, custom = (p.counts?.bytecode ?? 0) + (p.counts?.source ?? 0) + (p.counts?.model ?? 0) - n;
   return `<a class="drow" href="${progHref(p)}">
-    <div class="title"><b class="mono">${mid(p.address)}</b><div class="meta">${selfName(p)}${clusterChips(p.cluster)}${isRefFarm(p) ? '<span class="chip" title="The Lean Proofs reference farm: under review">reference farm · under review</span>' : ""}${isOldFarm(p) ? '<span class="chip" title="An earlier program of the Lean Proofs reference farm: frozen, superseded by a newer one">reference farm · superseded program</span>' : ""}</div></div>
+    <div class="title"><b class="mono">${mid(p.address)}</b><div class="meta">${selfName(p)}${clusterChips(p.cluster)}${isRefFarm(p) ? '<span class="chip" title="The Lean Proofs reference farm: under review">reference farm · under review</span>' : ""}${isOldFarm(p) ? '<span class="chip" title="An earlier program of the Lean Proofs reference farm: frozen, superseded by a newer one">reference farm · superseded program</span>' : ""}${launchVenue(p) ? `<span class="chip" title="The Lean Proofs fair-presale launch program, its ${esc(launchVenue(p))} build">launch program · ${esc(launchVenue(p))}</span>` : ""}</div></div>
     <div><span class="k">tier</span><span class="tier ${esc(p.tier)}">${TIER[p.tier] || esc(p.tier)}</span></div>
     <div><span class="k">code</span><span class="fact ${fc}">${fw}</span>${(p.warnings || []).map((w) => `<small class="bad">${esc(WARN[w] || w)}</small>`).join("")}</div>
     <div><span class="k">build</span><span class="fact ${bc}">${bw}</span></div>
@@ -995,6 +1003,7 @@ function renderProgram() {
       ${p.description || p.url ? `<div class="kindband" style="border-left-color:var(--paper-3)"><div><b>From whoever listed it (self-described, not checked; the address above is the program's identity)</b><p>${esc(p.description || "")}${p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener nofollow ugc">${esc(p.url)}</a>` : ""}</p></div></div>` : ""}
       ${c === "devnet" ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>Devnet beta</b><p>This program is on devnet: test tokens only.</p></div></div>` : ""}
       ${isOldFarm(p) ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>An earlier program of the Lean Proofs reference farm: superseded</b><p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} The reference farm has a newer program; this one is frozen and still runs, so positions in its farms can claim and exit. What is proven below is about this program. <a href="/farms">The reference farm's farms →</a></p></div></div>` : ""}
+      ${launchVenue(p) ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>The Lean Proofs launch program, its ${esc(launchVenue(p))} build: under review</b><p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} Fair presales: every term fixed at Announce, one price, exactly 5% at Finalize and the rest into a new pool on ${esc(launchVenue(p))}. The Fair Presale Standard's slots are stated and proven of its Lean source as far as the launch pages say; nothing is proven of its deployed bytes yet. The tier above is computed like every other row's. <a href="/launch">Launches on it →</a></p></div></div>` : ""}
       ${isRefFarm(p) ? `<div class="kindband" style="border-left-color:var(--warn)"><div><b>The Lean Proofs reference farm: under review</b><p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} The standard's seven properties are proven of its Lean source so far; the proof that the deployed bytes do what the source says is in progress, and P4 (exit) cannot be carried to bytecode by the standard yet, so this program cannot be Pure today. The tier above is computed like every other row's. <a href="/farms">Farms on this program →</a></p></div></div>` : ""}</div>
     <div class="fgrid">
       <div class="card fcard"><span class="tag">1 · can the code change?</span><div class="verdict ${fc}">${fw}</div><p>${esc(ft)}</p>
@@ -1049,6 +1058,17 @@ const clockOn = (c) => { if (!clocks.has(c)) clocks.set(c, FV.rpcClock(cfg.verif
 const FARM = farmPage({ $, esc, getJson, rawRpc, send, toast, askWallet, runButton, short, date, span, sleep, api: API, config: () => C, user: () => user, route: () => viewOf(), go: (href) => go(href),
   farmPins: cfg.farms || {}, readerOn, clockOn });
 
+/** The fair-presale launches (launchpage.js): pinned programs (config.js `launches`), the same direct nodes. */
+const readNoteOn = (c) => { const l = readers.get(c)?.last; return l ? `${l.answered.map((u) => new URL(u).host).join(" and ")}${l.answered.length < 2 ? " (one node only: this devnet page allows that; on mainnet two must agree)" : ", which agree"}` : "a node"; };
+/** The transaction in words, before the wallet is asked: resolves true if the visitor goes on. */
+function confirmTx(title, rows, note = "") {
+  $("txTitle").textContent = title;
+  $("txBody").innerHTML = `<div class="facts">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>${note ? `<p class="note">${esc(note)}</p>` : ""}<p class="note">Built by this page from its own read of the chain, for the program pinned in this site's config. Your wallet shows the transaction itself next.</p>`;
+  return new Promise((ok) => { const d = $("txDialog"); d.onclose = () => ok(d.returnValue === "go"); d.returnValue = ""; d.showModal(); });
+}
+const LAUNCH = launchPage({ $, esc, getJson, rawRpc, send, toast, askWallet, runButton, short, date, span, sleep, user: () => user, route: () => viewOf(), go: (href) => go(href),
+  pins: cfg.launches || {}, readerOn, verifyOn: (c) => cfg.verify?.[c] || [], readNote: readNoteOn, confirmTx });
+
 // ------------------------------------------------------------------ records
 
 async function showRecord(hash) {
@@ -1084,6 +1104,7 @@ async function refreshView(force = false) {
     if (v === "dir") { await loadDir(force); renderDir(); }
     if (v === "program") { if (!curProg || curProg.key !== arg || force) await loadProgram(arg); renderProgram(); }
     if (v === "farm") await FARM.show(arg, force);
+    if (v === "launch") await LAUNCH.show(arg, force);
     if (v === "browse") { await loadBounties(force); renderBrowse(); }
     if (v === "bounty") { if (!cur || cur.b.address !== arg || force) await loadBounty(arg); renderBounty(); }
     if (v === "mine") await renderMine();
@@ -1093,6 +1114,7 @@ async function refreshView(force = false) {
   } catch (e) {
     if (v === "bounty") $("bounty").innerHTML = `<a class="back" href="/bounties">← All bounties</a><div class="empty-state">${esc(e.message)}</div>`;
     else if (v === "program") $("program").innerHTML = `<a class="back" href="/">← The directory</a><div class="empty-state">${esc(e.message)}</div>`;
+    else if (v === "launch") { if (!force) $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a><div class="empty-state">${esc(e.message)}</div>`; }
     else if (v === "farm") { if (!force) $("farm").innerHTML = `<a class="back" href="/">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; }
     else toast("The backend did not answer", e.message, "bad");
   }
@@ -1107,9 +1129,10 @@ function route() {
   if (v === "program" && curProg?.key !== arg) { curProg = null; renderProgram(); }
   if (v === "dir") renderDir();
   // the header names the cluster of what is shown: the market's, or on a farm page that farm's
-  const chip = () => { if (viewOf()[0] === v) $("cluster").textContent = (v === "farm" && FARM.shown(arg)) || C.cluster; };
+  const chip = () => { if (viewOf()[0] === v) $("cluster").textContent = (v === "farm" && FARM.shown(arg)) || (v === "launch" && LAUNCH.shown(arg)) || C.cluster; };
   chip();
-  const done = v === "farm" ? FARM.show(arg, "nav").then(chip).catch((e) => { $("farm").innerHTML = `<a class="back" href="/">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; }) : refreshView();
+  const done = v === "farm" ? FARM.show(arg, "nav").then(chip).catch((e) => { $("farm").innerHTML = `<a class="back" href="/">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; })
+    : v === "launch" ? LAUNCH.show(arg, "nav").then(chip).catch((e) => { $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a><div class="empty-state">${esc(e.message)}</div>`; }) : refreshView();
   if (v === "dir" && arg) { const go = () => $(arg)?.scrollIntoView({ block: "start" }); go(); done.then(go); }
 }
 addEventListener("popstate", arrived);
@@ -1120,6 +1143,7 @@ $("connect").onclick = async () => {
   if (user) { try { await wallet.features["standard:disconnect"]?.disconnect(); } catch {} wallet = account = user = null; store.set("lpm.wallet", ""); onWallet(); return; }
   askWallet();
 };
+$("txGo").onclick = () => $("txDialog").close("go");
 for (const d of document.querySelectorAll("dialog")) d.addEventListener("click", (e) => { if (e.target === d || e.target.closest("[data-close]")) d.close(); });
 const root = document.documentElement;
 $("theme").onclick = () => { root.dataset.theme = root.dataset.theme === "night" ? "blue" : "night"; store.set("theme", root.dataset.theme); };

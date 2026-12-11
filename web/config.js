@@ -23,6 +23,14 @@ window.LPM = {
     "mainnet-beta": { program: "3njEVuKyErGktSvog5Z8UAa9ivCaCStKPmSRPx9oVw4x", superseded: [], token2022: true },
     devnet: { program: "39VjbTbcV2BHxkvPRyJJDcTSADiZ2ehhgVqy8Ruc9vKM", superseded: ["8nsfjAc2C9Ar7joqwqrSMvoXPMsr1McuxucbNfXHq8w2", "GYHtKD4fzYYdVFyHjSFApeF9zFa9zuiJsAdHoJNoZXWb"], token2022: true },
   },
+  // The fair-presale launch programs (lean-launch), by cluster and venue: one build each for the Lean AMM copy,
+  // Raydium CPMM and Meteora DAMM v2, { program, build (sha256 of the deployed .so) }. null: not deployed there (today:
+  // nowhere), and the launch pages list nothing and send nothing. Pinned here like the market: the pages build
+  // Announce, Contribute, Claim, Refund, Reclaim, TeamClaim and Finalize for these programs only.
+  launches: {
+    "mainnet-beta": { amm: null, cpmm: null, damm: null },
+    devnet: { amm: null, cpmm: null, damm: null },
+  },
   // Nodes the page asks directly (not through the backend's relay) before it builds a transaction or calls a vault
   // canonical. All are asked; at least `verifyMin` must answer and all that answer must give the same bytes. On
   // mainnet two is the least, whatever is written here. These are public endpoints that answer a browser today

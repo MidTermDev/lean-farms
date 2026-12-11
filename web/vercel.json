@@ -28,6 +28,14 @@
       "destination": "/index.html"
     },
     {
+      "source": "/launch",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/launch/(.*)",
+      "destination": "/index.html"
+    },
+    {
       "source": "/bounties",
       "destination": "/index.html"
     },
