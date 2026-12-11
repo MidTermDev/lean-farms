@@ -12,6 +12,7 @@ import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "./pkg.js";
 import { farmPage } from "./farmpage.js";
 import * as FV from "./farmverify.js";
 import { launchPage } from "./launchpage.js";
+import * as LV from "./launchverify.js";
 import { pathOfHash, viewOfPath, TITLES } from "./routes.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
@@ -1068,9 +1069,21 @@ function confirmTx(title, rows, note = "") {
   $("txBody").innerHTML = `<div class="facts">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>${note ? `<p class="note">${esc(note)}</p>` : ""}<p class="note">Built by this page from its own read of the chain, for the program pinned in this site's config. Your wallet shows the transaction itself next.</p>`;
   return new Promise((ok) => { const d = $("txDialog"); d.onclose = () => ok(d.returnValue === "go"); d.returnValue = ""; d.showModal(); });
 }
+/** A slot of a program's row, as this page checks it (not the backend's word): the check record and the preflight it
+ * names, each signed by the checker key in force of the market config read from the chain (verify.js checkRecord);
+ * the check accepted, the preflight tagging this slot, both about one statement and about `build` (the bytes pinned
+ * for the program). → { ok, why }. */
+async function verifySlot(prop, slot, build) {
+  try {
+    if (!PIN.market) return { ok: false, why: "no market is pinned to read the checker key from" };
+    const [c] = await chainRead([PIN.config]), config = V.checkConfig(PIN, c), get = (h) => getJson(`/api/verdicts/${encodeURIComponent(h)}`);
+    const [check, preflight] = await Promise.all([get(prop.record), get(prop.preflight)]);
+    return LV.verifySlot({ check, preflight, config, cluster: C.cluster, slot, build });
+  } catch (e) { return { ok: false, why: e.message }; }
+}
 const LAUNCH = launchPage({ $, esc, getJson, rawRpc, send, toast, askWallet, runButton, short, date, span, sleep, user: () => user, route: () => viewOf(), go: (href) => go(href),
   pins: cfg.launches || {}, readerOn, verifyOn: (c) => cfg.verify?.[c] || [], readNote: readNoteOn, confirmTx,
-  slotOn: async (c) => (await directOn(c).getSlot("finalized")) });
+  slotOn: async (c) => (await directOn(c).getSlot("finalized")), verifySlot });
 
 // ------------------------------------------------------------------ records
 

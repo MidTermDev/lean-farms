@@ -49,7 +49,8 @@ Object.assign(h.w, { apply: true, market: h.market, configAddr: h.config });
 // handed its protocol (frozen, of the pinned bytes) the mint authority and the LP, one refunding; on "mainnet" an
 // upcoming one. The test wallet has a receipt in four. A mint "Nova" whose whole supply it holds, for the wizard.
 export const LAUNCH = { amm: addr("launch-amm"), cpmm: addr("launch-cpmm"), damm: addr("launch-damm"), main: addr("mainnet-launch-cpmm"), proto: addr("ember-rebase"), upgProto: addr("tide-protocol") };
-for (const [k, w] of [["amm", h.w], ["cpmm", h.w], ["damm", h.w], ["main", main]]) setProgram(w, LAUNCH[k], { so: Buffer.from(`the lean_launch_${k} build `.repeat(500)), authority: null, slot: 300_100_000 });
+const launchSo = (k) => Buffer.from(`the lean_launch_${k} build `.repeat(500)), pinOf = (k) => `{ program: "${LAUNCH[k]}", build: "${createHash("sha256").update(launchSo(k)).digest("hex")}", size: ${launchSo(k).length} }`;
+for (const [k, w] of [["amm", h.w], ["cpmm", h.w], ["damm", h.w], ["main", main]]) setProgram(w, LAUNCH[k], { so: launchSo(k), authority: null, slot: 300_100_000 });
 const protoSo = Buffer.from("an elastic-supply protocol in Lean ".repeat(200));
 setProgram(h.w, LAUNCH.proto, { so: protoSo, authority: null, slot: 300_050_000 });
 setProgram(h.w, LAUNCH.upgProto, { so: Buffer.from("a protocol still being written ".repeat(100)), authority: addr("tide-dev"), slot: 300_060_000 });
@@ -76,6 +77,13 @@ setProgram(h.w, LAUNCH.upgProto, { so: Buffer.from("a protocol still being writt
     l: { venue: LV.AMM, announced: T - 9 * 86400, start: T - 8 * 86400, end: T - 2 * 86400, deadline: T - 2 * 86400 + 600, soft: 40n * SOLU, hard: 120n * SOLU, raised: 12_300_000_000n, poolBps: 9500, table: table(10_000_000n * E6, 0n) } }).launch;
   LAUNCH.lumen = addLaunch(main, { program: LAUNCH.main, name: "lumen", token: { name: "Lumen", symbol: "LUMEN", decimals: 6 },
     l: { venue: LV.CPMM, announced: T - 1800, start: T + 2 * 86400, end: T + 5 * 86400, deadline: T + 7 * 86400, soft: 500n * SOLU, hard: 2000n * SOLU, raised: 0n, poolBps: 9500, table: table(1_000_000_000n * E6, 100n) } }).launch;
+  // a live launch handing a protocol the LP and the mint authority; a tiny one awaiting Finalize whose fee cuts fall
+  // below the rent of an empty account (the devnet fee accounts are empty on this fake chain)
+  LAUNCH.mosaic = addLaunch(h.w, { program: LAUNCH.cpmm, name: "mosaic", token: { name: "Mosaic", symbol: "MOS", decimals: 6 }, receipts: [{ contributor: me, amount: SOLU }],
+    l: { venue: LV.CPMM, announced: T - 3 * 86400, start: T - 3600, end: T + 86400, deadline: T + 87000, soft: 10n * SOLU, hard: 40n * SOLU, raised: 12n * SOLU, poolBps: 7500, mintMode: 1, lpMode: 1, table: table(100_000_000n * E6, 0n, 150n, 7500),
+      protocol: { program: LAUNCH.proto, hash: pd(protoSo), ...ember } } }).launch;
+  LAUNCH.pebble = addLaunch(h.w, { program: LAUNCH.cpmm, name: "pebble", token: { name: "Pebble", symbol: "PBL", decimals: 6 },
+    l: { venue: LV.CPMM, announced: T - 4 * 86400, start: T - 3 * 86400, end: T - 60, deadline: T + 540, soft: 10_000_000n, hard: 50_000_000n, raised: 20_000_000n, poolBps: 9500, table: table(1_000_000n * E6, 0n) } }).launch;
   // a Lean AMM launch awaiting Finalize, and a pool already opened for it (step 1 done, to check the page resumes);
   // the devnet lookup table every Finalize is sent with: frozen, the builds' fixed addresses
   LAUNCH.reef = addLaunch(h.w, { program: LAUNCH.amm, name: "reef", token: { name: "Reef", symbol: "REEF", decimals: 6, spl: true }, receipts: [{ contributor: me, amount: 4n * SOLU }],
@@ -127,7 +135,7 @@ http.createServer((req, res) => {
   const u = new URL(req.url, "http://x");
   // (the demo's one node stands in for the nodes asked directly; on "mainnet" its fake node, asked twice; the market,
   // config and mint and the farm programs are pinned as on the site)
-  if (u.pathname === "/config.js") return res.writeHead(200, { "Content-Type": "text/javascript" }).end(`window.LPM = { api: "${h.base}", cluster: "devnet", markets: { devnet: { program: "${h.market}", config: "${h.config}", mint: "${h.leanMint}" } }, farms: { devnet: { program: "${h.farmProgram}", superseded: ["${addr("old-farm-program")}"], token2022: true }, "mainnet-beta": { program: "${FARMS.main}", superseded: [], token2022: true } }, launches: { devnet: { amm: { program: "${LAUNCH.amm}" }, cpmm: { program: "${LAUNCH.cpmm}" }, damm: { program: "${LAUNCH.damm}" }, alt: "${LAUNCH.alt}" }, "mainnet-beta": { cpmm: { program: "${LAUNCH.main}" } } }, verify: { devnet: ["${h.rpc.url}"], "mainnet-beta": ["${mainRpc.url}/a", "${mainRpc.url}/b"] }, verifyMin: { devnet: 1 } };`);
+  if (u.pathname === "/config.js") return res.writeHead(200, { "Content-Type": "text/javascript" }).end(`window.LPM = { api: "${h.base}", cluster: "devnet", markets: { devnet: { program: "${h.market}", config: "${h.config}", mint: "${h.leanMint}" } }, farms: { devnet: { program: "${h.farmProgram}", superseded: ["${addr("old-farm-program")}"], token2022: true }, "mainnet-beta": { program: "${FARMS.main}", superseded: [], token2022: true } }, launches: { devnet: { amm: ${pinOf("amm")}, cpmm: ${pinOf("cpmm")}, damm: ${pinOf("damm")}, alt: "${LAUNCH.alt}" }, "mainnet-beta": { cpmm: ${pinOf("main")} } }, verify: { devnet: ["${h.rpc.url}"], "mainnet-beta": ["${mainRpc.url}/a", "${mainRpc.url}/b"] }, verifyMin: { devnet: 1 } };`);
   const r = site.resolve("localhost", u.pathname); // the build's files, and vercel.json's rewrites of the pages' paths
   if (!r?.file) return res.writeHead(404).end("not found");
   res.writeHead(200, { "Content-Type": r.type }).end(readFileSync(r.file));

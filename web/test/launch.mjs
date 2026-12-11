@@ -19,7 +19,7 @@ const T = Math.floor(Date.now() / 1000), SOLU = 1_000_000_000n;
 
 // ---- decoding: the page's view of a record as the program writes it ----
 const w = newWorld(), P = { amm: addr('l-amm'), cpmm: addr('l-cpmm'), damm: addr('l-damm') }, me = addr('me'), other = addr('someone');
-const read = async (keys) => keys.map((k) => { const a = w.accounts.get(k); return a ? { owner: a.owner, lamports: a.lamports, data: Uint8Array.from(a.data) } : null; });
+const read = async (keys) => keys.map((k) => { const a = w.accounts.get(k); return a ? { owner: a.owner, lamports: a.lamports, data: Uint8Array.from(a.data), executable: !!a.executable } : null; });
 const pin = LV.pinnedLaunches({ devnet: { amm: { program: P.amm }, cpmm: { program: P.cpmm }, damm: { program: P.damm } } }, 'devnet');
 const table = (s, team = 0n, proto = 0n, bps = 9500) => { const t = LV.solveTable(s, team, proto, bps); return [{ kind: 1, amount: t.presale }, { kind: 2, amount: t.pool }, ...(t.team ? [{ kind: 3, amount: t.team }] : []), ...(t.protocol ? [{ kind: 4, amount: t.protocol }] : [])]; };
 const S = 1_000_000_000_000n, base = { announced: T - 90000, start: T - 3600, end: T + 3600, deadline: T + 4200, soft: 10n * SOLU, hard: 100n * SOLU, poolBps: 9500 };
@@ -56,8 +56,8 @@ check('phase by the cluster\'s clock: notice, open, finalize, refund (soft cap m
   for (let i = 0; i < 2000 && ok; i++) {
     const s = BigInt(1000 + i * 7_777_777) * (i % 2 ? 1_000_000n : 1n), team = (s * BigInt(i % 11)) / 100n, proto = i % 3 ? 0n : (s * BigInt(i % 40)) / 100n, bps = proto ? 1 + ((i * 37) % 9500) : 9500;
     const t = LV.solveTable(s, team, proto, bps);
-    ok = !!t && t.presale + t.pool + t.team + t.protocol === s && t.pool === (t.presale * BigInt(bps)) / 10000n && t.team - team <= 1n && t.team >= team
-      && L.checkTerms({ now: 0, notice: 0, start: 1, end: 2, soft: 1, hard: 1, poolBps: bps, table: [[1, t.presale], [2, t.pool], [3, t.team], [4, t.protocol]], supply: s, protocol: proto ? {} : null }) === (t.team > s / 10n ? 16 : null);
+    ok = !!t && t.presale + t.pool + t.team + t.protocol === s - t.burn && t.pool === (t.presale * BigInt(bps)) / 10000n && t.team - team <= 1n && t.team >= team && (team || !t.team) && t.burn <= 1n
+      && L.checkTerms({ now: 0, notice: 0, start: 1, end: 2, soft: 1, hard: 1, poolBps: bps, table: [[1, t.presale], [2, t.pool], [3, t.team], [4, t.protocol]], supply: s - t.burn, protocol: proto ? {} : null }) === (t.team > (s - t.burn) / 10n ? 16 : null);
     if (!ok) why = `${s} ${team} ${proto} ${bps} ${JSON.stringify(t, (_, x) => String(x))}`;
   }
   check('the wizard\'s table, 2000 cases: sums to the supply exactly, the pool is the contributors\' share, at most one unit moves to the team, and the program\'s own rule (checkTerms) takes it', ok, why); }
@@ -155,7 +155,7 @@ setAccount(w, me, { owner: M.SYSTEM, lamports: 50n * SOLU });
   check('the token step: the wallet holds the supply; its mint authority is to be revoked in the same transaction', tok.problems.length === 0 && tok.fixes.length === 1 && tok.fixes[0].kind === 0 && tok.name.name === 'Nova');
   check('the token step: another wallet that does not hold the supply or the authority is told so', (await LV.readToken({ read, mint, launcher: other })).problems.length === 2);
   const t0 = LV.solveTable(S2, S2 / 20n, 0n, 9500), now = Math.floor(Date.now() / 1000);
-  const terms = { quote: 0, start: now + 3600, end: now + 9 * 3600, soft: 10n * SOLU, hard: 50n * SOLU, bps: 9500, table: [[1, t0.presale], [2, t0.pool], [3, t0.team]], team: me, protocol: null };
+  const terms = { quote: 0, start: now + 3600, end: now + 9 * 3600, soft: 10n * SOLU, hard: 50n * SOLU, bps: 9500, table: [[1, t0.presale], [2, t0.pool], [3, t0.team]], team: addr('team-wallet'), protocol: null };
   const a = await LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('new-launch'), mint, t: terms, now }), ai = a.ixs.at(-1);
   check('announce: SetAuthority (revoke), the launch account (600 bytes), the vault, then Announce of the pinned CPMM build: 196 bytes, launch and launcher signing',
     a.ixs.map(prog).join() === [M.TOKEN_2022, M.SYSTEM, M.ATA, P.cpmm].join() && ai.data.length === 196 && ai.data.readBigUInt64LE(18) === 10n * SOLU && pk(ai.keys[0]) === addr('new-launch') && ai.keys[0].isSigner && ai.keys[1].isSigner
@@ -163,6 +163,51 @@ setAccount(w, me, { owner: M.SYSTEM, lamports: 50n * SOLU });
   check('announce refuses a window that opens before the notice, a table that is not the supply, a cap order upside down', await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x'), mint, t: { ...terms, start: now + 10 }, now }), /out of the program's rules/)
     && await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x'), mint, t: { ...terms, table: [[1, t0.presale], [2, t0.pool]] }, now }), /out of the program's rules/)
     && await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x'), mint, t: { ...terms, soft: 60n * SOLU }, now }), /out of the program's rules/)); }
+{ // the red team's findings (2026-12-11)
+  const now = Math.floor(Date.now() / 1000), mint = addr('nova'), S2 = 1_000_000n * 1_000_000n;
+  const terms = (t, extra = {}) => ({ quote: 0, start: now + 3600, end: now + 9 * 3600, soft: 10n * SOLU, hard: 50n * SOLU, bps: 9500, table: [[1, t.presale], [2, t.pool], ...(t.team ? [[3, t.team]] : []), ...(t.protocol ? [[4, t.protocol]] : [])], team: LV.NO_TEAM, protocol: null, burn: t.burn, ...extra });
+  // 4. team: no dust to a 0% team; the launcher is never the recipient; no team share: the System program's address
+  let gapOk = true, n = 0;
+  for (let i = 0; i < 3000 && gapOk; i++) { const S = 10_000n + BigInt(i) * 7_919n, t = LV.solveTable(S, 0n, 0n, 9500); if (t.burn) n++; gapOk = t.team === 0n && t.protocol === 0n && t.burn <= 1n && t.presale + t.pool === S - t.burn && t.pool === (t.presale * 9500n) / 10000n; }
+  const tp = LV.solveTable(10_001n, 0n, 1_000n, 8000);
+  check(`no team share: the table never gives the team a unit; a supply that does not split (${n} of 3000) burns one base unit first; with a protocol, the protocol takes it`, gapOk && n > 0 && tp.team === 0n && tp.burn === 0n && tp.presale + tp.pool + tp.protocol === 10_001n);
+  const gapSupply = [...Array(50).keys()].map((i) => 1_000_000n * 1_000_000n + BigInt(i)).find((x) => LV.solveTable(x, 0n, 0n, 9500).burn), m2 = addr('gap-mint');
+  setAccount(w, m2, { owner: M.TOKEN_2022, lamports: 1, data: namedMint({ name: 'Gap', symbol: 'GAP', decimals: 6, supply: gapSupply, mint: m2 }) });
+  setAccount(w, M.ataAddress(me, m2, M.TOKEN_2022), { owner: M.TOKEN_2022, lamports: 1, data: tokenAccountBytes({ mint: m2, owner: me, amount: gapSupply, token2022: true }) });
+  const tg = LV.solveTable(gapSupply, 0n, 0n, 9500), ag = await LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('gap-launch'), mint: m2, t: terms(tg), now }), ai = ag.ixs.at(-1);
+  check('Announce of a supply that does not split: a Burn of one base unit from the launcher\'s account first, the team recipient the System program, the table the supply less that unit', prog(ag.ixs[0]) === M.TOKEN_2022 && ag.ixs[0].data[0] === 8 && ag.ixs[0].data[1] === 1
+    && pk(ai.keys[7]) === M.SYSTEM && ai.data[46 + 9 * 2] === 0);
+  check('Announce with the launcher as the team recipient is refused (the program takes each account once)', await throws(() => LV.announceTx({ read, pin, venue: 2, launcher: me, launch: addr('x2'), mint: m2, t: terms(tg, { team: me }), now }), /cannot be the launcher/));
+  // 3. loader v2 and non-executable protocols are not taken
+  setProgram(w, addr('v2-proto'), { so: Buffer.from('old'), loader: 'BPFLoader2111111111111111111111111111111111' });
+  setProgram(w, addr('noexec-proto'), { so: Buffer.from('x'.repeat(50)), authority: null }); w.accounts.get(addr('noexec-proto')).executable = false;
+  check('a loader-v2 protocol program is not taken as frozen; nor a program account that is not executable', /loader-v2/.test((await LV.checkProtocol({ read, program: addr('v2-proto') })).problem) && /not executable/.test((await LV.checkProtocol({ read, program: addr('noexec-proto') })).problem));
+  // 2. F2 and the mainnet gate
+  const so = Buffer.from('the build '.repeat(80)), build = M.hex(M.sha256(so)), lp = addr('main-launch-prog'), lpu = addr('main-launch-upg');
+  setProgram(w, lp, { so, authority: null }); setProgram(w, lpu, { so, authority: other });
+  const mpin = (program, b = build) => LV.pinnedLaunches({ 'mainnet-beta': { cpmm: { program, build: b, size: so.length } } }, 'mainnet-beta');
+  const f1 = await LV.checkBuild({ read, prog: mpin(lp).programs[0] }), f2 = await LV.checkBuild({ read, prog: mpin(lp, 'ab'.repeat(32)).programs[0] }), f3 = await LV.checkBuild({ read, prog: mpin(lpu).programs[0] });
+  check('F2, read directly: the program data is the pinned build followed by zeros, or not; frozen or not', f1.frozen && f1.match === true && f2.match === false && !f3.frozen && f3.match === true);
+  const mainLaunch = addLaunch(w, { program: lpu, name: 'main-upg', token: { name: 'M', symbol: 'M', decimals: 6 }, receipts: [{ contributor: me, amount: SOLU }], l: { ...base, venue: 2, start: now - 99, end: now + 9999, deadline: now + 99999, raised: SOLU, table: table(S) } });
+  const mainOk = addLaunch(w, { program: lp, name: 'main-ok', token: { name: 'N', symbol: 'N', decimals: 6 }, receipts: [{ contributor: me, amount: SOLU }], l: { ...base, venue: 2, start: now - 99, end: now + 9999, deadline: now + 99999, raised: SOLU, table: table(S) } });
+  check('on mainnet nothing is built for a launch program that can still be upgraded; one frozen and of the pinned build is', await throws(() => LV.contributeTx({ read, pin: mpin(lpu), address: mainLaunch.launch, wallet: me, amount: SOLU, existing: mainLaunch.receipts[0] }), /sends nothing/)
+    && (await LV.contributeTx({ read, pin: mpin(lp), address: mainOk.launch, wallet: me, amount: SOLU, existing: mainOk.receipts[0] })).ixs.length === 1
+    && await throws(() => LV.contributeTx({ read, pin: LV.pinnedLaunches({ 'mainnet-beta': { cpmm: { program: lp } } }, 'mainnet-beta'), address: mainOk.launch, wallet: me, amount: SOLU, existing: mainOk.receipts[0] }), /no build is pinned/));
+  // 2. the checker's records, verified here
+  const { checker } = await import('../../server/test/world.mjs'), ck = checker('launch-checker'), config = { checker: ck.key.publicKey };
+  const sh = 'cd'.repeat(32), pre = ck.preflight({ statementHash: sh, envHash: 'ee'.repeat(32), buildHash: build, standard: 'fair-presale-v1', slot: 'F3', t: now }), acc = ck.check({ statementHash: sh, envHash: 'ee'.repeat(32), buildHash: build, result: 'accepted', t: now });
+  const rec = (x2) => ({ record: x2.text, signature: x2.signature }), vs = (o) => LV.verifySlot({ check: rec(acc), preflight: rec(pre), config, cluster: 'devnet', slot: 'F3', build, ...o });
+  const forged = checker('someone-else').check({ statementHash: sh, envHash: 'ee'.repeat(32), buildHash: build, result: 'accepted', t: now });
+  check('a slot counts only with records signed by the config\'s checker key, of this slot, accepted, about the pinned build', vs().ok && !vs({ slot: 'F4' }).ok && !vs({ build: 'ab'.repeat(32) }).ok && !vs({ build: null }).ok
+    && !vs({ check: rec(forged) }).ok && !vs({ check: { record: acc.text.replace('accepted', 'rejected'), signature: acc.signature } }).ok);
+  // 5. fresh destinations below the rent of an empty account
+  const seed = new TextEncoder().encode('d'), pr = addr('proto'), [, bump] = M.findProgramAddress([seed], pr), dest = LV.destination(seed, bump, pr);
+  const tiny = addLaunch(w, { program: P.cpmm, name: 'tiny', token: { name: 'T', symbol: 'T', decimals: 6 }, l: { ...base, venue: 2, start: now - 9999, end: now - 99, deadline: now + 500, soft: 10_000_000n, raised: 12_000_000n, poolBps: 9400,
+    table: table(S, 0n, S / 10n, 9400), protocol: { program: pr, hash: 'ab'.repeat(32), seed, destBump: bump, destination: dest } } });
+  const short = await LV.rentShort({ read, pin, l: LV.decode(w.accounts.get(tiny.launch).data, tiny.launch) });
+  check('a SOL fee cut or protocol share below the rent of an empty account, into an account that holds nothing, is flagged before Finalize', short.some((x2) => x2.to === dest) && short.every((x2) => x2.amount < M.rent(0)));
+  setAccount(w, dest, { owner: M.SYSTEM, lamports: 1_000_000 });
+  check('… and not once that account holds SOL', !(await LV.rentShort({ read, pin, l: LV.decode(w.accounts.get(tiny.launch).data, tiny.launch) })).some((x2) => x2.to === dest)); }
 { // the scan: addresses only, the union of the nodes that answer
   const answer = (list) => async () => ({ json: async () => ({ result: list.map((pubkey) => ({ pubkey })) }) }), fails = async () => { throw new Error('down'); };
   const f = (u) => (u === 'a' ? answer([open.launch])() : u === 'b' ? answer([open.launch, open.mint])() : fails());

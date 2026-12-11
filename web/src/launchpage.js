@@ -95,12 +95,19 @@ export function launchPage(x) {
     try { return await LV.scan(x.verifyOn(c), fetch, program, filters); }
     catch { return (await x.rawRpc("getProgramAccounts", [program, { encoding: "base64", dataSlice: { offset: 0, length: 0 }, filters }], c)).map((a) => a.pubkey).filter(M.isKey); }
   }
-  let dirRows = null;
-  const dirOf = async () => (dirRows ??= getJson("/api/programs").then((j) => j.programs || []).catch(() => []));
-  const tierOf = (rows, program, c) => rows.find((p) => p.address === program && p.cluster === c) || null;
-  const TIER = { pure: "Pure", frozen_partly: "Frozen, partly proven", proven_upgradeable: "Proven, upgradeable", listed: "Listed, unproven" };
-  const tierSpan = (row) => `<span class="tier ${esc(row?.tier || "")}" title="The launch program's row in the directory">${row ? TIER[row.tier] || esc(row.tier) : "not listed"}</span>`;
-  const tierChip = (row, program, c) => (row ? `<a class="tier ${esc(row.tier)}" style="text-decoration:none" href="/p/${esc(program)}/${esc(c)}" title="The launch program's row in the directory">${TIER[row.tier] || esc(row.tier)}</a>` : `<a class="tier" style="text-decoration:none" href="/p/${esc(program)}/${esc(c)}" title="The launch program is not in the directory yet">not listed</a>`);
+  // what the page reads itself of a launch program: frozen, and its bytes the build pinned in config.js (F2); the
+  // directory's tiers are the backend's word, so they are linked to, not shown
+  const facts = new Map();
+  const factsOf = (c, program) => { const prog = pinOf(c).programs.find((p) => p.program === program); if (!prog) return Promise.resolve({ problem: "not pinned" });
+    if (!facts.has(program)) facts.set(program, LV.checkBuild({ read: read(c), prog }).catch((e) => ({ problem: e.message }))); return facts.get(program); };
+  const factChip = (f) => (!f || f.problem ? `<span class="tier">not read</span>` : !f.frozen ? `<span class="tier proven_upgradeable" title="Read by this page">upgradeable</span>`
+    : f.match === false ? `<span class="tier" style="color:var(--bad-ink)" title="Read by this page">not the pinned build</span>` : f.match ? `<span class="tier pure" title="Read by this page: no upgrade authority, and the bytes on chain are the build pinned in this site">frozen · pinned build</span>`
+    : `<span class="tier frozen_partly" title="Read by this page">frozen · no build pinned</span>`);
+  const dirLink = (program, c, text = "Its row in the directory →") => `<a href="/p/${esc(program)}/${esc(c)}" title="The directory's listing comes from this site's backend; this page does not check it">${text}</a>`;
+  /** What a protocol gets, in plain words. */
+  const protoWords = (l, qd, q) => { const s2 = LV.split(l); return [`${l.state === L.FINALIZED ? "" : "at today's raise "}${fmt(s2.protocol, qd)} ${q} (${pct(10000n - 500n - l.poolBps, 10000n)} of what is used)`, l.tProtocol ? `${fmt(l.tProtocol, l.decimals, 2)} tokens (${pct(l.tProtocol, l.tPresale + l.tPool + l.tTeam + l.tProtocol)} of the supply)` : "",
+    l.lpMode ? "the LP: this program can withdraw the pool's liquidity" : "", l.mintMode ? "the mint authority: this program can mint more tokens" : ""].filter(Boolean); };
+  const protoBanner = (l, qd, q, small = false) => `<div class="msg bad${small ? " lc-proto" : ""}"><b>A protocol program receives part of this launch.</b> ${small ? "" : `It is ${esc(short(l.protocol.program))}, pinned by the hash of its bytes. `}It gets ${esc(protoWords(l, qd, q).join("; "))}. What it then does is its own code's, not covered by the launch program's proofs.</div>`;
 
   // ------------------------------------------------------------------ the list
   let list = null; // { groups: [{ cluster, items, error }], rows }
@@ -117,7 +124,8 @@ export function launchPage(x) {
       } catch (e) { g.error = e.message; }
       groups.push(g);
     }
-    list = { groups, rows: await dirOf() };
+    for (const g of groups) for (const r of g.items) r.facts = await factsOf(g.cluster, r.program);
+    list = { groups };
   }
   const miniBar = (l) => { const top = l.raised > l.hard ? l.raised : l.hard; return `<div class="rbar mini"><i style="width:${Number((l.raised * 1000n) / (top || 1n)) / 10}%"></i><b style="left:${Number((l.soft * 1000n) / (top || 1n)) / 10}%"></b></div>`; };
   function card(r, c) {
@@ -125,7 +133,8 @@ export function launchPage(x) {
     const when = p === "notice" ? `opens ${until(l.start, c)}` : p === "open" ? `closes ${until(l.end, c)}` : p === "finalize" ? `refunds open ${until(l.deadline, c)} if nobody finalizes` : p === "claim" ? `finalized ${date(l.opened)}` : p === "refund" ? (l.raised < l.soft ? "soft cap missed" : "not finalized in time") : "supply reclaimed";
     return `<a class="lcard card" href="/launch/${esc(r.address)}${clusters().length > 1 ? `/${esc(c)}` : ""}">
       <div class="lc-top"><div class="lc-name">${r.name?.name ? `“${esc(r.name.name)}”<small>${r.name.symbol ? `${esc(r.name.symbol)} · ` : ""}name self-described</small>` : `<span class="mono">${esc(short(r.l.mint))}</span><small>mint address, no name</small>`}</div>${phasePill(p)}</div>
-      <div class="lc-meta"><span class="chip">${esc(LV.VENUES[l.venue])}</span><span class="chip">${q}</span>${isTest(c) ? '<span class="chip">devnet</span>' : '<span class="chip" style="background:var(--bad);color:#fff">mainnet · real funds</span>'}${tierSpan(tierOf(list.rows, r.program, c))}</div>
+      <div class="lc-meta"><span class="chip">${esc(LV.VENUES[l.venue])}</span><span class="chip">${q}</span>${isTest(c) ? '<span class="chip">devnet</span>' : '<span class="chip" style="background:var(--bad);color:#fff">mainnet · real funds</span>'}${factChip(r.facts)}<span class="chip">${l.lpMode ? "LP to the protocol" : l.venue === LV.DAMM ? "LP locked" : "LP burned"}</span></div>
+      ${l.protocol ? protoBanner(l, qd, q, true) : ""}
       <div class="lc-raise"><b class="num">${fmt(l.raised, qd, 2)} ${q}</b><small>of ${fmt(l.hard, qd, 2)} hard cap · soft ${fmt(l.soft, qd, 2)}</small></div>${miniBar(l)}
       <div class="lc-when">${when}</div></a>`;
   }
@@ -139,13 +148,12 @@ export function launchPage(x) {
       ${sec("Live", ["open"], "The presale window is open: contribute in SOL or USDC, everyone at the same price.")}${sec("Upcoming", ["notice"], "Announced, every term fixed; the window opens after the notice.")}
       ${sec("Awaiting finalize", ["finalize"], "The soft cap is met: anyone can finalize before the deadline.")}${sec("Refunding", ["refund"], "Every contributor can be refunded in full.")}${sec("Finalized", ["claim"], "The pool is open; contributors claim their tokens.")}${sec("Reclaimed", ["reclaimed"])}`;
   }
-  const listHead = (all = []) => `<div class="vhead"><div><h1>Fair launches.</h1><p>Every term of a launch is fixed and on chain a day before its presale opens. Everyone pays the same price, and above the hard cap each contribution is scaled down and the rest refunded. At Finalize the program takes exactly 5% and puts the rest into a new pool on the launcher's venue, its LP burned or locked; if the soft cap is missed, anyone can refund everyone.</p></div>
+  const listHead = (all = []) => `<div class="vhead"><div><h1>Fair launches.</h1><p>Every term of a launch is fixed and on chain a day before its presale opens. Everyone pays the same price, and above the hard cap each contribution is scaled down and the rest refunded. At Finalize the program takes exactly 5% and puts the rest into a new pool on the launcher's venue, its LP burned or locked unless the launch hands it to a protocol program (marked in red); if the soft cap is missed, anyone can refund everyone.</p></div>
     <div class="stats"><div class="stat"><span class="tag">live</span><b>${all.filter((e) => e.p === "open").length}</b></div><div class="stat"><span class="tag">upcoming</span><b>${all.filter((e) => e.p === "notice").length}</b></div><div class="stat"><span class="tag">finalized</span><b>${all.filter((e) => e.p === "claim").length}</b></div></div></div>
     <div class="toolbar"><a class="connect" href="/launch/new" style="text-decoration:none;display:inline-grid;place-items:center">Announce a launch</a><span class="lnote">Read from the chain through the nodes this page asks directly. A listing here says nothing of a token's worth.</span></div>`;
 
   // ------------------------------------------------------------------ one launch
   let cur = null;
-  const selfChecks = new Map(); // launch program → its frozen state, read once per page load
   async function loadLaunch(address, cluster) {
     const w = me();
     let r = null, last = null;
@@ -160,16 +168,19 @@ export function launchPage(x) {
     if (!r) { cur = { address, missing: true, why: last?.message }; return; }
     skew[r.cluster] = r.now - Math.floor(Date.now() / 1000);
     r.name = LV.selfName(r.mintData);
-    r.rows = await dirOf();
     cur = r;
     if (r.l.protocol) { r.proto = await LV.checkProtocol({ read: read(r.cluster), program: r.l.protocol.program }).catch((e) => ({ problem: e.message })); }
-    cur.self = await (selfChecks.get(r.program) || selfChecks.set(r.program, LV.checkProtocol({ read: read(r.cluster), program: r.program }).catch((e) => ({ problem: e.message }))).get(r.program));
+    r.facts = await factsOf(r.cluster, r.program);
     if (LV.phase(r.l, r.now) === "finalize") {
       const pin = pinOf(r.cluster), at = pin.alt || store.one(altKey(r.cluster));
       r.alt = await LV.readAlt({ read: read(r.cluster), pin, address: at }).catch((e) => ({ error: e.message, address: at }));
+      r.short = await LV.rentShort({ read: read(r.cluster), pin, l: r.l }).catch(() => []);
       if (r.l.venue === LV.AMM) { r.prep = store.one(prepKey(r.cluster, address)); r.prepDone = await LV.ammPrepared({ read: read(r.cluster), pin, r, prep: r.prep }).catch(() => false); }
     }
-    cur.programRow = await getJson(`/api/programs/${r.program}?cluster=${r.cluster}`).catch(() => null);
+    // a slot counts only with the checker's records verified here: signatures, this slot, the pinned build
+    const props = (await getJson(`/api/programs/${r.program}?cluster=${r.cluster}`).catch(() => null))?.program?.properties || [], build = pinOf(r.cluster).programs.find((p) => p.program === r.program)?.build;
+    r.verified = {};
+    for (const [id] of SLOTS) { const pp = props.find((x2) => x2.slot === id && x2.record && x2.preflight); if (pp) { const v = await x.verifySlot(pp, id, build); if (v.ok) r.verified[id] = { ...pp, subject: pp.subject || "source" }; } }
   }
   function timeline(l, c) {
     const now = nowOn(c), p = LV.phase(l, now);
@@ -223,21 +234,20 @@ export function launchPage(x) {
       <p class="note">The venue's own program can be upgraded by its team: "burned" and "locked" mean this launch program never moves the LP, not that a venue's future code could not.</p></div>`;
   }
   function protoCard(r) {
-    const l = r.l, p = l.protocol, c = r.cluster, chk = r.proto || {}, row = tierOf(r.rows, p.program, c), ok = chk.frozen && chk.hash === p.hash;
+    const l = r.l, p = l.protocol, c = r.cluster, chk = r.proto || {}, ok = chk.frozen && chk.hash === p.hash;
     return `<div class="card panel"><h3><span class="tag">handover</span>The protocol it pins</h3>
       <div class="msg ${ok ? "ok" : "bad"}">${chk.problem ? `This page could not read the protocol program: ${esc(chk.problem)}.` : ok ? "Read now: the program is frozen and its bytes hash to the pinned SHA-256. Finalize checks this again before anything moves." : `Read now: ${chk.frozen ? "" : `the program can still be upgraded${chk.authority ? ` (authority ${esc(short(chk.authority))})` : ""}; `}${chk.hash === p.hash ? "its bytes are the pinned ones." : "its bytes are not the pinned ones."} Finalize refuses unless the program is frozen and of exactly the pinned bytes; refunds then open at the deadline.`}</div>
-      <div class="facts"><div><span>Program</span><b>${acct(p.program, c)} ${tierChip(row, p.program, c)}</b></div><div><span>Pinned SHA-256</span><b><code class="wrap">${esc(p.hash)}</code></b></div>
+      <div class="facts"><div><span>Program</span><b>${acct(p.program, c)}</b></div><div><span>Pinned SHA-256</span><b><code class="wrap">${esc(p.hash)}</code></b></div>
         <div><span>Destination</span><b>${acct(p.destination, c)}</b></div><div><span>Seed / bump</span><b><code>${esc(new TextDecoder().decode(p.seed) || "(none)")}</code> / ${p.destBump}</b></div>
-        <div><span>Receives</span><b>${[l.tProtocol ? `${fmt(l.tProtocol, l.decimals, 2)} tokens` : "", l.protocol ? `${pct(10000n - 500n - l.poolBps, 10000n)} of what is used` : "", l.mintMode ? "the mint authority" : "", l.lpMode ? "the LP" : ""].filter(Boolean).join(", ")}</b></div></div>
+        <div><span>Receives</span><b>${esc(protoWords(l, l.quoteDecimals, qsym(l)).join("; "))}</b></div></div>
       <p class="note">${l.mintMode ? "<b>This protocol receives the mint authority.</b> Whether it can mint, and how much, is its own property: read its row in the directory. " : "The mint authority was revoked before Announce: no one can make more of this token. "}What the protocol does with what it holds is not covered by the launch program's proofs. <a href="/p/${esc(p.program)}/${esc(c)}">Its row in the directory →</a></p></div>`;
   }
   function provenCard(r) {
-    const row = r.programRow?.program, props = row?.properties || [], c = r.cluster;
-    const done = (id) => props.find((pp) => pp.slot === id && pp.counts);
+    const c = r.cluster, f = r.facts || {}, v = r.verified || {}, n = Object.keys(v).length;
     return `<div class="card panel"><h3><span class="tag">proofs</span>What is proven</h3>
-      <div class="kindband" style="border-left-color:var(--warn)"><div><b>${row ? `${TIER[row.tier] || esc(row.tier)} in the directory` : "Not in the directory yet"}</b><p>The Fair Presale Standard's slots are stated in Lean over every successful run of the program's Lean source; the theorems for each instruction but Finalize are proven on Lean's three standard axioms, and Finalize's is in progress. Nothing is proven of the deployed bytes yet. Only the checker's signed record makes a slot count here. <a href="/p/${esc(r.program)}/${esc(c)}">The launch program's row →</a></p></div></div>
-      ${SLOTS.map(([id, title, text, thm]) => { const d = done(id); return `<div class="prop"><span class="slot ${d ? esc(d.subject) : ""}">${id}</span><div><b>${esc(title)}</b><p>${esc(text)}</p>${thm ? `<div class="links"><code>${esc(thm)}</code><small class="note">LeanLaunch/Proofs/Slots.lean · statement in standard/FairPresale/Standard.lean</small></div>` : ""}</div>
-        <div class="side2">${d ? `<span class="pill accepted">checked</span><button class="linkbtn" data-record="${esc(d.record)}">signed record</button>` : id === "F2" ? `<span class="pill">chain fact</span>` : `<span class="pill">not checked yet</span>`}</div></div>`; }).join("")}
+      <div class="kindband" style="border-left-color:var(--warn)"><div><b>Read by this page: ${factChip(f)} · ${n} slot${n === 1 ? "" : "s"} with a checker record it verified</b><p>The Fair Presale Standard's slots are stated in Lean over every successful run of the program's Lean source; the theorems for each instruction but Finalize are proven on Lean's three standard axioms, and Finalize's is in progress. Nothing is proven of the deployed bytes yet. A slot shows as checked only when this page has verified the checker's signed records for it (against the checker key in the market's config on chain), for this slot and for the build pinned in this site. ${dirLink(r.program, c, "The directory's row (its tier is the backend's) →")}</p></div></div>
+      ${SLOTS.map(([id, title, text, thm]) => { const d = v[id]; return `<div class="prop"><span class="slot ${d ? esc(d.subject) : ""}">${id}</span><div><b>${esc(title)}</b><p>${esc(text)}</p>${thm ? `<div class="links"><code>${esc(thm)}</code><small class="note">LeanLaunch/Proofs/Slots.lean · statement in standard/FairPresale/Standard.lean</small></div>` : ""}</div>
+        <div class="side2">${d ? `<span class="pill accepted">checked, signature verified</span><button class="linkbtn" data-record="${esc(d.record)}">signed record</button>` : id === "F2" ? (f.frozen && f.match ? `<span class="pill accepted">read: frozen, pinned build</span>` : `<span class="pill">${f.match === null ? "no build pinned" : "not met"}</span>`) : `<span class="pill">not checked yet</span>`}</div></div>`; }).join("")}
       <p class="note">Not proven: the compiled bytes against the source; the entrypoint's account walk (tested); Finalize's liveness beyond SOL refunds (F9).</p></div>`;
   }
   function chainCard(r) {
@@ -274,6 +284,7 @@ export function launchPage(x) {
       const altOk = r.alt && !r.alt.error, amm = l.venue === LV.AMM, step = (n, title, done, body) => `<li class="${done ? "done" : ""}"><b>${n}. ${title}</b>${body}</li>`;
       out.push(`<h3 style="margin-top:6px"><span class="tag">anyone</span>Finalize</h3><p class="note">Finalize takes the 5% fee and puts the rest into a new pool on ${esc(LV.VENUES[l.venue])}. Anyone can send it${amm ? "" : "; the sender lends the venue's rent for the instruction and gets back what is not spent"}.</p>
         ${altOk ? "" : `<div class="msg warn">${esc(r.alt?.error || "The cluster's lookup table could not be read.")} Finalize is sent with it (a list of the builds' fixed addresses, frozen, so that the transaction fits). Anyone can make it: three transactions, about 0.003 SOL of rent that cannot be taken back.</div><button class="go ghost" id="lAlt" type="button">Make the lookup table</button>`}
+        ${(r.short || []).map((x2) => `<div class="msg bad">Finalize would fail: ${esc(x2.what)} (${fmt(x2.amount, 9, 9)} SOL) goes to ${esc(short(x2.to))}, which holds nothing, and is below the ${fmt(M.rent(0), 9, 9)} SOL an empty account needs. Someone must first send that account at least ${fmt(M.rent(0) - x2.amount, 9, 9)} SOL.</div>`).join("")}
         <ol class="fsteps">${amm ? step(1, "Open the pool", r.prepDone, r.prepDone ? `<small>Opened: ${acct(r.prep.pool, r.cluster)} (empty until Finalize)</small>` : `<small>A fresh Lean AMM pool of 1% fee, its vaults and LP mint, made by your wallet (about 0.01 SOL of rent). Nobody can deposit before Finalize.</small><button class="go" id="lPrep" type="button"${altOk ? "" : " disabled"}>Open the pool</button>`) : ""}
           ${step(amm ? 2 : 1, "Finalize", false, `<button class="go" id="lFinalize" type="button"${altOk && (!amm || r.prepDone) ? "" : " disabled"}>Finalize</button>`)}</ol>`);
     }
@@ -291,7 +302,8 @@ export function launchPage(x) {
     $("launch").innerHTML = `${back}
       <div class="bhead"><h1>${tokName(r)}</h1>
         <div class="row">${phasePill(p)}${clusterChip(c)}<span class="chip">${esc(LV.VENUES[l.venue])}</span><span class="chip">${qsym(l)}</span>${l.protocol ? '<span class="chip">protocol handover</span>' : ""}${r.name ? '<span class="selfd"><i>name self-described</i></span>' : ""}</div>
-        <div class="kindband" style="border-left-color:${isTest(c) ? "var(--warn)" : "var(--bad)"}"><div><b>${isTest(c) ? "Devnet: test tokens only." : "Mainnet: real funds."} ${r.self?.frozen ? "The launch program is frozen (read now) and under review." : r.self?.authority ? `The launch program can still be upgraded by ${esc(short(r.self.authority))} (read now).` : "The launch program is under review."}</b><p>Its rules are stated as the Fair Presale Standard and proven of its Lean source as listed below; its deployed bytes are tested, not proven. Nothing here is about the token's price. Check the mint address, not the name.</p></div></div></div>
+        ${l.protocol ? protoBanner(l, l.quoteDecimals, qsym(l)) : ""}
+        <div class="kindband" style="border-left-color:${isTest(c) ? "var(--warn)" : "var(--bad)"}"><div><b>${isTest(c) ? "Devnet: test tokens only." : "Mainnet: real funds."} ${r.facts?.frozen ? `The launch program is frozen${r.facts.match ? " and of the build pinned in this site" : r.facts.match === false ? ", <span class=\"bad\">and not the build pinned in this site</span>" : ", with no build pinned in this site"} (read now). It is under review.` : r.facts?.authority ? `The launch program can still be upgraded by ${esc(short(r.facts.authority))} (read now).` : "The launch program is under review."}${!isTest(c) && !(r.facts?.frozen && r.facts?.match) ? " This page sends nothing to it on mainnet." : ""}</b><p>Its rules are stated as the Fair Presale Standard and proven of its Lean source as listed below; its deployed bytes are tested, not proven. Nothing here is about the token's price. Check the mint address, not the name.</p></div></div></div>
       ${timeline(l, c)}
       <div class="bgrid" style="margin-top:22px"><div style="display:grid;gap:22px;min-width:0">
         ${raiseCard(r)}${allocCard(r)}${feeCard(r)}${venueCard(r)}${l.protocol ? protoCard(r) : ""}${provenCard(r)}${covered()}${chainCard(r)}</div>
@@ -324,8 +336,9 @@ export function launchPage(x) {
       const existing = r.receipts[0]?.address || null, kp = existing ? null : Keypair.generate(), rc = existing || kp.publicKey.toBase58();
       const t = await build(LV.contributeTx({ read: read(c), pin, address: r.address, wallet: w, amount: v.a, receipt: existing ? null : rc, existing, shown }));
       if (!(await x.confirmTx(`Contribute ${fmt(v.a, qd)} ${q}`, [...facts, ["You send", `${fmt(v.a, qd)} ${q}`], ["Receipt", existing ? `your receipt ${short(existing)} (topped up)` : `a new account in your name (about ${fmt(M.rent(L.RECEIPT_SIZE), 9, 4)} SOL of rent, returned when you claim or are refunded)`],
-        ["If it closed then", `${fmt(v.sh.tokens, l.decimals, 2)} ${sym(r)} for you, ${fmt(v.sh.back, qd)} ${q} back`]],
-        `It cannot be withdrawn while the window is open. After it: tokens and any part above the hard cap at claim, or the whole amount back if the soft cap is missed or nobody finalizes by ${date(l.deadline)}.`))) return;
+        ["If it closed then", `${fmt(v.sh.tokens, l.decimals, 2)} ${sym(r)} for you, ${fmt(v.sh.back, qd)} ${q} back`],
+        ...(l.protocol ? [["A protocol program", short(l.protocol.program)], ...protoWords(l, qd, q).map((w2) => ["It gets", w2])] : [])],
+        `${l.protocol ? "This launch hands part of the raise and the supply to a protocol program; what that program does is its own code's, not covered by the launch program's proofs. " : ""}It cannot be withdrawn while the window is open. After it: tokens and any part above the hard cap at claim, or the whole amount back if the soft cap is missed or nobody finalizes by ${date(l.deadline)}.`))) return;
       if (kp) store.add(rKey(c, w), rc);
       await send(`Contribute ${fmt(v.a, qd)} ${q}`, t.ixs, kp ? [kp] : [], c, true);
       await after();
@@ -393,6 +406,7 @@ export function launchPage(x) {
     if (m && !solved && !P[1].length) P[1].push("These shares leave nothing for contributors or the pool.");
     if (solved && solved.team > supply / 10n) P[1].push("The team's share comes to more than a tenth of the supply once rounded: lower it a little.");
     if (solved && solved.team > 0n && !M.isKey(W.team)) P[1].push("Name the team's recipient (a wallet).");
+    if (solved && solved.team > 0n && W.team === me()) P[1].push("The team's recipient must be another wallet than the one announcing: Announce takes each account once.");
     const soft = parse(W.soft, qd), hard = parse(W.hard, qd);
     if (!soft || !hard) P[3].push("Enter both caps."); else if (soft > hard) P[3].push("The soft cap is at most the hard cap.");
     if (!W.venue) P[4].push("Choose a venue.");
@@ -414,13 +428,19 @@ export function launchPage(x) {
     const table = solved ? [[LV.PRESALE, solved.presale], [LV.POOL, solved.pool], ...(solved.team ? [[LV.TEAM, solved.team]] : []), ...(solved.protocol ? [[LV.PROTOCOL, solved.protocol]] : [])] : [];
     if (!me()) P[7].push("Connect the wallet that holds the supply.");
     if (!pin.programs.some((p) => p.venue === W.venue) && W.venue) P[4].push("That venue's launch program is not deployed on this cluster.");
-    return { P, supply, qd, solved, table, bps, soft, hard, start, end, protocol, m, team: solved?.team ? W.team : me() || W.team, ok: P.every((p) => !p.length) };
+    // a SOL payment below the rent of an empty account into an empty account fails: the fee cuts and the protocol's share at the soft cap
+    const warn = [], r0 = M.rent(0), at = (n) => `${fmt(n, 9, 9)} SOL`;
+    if (W.quote === 0 && soft) {
+      if (L.treasuryCut(soft) < r0) warn.push(`At the soft cap the treasury's cut is ${at(L.treasuryCut(soft))}, below the ${at(r0)} an empty account needs: Finalize fails if the treasury account holds nothing then.`);
+      const pq = W.handover ? soft - L.fee(soft) - (soft * BigInt(bps)) / 10000n : 0n;
+      if (W.handover && pq < r0) warn.push(`At the soft cap the protocol's share is ${at(pq)}, below the ${at(r0)} an empty account needs: Finalize fails unless its destination already holds SOL (someone can send it some first).`);
+    }
+    return { P, warn, supply, qd, solved, table, bps, soft, hard, start, end, protocol, m, team: solved?.team ? W.team : LV.NO_TEAM, burn: solved?.burn || 0n, ok: P.every((p) => !p.length) };
   }
   function renderNew(cluster) {
     if (!clusters().length) { $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a><div class="bhead"><h1>Announce a launch</h1></div>${notDeployed()}`; return; }
     W.cluster = cluster || W.cluster || clusters()[0].cluster;
     if (!W.start) { const t = nowOn(W.cluster) + pinOf(W.cluster).notice + 3600; W.start = localInput(Math.ceil(t / 3600) * 3600); W.end = localInput(Math.ceil(t / 3600) * 3600 + 3 * 86400); }
-    if (!W.team && me()) W.team = me();
     const pl = plan(), c = W.cluster;
     $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a>
       <div class="bhead"><h1>Announce a launch</h1><div class="row">${clusterChip(c)}${clusters().filter((k) => k.cluster !== c).map((k) => `<a class="chip" style="text-decoration:none" href="/launch/new/${esc(k.cluster)}">switch to ${esc(clusterName(k.cluster))} →</a>`).join("")}</div></div>
@@ -431,7 +451,7 @@ export function launchPage(x) {
         <aside class="card panel wsum" id="wSum">${summaryHtml(pl)}</aside></div>`;
     wireNew();
   }
-  const problemsHtml = (pl) => pl.P[W.step].map((t) => `<div class="msg ${/^Reading/.test(t) ? "" : "warn"}">${esc(t)}</div>`).join("");
+  const problemsHtml = (pl) => pl.P[W.step].map((t) => `<div class="msg ${/^Reading/.test(t) ? "" : "warn"}">${esc(t)}</div>`).join("") + ([3, 6, 7].includes(W.step) ? pl.warn.map((t) => `<div class="msg bad">${esc(t)}</div>`).join("") : "");
   const check = (ok, text) => `<div class="ck ${ok === true ? "good" : ok === false ? "bad" : "none"}"><i>${ok === true ? "✓" : ok === false ? "✗" : "·"}</i><span>${text}</span></div>`;
   function stepHtml(pl) {
     const t = W.tok, m = t?.mint, c = W.cluster, qn = W.quote ? "USDC" : "SOL", d = m?.decimals ?? 0, f = (n) => fmt(n, d, 2);
@@ -444,11 +464,12 @@ export function launchPage(x) {
           ${check(m.program !== "2022" || !m.extensions.some((e) => e !== "metadata pointer" && e !== "token metadata"), m.program === "2022" ? `Extensions: ${m.extensions.length ? esc(m.extensions.join(", ")) : "none"} (metadata pointer and token metadata only)` : "No extensions (SPL Token)")}
           ${check(me() ? t.held === m.supply : null, me() ? `This wallet holds ${f(t.held ?? 0n)} of it` : "Connect the wallet that holds the supply")}</div>`}`,
       () => `<h3><span class="tag">2 · supply</span>The allocation table</h3><p class="note">Who gets the supply. The pool's tokens follow from the contributors' so that the pool opens at the contributors' price; the table must add up to the whole supply exactly.</p>
-        <div class="frow"><div class="field"><label for="wTeam">Team, % of supply (0 to 10)</label><input id="wTeam" inputmode="decimal" value="${esc(W.teamPct)}"></div><div class="field"><label for="wTeamTo">Team recipient (vests over 182.5 days)</label><input id="wTeamTo" spellcheck="false" value="${esc(W.team)}" placeholder="a wallet"></div></div>
+        <div class="frow"><div class="field"><label for="wTeam">Team, % of supply (0 to 10)</label><input id="wTeam" inputmode="decimal" value="${esc(W.teamPct)}"></div>${pctBps(W.teamPct) ? `<div class="field"><label for="wTeamTo">Team recipient: another wallet (vests over 182.5 days)</label><input id="wTeamTo" spellcheck="false" value="${esc(W.team)}" placeholder="a wallet"></div>` : `<p class="note" style="align-self:end">No team share: no one receives team tokens (Announce records the System program's address as the recipient).</p>`}</div>
         <label class="check"><input type="checkbox" id="wHand"${W.handover ? " checked" : ""}> <span>Hand part of the supply and of the raise to a protocol program (pinned by its id and the hash of its bytes; chosen in step 7)</span></label>
         ${W.handover ? `<div class="frow"><div class="field"><label for="wProto">Protocol, % of supply</label><input id="wProto" inputmode="decimal" value="${esc(W.protoPct)}"></div><div class="field"><label for="wBps">Pool's share of the raise, % (at most 95)</label><input id="wBps" inputmode="decimal" value="${esc(W.bps)}"></div></div><p class="note">Of what is used: 5% fee, ${esc(W.bps)}% to the pool, the rest (${(95 - Number(W.bps || 0)).toFixed(2)}%) to the protocol.</p>` : ""}
         ${pl.solved ? `${stack(pl.table.map(([k, n]) => [KIND[k][0], n, KIND[k][1]]), pl.supply)}<table class="t"><thead><tr><th>to</th><th>tokens</th><th>share</th></tr></thead><tbody>${pl.table.map(([k, n]) => `<tr><td><span class="sw" style="background:${KIND[k][1]}"></span>${KIND[k][0]}</td><td class="num">${f(n)}</td><td class="num">${pct(n, pl.supply)}</td></tr>`).join("")}
-          <tr class="sum"><td>Total</td><td class="num">${f(pl.supply)}</td><td class="num ${pl.table.reduce((a, [, n]) => a + n, 0n) === pl.supply ? "good" : "bad"}">${pct(pl.table.reduce((a, [, n]) => a + n, 0n), pl.supply)} ${pl.table.reduce((a, [, n]) => a + n, 0n) === pl.supply ? "✓" : "✗"}</td></tr></tbody></table>${pl.solved.team > (pl.supply * (pctBps(W.teamPct) ?? 0n)) / 10000n ? `<p class="note">${pl.solved.team - (pl.supply * (pctBps(W.teamPct) ?? 0n)) / 10000n} base unit${pl.solved.team - (pl.supply * (pctBps(W.teamPct) ?? 0n)) / 10000n === 1n ? "" : "s"} that the split cannot divide go${pl.solved.team - (pl.supply * (pctBps(W.teamPct) ?? 0n)) / 10000n === 1n ? "es" : ""} to the team: the program needs the table to add up exactly.</p>` : ""}` : m ? "" : `<p class="note">Choose the token first.</p>`}`,
+          <tr class="sum"><td>Total</td><td class="num">${f(pl.solved.supply)}</td><td class="num ${pl.table.reduce((a, [, n]) => a + n, 0n) === pl.solved.supply ? "good" : "bad"}">${pct(pl.table.reduce((a, [, n]) => a + n, 0n), pl.solved.supply)} ${pl.table.reduce((a, [, n]) => a + n, 0n) === pl.solved.supply ? "✓" : "✗"}</td></tr></tbody></table>
+        ${pl.burn ? `<p class="note">This supply does not split exactly between contributors and the pool: the Announce transaction first burns ${pl.burn} base unit (${f(pl.burn)}) from your account, so that the table is the whole supply.</p>` : pl.solved.team > (pl.supply * (pctBps(W.teamPct) ?? 0n)) / 10000n ? `<p class="note">One base unit that the split cannot divide goes to the team: the program needs the table to add up exactly.</p>` : ""}` : m ? "" : `<p class="note">Choose the token first.</p>`}`,
       () => `<h3><span class="tag">3 · currency</span>What contributors pay in</h3><div class="opts">${[[0, "SOL", "Contributions are lamports in the launch account. A SOL refund always goes through (slot F8r)."], [1, "USDC", "Contributions sit in a USDC account of the launch. USDC's issuer can freeze accounts: refunds and claims would then stop until it unfreezes them."]].map(([v, n, d2]) => `<button type="button" class="opt" data-quote="${v}" aria-pressed="${W.quote === v}"><b>${n}</b><span>${d2}</span></button>`).join("")}</div>`,
       () => `<h3><span class="tag">4 · caps</span>Soft and hard caps (${qn})</h3><div class="frow"><div class="field"><label for="wSoft">Soft cap: below it, everyone is refunded</label><input id="wSoft" inputmode="decimal" value="${esc(W.soft)}" placeholder="${W.quote ? "10000" : "50"}"></div><div class="field"><label for="wHard">Hard cap: above it, contributions are scaled down</label><input id="wHard" inputmode="decimal" value="${esc(W.hard)}" placeholder="${W.quote ? "50000" : "250"}"></div></div>
         ${pl.solved && pl.soft && pl.hard ? `<div class="facts"><div><span>Price at the soft cap</span><b class="num">${sig(price(pl.soft, pl.solved.presale, d, pl.qd))} ${qn} a token</b></div><div><span>Price at the hard cap and above</span><b class="num">${sig(price(pl.hard, pl.solved.presale, d, pl.qd))} ${qn} a token</b></div><div><span>Fee at the hard cap</span><b class="num">${fmt(L.fee(pl.hard), pl.qd)} ${qn}</b></div></div>` : ""}
@@ -476,15 +497,15 @@ export function launchPage(x) {
     if (!M.isKey(W.pp)) return "";
     if (!k) return `<div class="msg"><span class="spin"></span>Reading the program from the chain…</div>`;
     if (k.problem) return `<div class="msg bad">${esc(k.problem)}</div>`;
-    return `<div class="cks">${check(k.frozen ? true : null, k.frozen ? `Frozen (${k.loader === "v2" ? "loader v2" : "no upgrade authority"})` : `Upgradeable by ${esc(short(k.authority))}: Finalize will refuse unless it is frozen with these same bytes by then`)}
+    return `<div class="cks">${check(k.frozen ? true : null, k.frozen ? "Frozen: an executable program of the upgradeable loader, no upgrade authority" : `Upgradeable by ${esc(short(k.authority))}: Finalize will refuse unless it is frozen with these same bytes by then`)}
       ${check(W.phash ? W.phash.toLowerCase() === k.hash : true, `SHA-256 of its ${k.size.toLocaleString("en-US")} bytes on chain: <code class="wrap">${esc(k.hash)}</code>${W.phash ? (W.phash.toLowerCase() === k.hash ? " matches yours" : " is not the one you expect") : ""}`)}
-      ${check(k.row ? k.row.tier !== "listed" : null, k.row ? `In the directory: ${TIER[k.row.tier] || esc(k.row.tier)}. <a href="/p/${esc(W.pp)}/${esc(W.cluster)}">Its row →</a>` : "Not in the directory: what it does is not shown anywhere on this site.")}</div>`;
+      ${check(null, `What it does with what it receives is its own code's. ${dirLink(W.pp, W.cluster)}`)}</div>`;
   }
   function reviewHtml(pl) {
     const pin = pinOf(W.cluster), d = pl.m?.decimals ?? 0, qn = W.quote ? "USDC" : "SOL", p = pl.protocol, rows = [
       ["Currency", qn], ["Venue", W.venue ? LV.VENUES[W.venue] : "–"], ["Window opens", pl.start ? date(pl.start) : "–"], ["Window closes", pl.end ? date(pl.end) : "–"], ["Finalize deadline", pl.end ? date(pl.end + pin.window) : "–"],
       ["Soft cap", pl.soft ? `${fmt(pl.soft, pl.qd)} ${qn}` : "–"], ["Hard cap", pl.hard ? `${fmt(pl.hard, pl.qd)} ${qn}` : "–"], ["Pool's share of what is used", `${(pl.bps / 100).toFixed(2)}%`],
-      ...pl.table.map(([k, n]) => [`Table: ${KIND[k][0].toLowerCase()}`, `${fmt(n, d, d)} (${n} base units)`]), ["Team recipient", pl.team ? short(pl.team) : "–"], ["Team vesting", "182.5 days, linear, from the pool's opening"],
+      ...pl.table.map(([k, n]) => [`Table: ${KIND[k][0].toLowerCase()}`, `${fmt(n, d, d)} (${n} base units)`]), ["Team recipient", pl.team === LV.NO_TEAM ? "none (no team share)" : short(pl.team)], ...(pl.burn ? [["Burned first", `${pl.burn} base unit, so that the table is the whole supply`]] : []), ["Team vesting", "182.5 days, linear, from the pool's opening"],
       ["Mint", W.mint ? short(W.mint) : "–"], ["Mint authority at Announce", W.mintMode ? "the launch's authority (for the protocol)" : "none"], ["Launcher", me() ? short(me()) : "–"],
       ["Protocol program", p ? short(p.program) : "none"], ...(p ? [["Its SHA-256", `${p.hash.slice(0, 16)}…`], ["Destination (derived on chain)", short(p.destination)], ["LP", p.lpMode ? "handed to the protocol" : W.venue === LV.DAMM ? "locked" : "burned"]] : [["LP", W.venue === LV.DAMM ? "locked for ever" : "burned"]])];
     return `<p class="note">Announce writes these into the launch account, once; anyone can read them there and no instruction changes them.</p><div class="facts disclose">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>
@@ -528,9 +549,9 @@ export function launchPage(x) {
     const p = W.pp;
     if (!M.isKey(p)) return renderNew(W.cluster);
     renderNew(W.cluster);
-    const [k, row] = await Promise.all([LV.checkProtocol({ read: read(W.cluster), program: p }).catch((e) => ({ problem: e.message })), dirOf().then((rows) => tierOf(rows, p, W.cluster))]);
+    const k = await LV.checkProtocol({ read: read(W.cluster), program: p }).catch((e) => ({ problem: e.message }));
     if (W.pp !== p) return;
-    W.pcheck = { ...k, row };
+    W.pcheck = k;
     if (x.route()[0] === "launch") renderNew(W.cluster);
   }
   async function announce() {
@@ -542,7 +563,7 @@ export function launchPage(x) {
     let t;
     try {
       t = await LV.announceTx({ read: read(c), pin: pinOf(c), venue: W.venue, launcher: w, launch: kp.publicKey.toBase58(), mint: W.mint, now: nowOn(c),
-        t: { quote: W.quote, start: pl.start, end: pl.end, soft: pl.soft, hard: pl.hard, bps: pl.bps, table: pl.table, team: pl.team, protocol: pl.protocol } });
+        t: { quote: W.quote, start: pl.start, end: pl.end, soft: pl.soft, hard: pl.hard, bps: pl.bps, table: pl.table, team: pl.team, protocol: pl.protocol, burn: pl.burn } });
     } catch (e) { $("wProblems").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; return; }
     const d = pl.m.decimals;
     if (!(await x.confirmTx("Announce the launch", [["Cluster", clusterName(c)], ["Program", short(t.program)], ["Launch account", short(kp.publicKey.toBase58())], ["Moves", `${fmt(pl.supply, d, 2)} tokens, the whole supply, into the vault ${short(t.vault)}`],

@@ -28,9 +28,9 @@ async function ask(url, addresses, fetchFn) {
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getMultipleAccounts', params: [addresses, { encoding: 'base64', commitment: 'confirmed' }] }) });
   const j = await r.json();
   if (j.error || !Array.isArray(j.result?.value) || j.result.value.length !== addresses.length) throw new Error(j.error?.message || `the node answered ${r.status ?? 'nothing usable'}`);
-  return j.result.value.map((v) => v && { owner: v.owner, lamports: BigInt(v.lamports), data: b64(v.data[0]) });
+  return j.result.value.map((v) => v && { owner: v.owner, lamports: BigInt(v.lamports), data: b64(v.data[0]), executable: !!v.executable });
 }
-const agree = (x, y) => x.every((a, i) => (a === null) === (y[i] === null) && (a === null || (a.owner === y[i].owner && a.lamports === y[i].lamports && sameBytes(a.data, y[i].data))));
+const agree = (x, y) => x.every((a, i) => (a === null) === (y[i] === null) && (a === null || (a.owner === y[i].owner && a.lamports === y[i].lamports && a.executable === y[i].executable && sameBytes(a.data, y[i].data))));
 
 /** A chain reader over nodes asked directly: read(addresses) → for each, { owner, lamports, data } or null. Every
  * node is asked; at least `min` (default 2) must answer, and all that answer must give the same owner, lamports and bytes for
