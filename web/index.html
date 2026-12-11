@@ -374,6 +374,93 @@
   ol.fsteps li.done > b::after { content: " ✓"; color: var(--ok-ink); }
   .msgs { display: grid; gap: 8px; } .msgs:empty { display: none; }
 
+  /* launches, the simple layer: hero and how-it-works, cards, the launch page's status, trust strip, details, the wizard */
+  .lhero { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 34px; align-items: center; margin: 8px 0 38px; }
+  .lhero h1 { font: 650 clamp(40px, 6vw, 72px)/.98 var(--display); letter-spacing: -.035em; margin: 0 0 16px; text-wrap: balance; }
+  .lhero-t > p { color: var(--on-2); font-size: 18px; max-width: 540px; margin: 0 0 24px; }
+  .lhero-go { display: flex; flex-wrap: wrap; gap: 14px; } .lhero-go .go { width: auto; padding: 0 26px; display: inline-grid; place-items: center; text-decoration: none; }
+  .lhero-go .go:not(.ghost) { background: var(--paper); color: var(--accent); } .lhero-go .go.ghost { background: transparent; color: var(--on); box-shadow: inset 0 0 0 2px var(--on-line); height: 52px; }
+  .lhero-go .go.ghost:hover { background: rgba(255,255,255,.08); }
+  .lhero-how h3 { font-size: 22px; }
+  ol.lhow { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; counter-reset: lh; }
+  ol.lhow li { counter-increment: lh; display: grid; grid-template-columns: 34px 1fr; gap: 2px 12px; font-size: 14.5px; color: var(--ink-2); position: relative; }
+  ol.lhow li::before { content: counter(lh); grid-row: span 2; width: 30px; height: 30px; display: grid; place-items: center; font: 14px var(--pixel); background: var(--accent); color: #fff; }
+  :root[data-theme="night"] ol.lhow li::before { background: var(--brand); }
+  ol.lhow li b { color: var(--ink); font-weight: 600; font-size: 15.5px; } ol.lhow li > span { grid-column: 2; }
+  ol.lhow.mine li::before { background: var(--paper-3); color: var(--ink-2); } ol.lhow.mine li.done::before { content: "✓"; background: var(--ok); color: #fff; font-family: var(--sans); font-weight: 700; }
+  ol.lhow.mine li.now::before { background: var(--accent); color: #fff; box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent); } ol.lhow.mine li.skip { opacity: .45; }
+  ol.lhow.mine li.now b::after { content: "  ← now"; font: 11px var(--pixel); color: var(--accent); text-transform: uppercase; }
+  ol.lhow.small { gap: 9px; } ol.lhow.small li { font-size: 13.5px; grid-template-columns: 26px 1fr; } ol.lhow.small li::before { width: 22px; height: 22px; font-size: 11px; grid-row: auto; }
+  .lbrowse { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; border-top: 1px solid var(--on-line); padding-top: 26px; scroll-margin-top: 90px; }
+  .lbrowse h2 { font: 650 34px/1 var(--display); letter-spacing: -.02em; margin: 0; }
+  .nettabs { display: inline-flex; background: rgba(0,0,0,.18); padding: 4px; gap: 4px; }
+  .nettabs button { border: 0; background: none; color: var(--on-2); padding: 9px 16px; cursor: pointer; font-weight: 600; display: grid; text-align: left; line-height: 1.2; }
+  .nettabs button small { font-weight: 400; font-size: 12px; color: var(--on-3); } .nettabs button[aria-selected="true"] { background: var(--paper); color: var(--accent); } .nettabs button[aria-selected="true"] small { color: var(--ink-3); }
+  .lempty { display: grid; gap: 10px; justify-items: center; margin-top: 20px; } .lempty b { font: 600 22px var(--display); color: var(--ink); } .lempty .go { width: auto; padding: 0 26px; display: inline-grid; place-items: center; text-decoration: none; }
+  .lav { --h: 230; flex: none; width: 44px; height: 44px; border-radius: 50%; display: inline-grid; place-items: center; font: 600 16px var(--display); color: #fff; background: linear-gradient(135deg, hsl(var(--h) 75% 52%), hsl(calc(var(--h) + 40) 70% 38%)); }
+  .lav.big { width: 64px; height: 64px; font-size: 24px; }
+  .lc-top { align-items: center; } .lc-top .lc-name { flex: 1; }
+  .lc-name { font-size: 20px; gap: 1px; }
+  .lc-sub { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 13.5px; color: var(--ink-2); } .lc-sub .good { color: var(--ok-ink); font-weight: 600; }
+  .lc-proto { background: color-mix(in srgb, var(--bad) 11%, var(--paper)); color: var(--bad-ink); font-size: 13px; padding: 9px 11px; line-height: 1.4; } .lc-proto b { font-weight: 600; }
+  .lc-foot { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--ink-3); border-top: 1px solid var(--paper-3); padding-top: 10px; } .lc-foot .bad { color: var(--bad-ink); } .lc-foot .good { color: var(--ok-ink); }
+  .lhead { display: flex; gap: 18px; align-items: center; } .lhead > div { display: grid; gap: 10px; min-width: 0; } .lhead h1 small { font: 500 .5em var(--sans); color: var(--on-2); letter-spacing: 0; }
+  .lprotob { margin-bottom: 22px; max-width: 820px; }
+  .lcol { display: grid; gap: 22px; min-width: 0; }
+  .lstatus { display: grid; gap: 2px; padding-left: 14px; border-left: 5px solid var(--ink-3); } .lstatus.good { border-color: var(--ok); } .lstatus.warn { border-color: var(--warn); } .lstatus.bad { border-color: var(--bad); }
+  .lstatus > span { color: var(--ink-3); font-size: 14px; font-weight: 600; } .lstatus b { font: 650 clamp(28px, 4vw, 40px)/1.05 var(--display); letter-spacing: -.03em; } .lstatus small { color: var(--ink-3); font-size: 13px; }
+  .ltrust { display: flex; flex-wrap: wrap; gap: 8px; }
+  .ltrust > span { display: inline-flex; gap: 7px; align-items: center; background: var(--paper); color: var(--ink); font-size: 13.5px; padding: 7px 11px 7px 8px; box-shadow: 3px 3px 0 var(--deep); }
+  .ltrust i { font-style: normal; font-weight: 700; width: 18px; height: 18px; display: inline-grid; place-items: center; font-size: 11px; background: var(--paper-3); color: var(--ink-3); }
+  .ltrust .good i { background: var(--ok); color: #fff; } .ltrust .bad i { background: var(--bad); color: #fff; } .ltrust .bad { color: var(--bad-ink); }
+  .lnet { margin: -8px 0 0; color: var(--on-2); font-size: 13.5px; } .lnet a { color: var(--on); } .lnet .bad { color: #ffd0d2; }
+  .ldh { font: 650 26px/1.1 var(--display); letter-spacing: -.02em; margin: 14px 0 -8px; }
+  .ldxs { display: grid; gap: 10px; }
+  details.ldx { background: var(--paper); color: var(--ink); box-shadow: 5px 5px 0 var(--deep); }
+  details.ldx > summary { list-style: none; cursor: pointer; padding: 16px 20px; display: grid; grid-template-columns: 1fr auto; gap: 2px 14px; align-items: center; }
+  details.ldx > summary::-webkit-details-marker { display: none; }
+  details.ldx > summary::after { content: "+"; grid-row: 1 / span 2; grid-column: 2; font: 22px var(--pixel); color: var(--accent); } details.ldx[open] > summary::after { content: "–"; }
+  details.ldx > summary b { font: 600 18px var(--display); } details.ldx > summary small { color: var(--ink-3); font-size: 13.5px; }
+  details.ldx > summary:hover b { color: var(--accent); }
+  .ldx-b { padding: 0 20px 20px; display: grid; gap: 14px; min-width: 0; } .ldx-b > * { min-width: 0; }
+  .panel details.ldx { box-shadow: none; background: var(--paper-2); } .panel details.ldx > summary { padding: 12px 14px; } .panel .ldx-b { padding: 0 14px 14px; }
+  .you h3 { font-size: 22px; }
+  .lamt { display: flex; align-items: center; border: 2px solid var(--paper-3); background: var(--paper); } .lamt:focus-within { border-color: var(--accent); }
+  .lamt input { flex: 1; width: 0; min-width: 0; border: 0 !important; height: 56px !important; font: 600 24px var(--display) !important; padding: 0 14px; background: none; color: var(--ink); outline: none; }
+  .lamt span { padding: 0 14px; font-weight: 600; color: var(--ink-3); }
+  .lquick { display: flex; flex-wrap: wrap; gap: 6px; }
+  .lquick button { border: 1.5px solid var(--paper-3); background: var(--paper); color: var(--ink-2); padding: 6px 12px; cursor: pointer; font-size: 13.5px; font-weight: 600; }
+  .lquick button:hover, .lquick button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); } .lquick button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 7%, var(--paper)); }
+  .lget { display: grid; gap: 2px; background: var(--paper-2); padding: 12px 14px; } .lget span { font-size: 13px; color: var(--ink-3); } .lget b { font: 650 24px/1.15 var(--display); letter-spacing: -.02em; overflow-wrap: anywhere; } .lget small { font-size: 12.5px; color: var(--ink-3); }
+  .lest:empty { display: none; }
+  ul.lpromise { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; font-size: 13px; color: var(--ink-2); } ul.lpromise li::before { content: "✓"; color: var(--ok-ink); font-weight: 700; margin-right: 8px; }
+  .lmine { background: var(--paper-2); padding: 12px 14px; }
+  .lsub { color: var(--on-2); margin: 0; max-width: 640px; }
+  ol.wsteps2 { list-style: none; margin: 0 0 22px; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  ol.wsteps2 button { width: 100%; display: flex; gap: 10px; align-items: center; border: 0; background: rgba(0,0,0,.16); color: var(--on-2); padding: 12px 14px; cursor: pointer; font-weight: 600; text-align: left; }
+  ol.wsteps2 i { font-style: normal; flex: none; width: 26px; height: 26px; display: grid; place-items: center; font: 13px var(--pixel); background: var(--on-line); color: var(--on); }
+  ol.wsteps2 li.done i { background: var(--ok); font-family: var(--sans); font-weight: 700; } ol.wsteps2 li.now button { background: var(--paper); color: var(--ink); } ol.wsteps2 li.now i { background: var(--accent); color: #fff; }
+  .wiz2 { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 24px; align-items: start; }
+  .wiz2 #wPanel { gap: 18px; } .wiz2 #wPanel > h3 { font-size: 24px; }
+  h3.sub { font: 600 18px var(--display); margin: 8px 0 -6px; } h3.sub small { font: 400 13px var(--sans); color: var(--ink-3); }
+  .hint { display: block; font-size: 12.5px; color: var(--ink-3); margin-top: 2px; line-height: 1.4; }
+  .field .lquick { margin: 2px 0 4px; }
+  .rec { font: 11px var(--pixel); text-transform: uppercase; background: var(--ok); color: #fff; padding: 3px 6px; margin-left: 6px; vertical-align: 2px; }
+  .opts.two { grid-template-columns: 1fr 1fr; }
+  details.wadv { border: 2px dashed var(--paper-3); padding: 0 14px; } details.wadv[open] { padding-bottom: 14px; display: grid; gap: 12px; }
+  details.wadv > summary { cursor: pointer; padding: 12px 0; font-weight: 600; color: var(--ink-2); font-size: 14.5px; } details.wadv > summary:hover { color: var(--accent); }
+  details.wadv[open] > * + * { margin-top: 12px; }
+  .wtok { display: flex; gap: 12px; align-items: center; } .wtok > div { display: grid; min-width: 0; } .wtok b { font: 600 18px var(--display); overflow-wrap: anywhere; } .wtok small { color: var(--ink-3); font-size: 13px; }
+  .lplain { display: grid; gap: 10px; background: var(--paper-2); padding: 16px 18px; border-left: 5px solid var(--accent); } .lplain p { margin: 0; color: var(--ink-2); font-size: 15px; } .lplain b { color: var(--ink); font-weight: 600; }
+  @media (max-width: 1000px) {
+    .lhero, .wiz2 { grid-template-columns: 1fr; }
+    ol.wsteps2 { grid-template-columns: repeat(4, auto); overflow-x: auto; } ol.wsteps2 li:not(.now) span { display: none; }
+  }
+  @media (max-width: 560px) {
+    .opts.two { grid-template-columns: 1fr; } .nettabs { width: 100%; } .nettabs button { flex: 1; }
+    .lhead { gap: 12px; } .lav.big { width: 48px; height: 48px; font-size: 18px; }
+  }
+
   @media (max-width: 1000px) {
     .wiz { grid-template-columns: 1fr; } ol.wsteps { position: static; display: flex; overflow-x: auto; gap: 14px; padding-bottom: 4px; } ol.wsteps li { flex: none; } .wsum { position: static; }
     .bgrid, .twocol, .fgrid, .read { grid-template-columns: 1fr; }
