@@ -343,10 +343,12 @@ export async function finalizeTx({ read, pin, address, wallet, alt, prep = null,
 export const cpmmConfigOk = (a, net) => !!a && a.owner === String(net.cpmm) && a.data.length === 236 && M.hex(Uint8Array.from(a.data).slice(0, 8)) === 'daf42168cbcb2b6f' && a.data[9] === 0;
 /** A CPMM fee tier as read: { address, index, fee (the trade fee, of 10^6), open }. */
 export const cpmmTier = (address, a) => { const d = new DataView(Uint8Array.from(a.data).buffer); return { address, index: d.getUint16(10, true), fee: Number(d.getBigUint64(12, true)), open: a.data[9] === 0 }; };
-/** CPMM's fee tiers open to new pools among `addresses` (a scan of CPMM's 236-byte accounts), cheapest first. */
+/** CPMM's fee tiers open to new pools among `addresses`, cheapest first, one per rate. */
 export async function cpmmTiers({ read, pin, addresses }) {
   const net = netKey(pin), got = await read(addresses);
-  return addresses.map((k, i) => (cpmmConfigOk(got[i], net) ? cpmmTier(k, got[i]) : null)).filter(Boolean).sort((a, b) => a.fee - b.fee || a.index - b.index);
+  // one per rate (Raydium has several configs of a rate): the lowest index, its standard one
+  return addresses.map((k, i) => (cpmmConfigOk(got[i], net) ? cpmmTier(k, got[i]) : null)).filter(Boolean).sort((a, b) => a.fee - b.fee || a.index - b.index)
+    .filter((t, i, all) => i === 0 || all[i - 1].fee !== t.fee);
 }
 
 /** CPMM, after a Finalize whose LockLp did not go (or went in a second transaction that failed): LockLp alone, by
