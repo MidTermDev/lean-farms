@@ -11,7 +11,7 @@ import * as LV from "../src/launchverify.js";
 import * as M from "../src/market.js";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE || "/home/ubuntu/site-reorg/tools/node_modules/playwright-core/index.mjs");
-const { Transaction, VersionedTransaction } = (await import("../node_modules/@solana/web3.js/lib/index.cjs.js")).default;
+const { Transaction, VersionedTransaction, PublicKey } = (await import("../node_modules/@solana/web3.js/lib/index.cjs.js")).default;
 const here = path.dirname(fileURLToPath(import.meta.url)), out = process.argv[2] || path.join(here, "shots");
 mkdirSync(out, { recursive: true });
 const PORT = Number(process.env.PORT || 18540), page0 = `http://127.0.0.1:${PORT + 1}`;
@@ -179,7 +179,30 @@ for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["desktop", 
 // the wizard
 for (const vp of ["desktop", "mobile"]) {
   const { ctx, tab, errors } = await open(vp);
-  await tab.goto(`${page0}/launch/new/devnet`); await tab.waitForSelector("#wMint", { timeout: 20000 });
+  await tab.goto(`${page0}/launch/new/devnet`); await tab.waitForSelector("#tName", { timeout: 20000 });
+  // "Create a new token" (the default): the form, its rules, what the wallet is asked to sign, for each token program
+  check(`${vp}: wizard, new token: the form is first, with Token-2022 chosen, and asks for a name and a symbol`, /Create a new token/.test(await text(tab)) && (await tab.locator('[data-tprog="2022"][aria-pressed="true"]').count()) === 1 && /Give the token a name/.test(await text(tab)) && await tab.locator("#tGo").isDisabled());
+  await tab.fill("#tName", "Lumen Test"); await tab.fill("#tSym", "LUMT"); await tab.fill("#tSup", "1000000"); await tab.waitForTimeout(700);
+  check(`${vp}: wizard, new token: filled in, it can be created; no freeze authority, the mint authority revoked at Announce`, !(await tab.locator("#tGo").isDisabled()) && /No freeze authority/.test(await text(tab)) && /1,000,000 tokens, minted to this wallet/.test(await text(tab)));
+  await shot(tab, `wizard-newtoken-${vp}`);
+  for (const prog of ["2022", "spl"]) {
+    await tab.click(`[data-tprog="${prog}"]`); await tab.waitForTimeout(300);
+    const n = await nSigned(tab);
+    await tab.click("#tGo"); await tab.waitForSelector("#txDialog[open]", { timeout: 20000 });
+    const sum = await tab.locator("#txBody").innerText();
+    check(`${vp}: wizard, new token (${prog}): the summary before the wallet: the program, the supply, no freeze authority, the name locked`, new RegExp(prog === "spl" ? "SPL Token" : "Token-2022").test(sum) && /1,000,000 tokens, 6 decimals/.test(sum) && /Freeze authority\s*none/.test(sum) && /locked for ever/.test(sum), sum.slice(0, 300));
+    await tab.click("#txGo");
+    const tx = await signed(tab, n), progs = tx.instructions.map((x) => x.programId.toBase58());
+    const tp = prog === "spl" ? "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" : "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", mint = tx.instructions[0].keys[1].pubkey.toBase58();
+    const mintTo = tx.instructions.at(-1), init = tx.instructions.find((x) => x.programId.toBase58() === tp && x.data[0] === 20);
+    check(`${vp}: wizard, new token (${prog}): the wallet signs one transaction: the mint made by ${prog === "spl" ? "SPL Token, Metaplex's metadata" : "Token-2022 with its metadata pointer and metadata, its update authority removed"}, InitializeMint2 with no freeze authority and the wallet as mint authority, the whole supply minted to the wallet's account`,
+      progs[0] === "11111111111111111111111111111111" && tx.instructions[0].keys[1].isSigner && (prog === "spl" ? progs.includes("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s") : progs.filter((x) => x === tp).length === 5)
+      && init && init.data[1] === 6 && init.data.slice(2, 34).equals(new PublicKey(wallet).toBuffer()) && init.data[34] === 0
+      && mintTo.programId.toBase58() === tp && mintTo.data[0] === 7 && mintTo.data.readBigUInt64LE(1) === 1_000_000_000_000n && mintTo.keys[0].pubkey.toBase58() === mint && mintTo.keys[2].pubkey.toBase58() === wallet, progs.join());
+    await tab.waitForTimeout(2500);
+    await tab.click('[data-tmode="new"]').catch(() => {}); await tab.waitForTimeout(300);
+  }
+  await tab.click('[data-tmode="old"]'); await tab.waitForSelector("#wMint", { timeout: 20000 });
   await tab.fill("#wMint", LA.nova); await tab.waitForSelector(".cks", { timeout: 20000 }); await tab.waitForTimeout(400);
   let t = await text(tab);
   check(`${vp}: wizard, token: the mint is read (Token-2022, its maker's name, the supply), its mint authority is the wallet's and will be revoked in the same transaction, the wallet holds the whole supply`,

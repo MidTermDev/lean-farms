@@ -8,6 +8,7 @@ import { Keypair } from "@solana/web3.js";
 import * as M from "./market.js";
 import * as L from "./launch.js";
 import * as LV from "./launchverify.js";
+import * as LM from "./launchmint.js";
 
 /** The Fair Presale Standard v1's slots (lean-launch standard/FairPresale/Standard.lean), each with the theorem that
  * proves it for the program (LeanLaunch/Proofs/Slots.lean) and its state as of lean-launch ec587d0: the per-instruction
@@ -121,6 +122,7 @@ export function launchPage(x) {
         const got = await LV.readLaunches({ read: read(k.cluster), pin: k, addresses: [...new Set(named)] });
         g.items = got.filter((r) => !r.error); g.unread = got.filter((r) => r.error);
         for (const r of g.items) r.name = LV.selfName(r.mintData);
+        await LM.addMetaplexNames(read(k.cluster), g.items);
         if (g.items[0]) skew[k.cluster] = g.items[0].now - Math.floor(Date.now() / 1000);
       } catch (e) { g.error = e.message; }
       groups.push(g);
@@ -171,6 +173,7 @@ export function launchPage(x) {
     if (!r) { cur = { address, missing: true, why: last?.message }; return; }
     skew[r.cluster] = r.now - Math.floor(Date.now() / 1000);
     r.name = LV.selfName(r.mintData);
+    await LM.addMetaplexNames(read(r.cluster), [r]);
     cur = r;
     if (r.l.protocol) { r.proto = await LV.checkProtocol({ read: read(r.cluster), program: r.l.protocol.program }).catch((e) => ({ problem: e.message })); }
     r.facts = await factsOf(r.cluster, r.program);
@@ -394,14 +397,15 @@ export function launchPage(x) {
 
   // ------------------------------------------------------------------ announce a launch
   const STEPS = ["Token", "Allocation", "Currency", "Caps", "Venue", "Timing", "Protocol", "Review"];
-  const W = { step: 0, mint: "", tok: null, teamPct: "0", team: "", handover: false, protoPct: "0", bps: "9000", quote: 0, soft: "", hard: "", venue: null, start: "", end: "", pp: "", pcheck: null, phash: "", seed: "", mintMode: 0, lpMode: 0, ack: false, cluster: null };
+  const W = { step: 0, mint: "", tok: null, teamPct: "0", team: "", handover: false, protoPct: "0", bps: "9000", quote: 0, soft: "", hard: "", venue: null, start: "", end: "", pp: "", pcheck: null, phash: "", seed: "", mintMode: 0, lpMode: 0, ack: false, cluster: null,
+    tm: { mode: "new", program: "2022", name: "", symbol: "", uri: "", decimals: "6", supply: "1000000000", lock: true, made: null } };
   const localInput = (t) => new Date((t - new Date().getTimezoneOffset() * 60) * 1000).toISOString().slice(0, 16);
   const pctBps = (s) => { const v = parse(s, 2); return v == null ? null : v; }; // "2.5" → 250 (basis points)
   /** Everything the form holds, as the program will read it, and what is wrong with it, by step. */
   function plan() {
     if (W.quote === 1 && !LV.usdcOn(W.cluster)) W.quote = 0;
     const pin = pinOf(W.cluster), m = W.tok?.mint, supply = m?.supply ?? 0n, qd = W.quote ? 6 : 9, P = Array.from(STEPS, () => []);
-    if (!m) P[0].push("Name a token mint."); else P[0].push(...W.tok.problems); if (m && W.tok.unread && me()) P[0].push("Reading the token for this wallet…");
+    if (!m) P[0].push(W.tm.mode === "new" ? "Create the token (the button above), or choose one you already made." : "Name a token mint."); else P[0].push(...W.tok.problems); if (m && W.tok.unread && me()) P[0].push("Reading the token for this wallet…");
     const tb = pctBps(W.teamPct), pb = W.handover ? pctBps(W.protoPct) : 0n, bps = W.handover ? Number(pctBps(W.bps) ?? 0n) : 9500;
     if (tb == null || tb > 1000n) P[1].push("The team gets 0 to 10% of the supply.");
     if (W.handover && (pb == null || pb >= 9000n)) P[1].push("Give the protocol a share of the supply below 90%.");
@@ -465,13 +469,14 @@ export function launchPage(x) {
   function stepHtml(pl) {
     const t = W.tok, m = t?.mint, c = W.cluster, qn = W.quote ? "USDC" : "SOL", d = m?.decimals ?? 0, f = (n) => fmt(n, d, 2);
     const s = [
-      () => `<h3><span class="tag">1 · token</span>The token</h3><p class="note">The mint of the token to launch. Its whole supply must be in this wallet's token account: Announce moves all of it into the launch's vault, where only the program can move it.</p>
-        <div class="field"><label for="wMint">Mint address</label><input id="wMint" spellcheck="false" autocomplete="off" value="${esc(W.mint)}" placeholder="base58"></div>
-        ${!m ? (W.mint && t?.problems ? `<div class="msg bad">${esc(t.problems.join("; "))}</div>` : "") : `<div class="cks">${check(true, `${m.program === "2022" ? "Token-2022" : "SPL Token"}, ${m.decimals} decimals${t.name?.name ? `, named “${esc(t.name.name)}” by its maker` : ""}`)}
+      () => `<h3><span class="tag">1 · token</span>The token</h3><div class="opts">${[["new", "Create a new token", "One transaction: a mint the launch program takes, its name and symbol, and the whole supply minted to this wallet."], ["old", "Use a token I made", "Name its mint. Its whole supply must be in this wallet's token account."]].map(([v, n, d2]) => `<button type="button" class="opt" data-tmode="${v}" aria-pressed="${W.tm.mode === v}"><b>${n}</b><span>${d2}</span></button>`).join("")}</div>
+        ${W.tm.mode === "new" && !W.tm.made ? newTokenHtml() : `${W.tm.made && W.tm.made === W.mint ? `<div class="msg ok">Created: <code class="wrap">${esc(W.mint)}</code>. Announce moves its whole supply into the launch's vault, where only the program can move it.</div>` : `<p class="note">The mint of the token to launch. Its whole supply must be in this wallet's token account: Announce moves all of it into the launch's vault, where only the program can move it.</p>
+        <div class="field"><label for="wMint">Mint address</label><input id="wMint" spellcheck="false" autocomplete="off" value="${esc(W.mint)}" placeholder="base58"></div>`}
+        ${!m ? (W.mint && t?.problems ? `<div class="msg bad">${esc(t.problems.join("; "))}</div>` : "") : `<div class="cks">${check(true, `${m.program === "2022" ? "Token-2022" : "SPL Token"}, ${m.decimals} decimals${t.name?.name ? `, named “${esc(t.name.name)}”${t.name.symbol ? ` (${esc(t.name.symbol)})` : ""} by its maker${t.name.metaplex ? " (Metaplex metadata)" : ""}` : ""}`)}
           ${check(m.supply > 0n, `Supply ${f(m.supply)}`)}${check(!m.freezeAuthority ? true : m.freezeAuthority === me() ? null : false, m.freezeAuthority ? (m.freezeAuthority === me() ? "Freeze authority: yours. The Announce transaction revokes it first." : `Freeze authority ${esc(short(m.freezeAuthority))}: the program refuses a mint that can freeze accounts.`) : "No freeze authority")}
           ${check(!m.mintAuthority ? true : m.mintAuthority === me() ? null : false, m.mintAuthority ? (m.mintAuthority === me() ? `Mint authority: yours. The Announce transaction ${W.mintMode ? "moves it to the launch's authority, for the protocol" : "revokes it first: no one can ever make more"}.` : `Mint authority ${esc(short(m.mintAuthority))}: it must be revoked (or yours) first.`) : "No mint authority: the supply is fixed")}
           ${check(m.program !== "2022" || !m.extensions.some((e) => e !== "metadata pointer" && e !== "token metadata"), m.program === "2022" ? `Extensions: ${m.extensions.length ? esc(m.extensions.join(", ")) : "none"} (metadata pointer and token metadata only)` : "No extensions (SPL Token)")}
-          ${check(me() ? t.held === m.supply : null, me() ? `This wallet holds ${f(t.held ?? 0n)} of it` : "Connect the wallet that holds the supply")}</div>`}`,
+          ${check(me() ? t.held === m.supply : null, me() ? `This wallet holds ${f(t.held ?? 0n)} of it` : "Connect the wallet that holds the supply")}</div>`}`}`,
       () => `<h3><span class="tag">2 · supply</span>The allocation table</h3><p class="note">Who gets the supply (contributors at least 10<sup>6</sup> base units, the pool at least 10<sup>4</sup>). The pool's tokens follow from the contributors' so that the pool opens at the contributors' price; the table must add up to the whole supply exactly.</p>
         <div class="frow"><div class="field"><label for="wTeam">Team, % of supply (0 to 10)</label><input id="wTeam" inputmode="decimal" value="${esc(W.teamPct)}"></div>${pctBps(W.teamPct) ? `<div class="field"><label for="wTeamTo">Team recipient (vests over 182.5 days)</label><input id="wTeamTo" spellcheck="false" value="${esc(W.team)}" placeholder="a wallet"></div>` : `<p class="note" style="align-self:end">No team share: no one receives team tokens (Announce records the System program's address as the recipient).</p>`}</div>
         <label class="check"><input type="checkbox" id="wHand"${W.handover ? " checked" : ""}> <span>Hand part of the supply and of the raise to a protocol program (pinned by its id and the hash of its bytes; chosen in step 7)</span></label>
@@ -500,6 +505,32 @@ export function launchPage(x) {
         <label class="check"><input type="checkbox" id="wAck"${W.ack ? " checked" : ""}> <span>I understand that Announce moves the whole supply into the launch's vault and that none of these terms can be changed afterwards. I can take the supply back only before the window opens, or once refunds open.${isTest(c) ? "" : " This is mainnet."}</span></label>`,
     ];
     return s[W.step]();
+  }
+  /** The new token's form (step 1, "Create a new token"). */
+  function newTokenHtml() {
+    const tm = W.tm, d = Number(tm.decimals), sup = Number.isInteger(d) && d >= 0 && d <= 9 ? parse(tm.supply, d) : null;
+    const P = LM.problems({ program: tm.program, name: tm.name, symbol: tm.symbol, uri: tm.uri, decimals: d, supply: sup ?? 0n });
+    return `<h3 style="margin-top:14px;font-size:15px">Token program</h3><div class="opts">${[["2022", "Token-2022", "Name and symbol in the mint itself (the metadata extensions, the only ones the launch program takes)."], ["spl", "SPL Token", "The classic token program; name and symbol in a Metaplex metadata account (Metaplex takes its own small fee)."]].map(([v, n, d2]) => `<button type="button" class="opt" data-tprog="${v}" aria-pressed="${tm.program === v}"><b>${n}</b><span>${d2}</span></button>`).join("")}</div>
+      <div class="frow"><div class="field"><label for="tName">Name (at most 32 bytes)</label><input id="tName" value="${esc(tm.name)}" placeholder="My Protocol"></div><div class="field"><label for="tSym">Symbol (at most 10)</label><input id="tSym" value="${esc(tm.symbol)}" placeholder="MYP"></div></div>
+      <div class="field"><label for="tUri">Metadata URI (optional: a JSON with the image, as wallets read it)</label><input id="tUri" spellcheck="false" value="${esc(tm.uri)}" placeholder="https://… or ipfs://…"></div>
+      <div class="frow"><div class="field"><label for="tDec">Decimals</label><input id="tDec" inputmode="numeric" value="${esc(tm.decimals)}"></div><div class="field"><label for="tSup">Supply, whole tokens (all of it is launched)</label><input id="tSup" inputmode="decimal" value="${esc(tm.supply)}"></div></div>
+      <label class="check"><input type="checkbox" id="tLock"${tm.lock ? " checked" : ""}> <span>Lock the name, symbol and URI for ever (recommended: no one can change what the token says it is)</span></label>
+      <div class="cks">${check(true, "No freeze authority: no one can freeze holders' accounts")}${check(true, "Mint authority: this wallet until Announce, which revokes it (or hands it to a pinned protocol): the supply is then fixed")}${check(true, `The whole supply, ${sup ? fmt(sup, d, 2) : "–"} tokens, minted to this wallet's account`)}</div>
+      ${P.length ? P.map((t2) => `<div class="msg warn">${esc(t2)}</div>`).join("") : ""}
+      <div class="frow"><button class="go" id="tGo" type="button"${P.length ? " disabled" : ""}>${me() ? "Create the token: one transaction" : "Connect a wallet to create it"}</button></div>`;
+  }
+  async function createTok() {
+    const w = me(); if (!w) return askWallet();
+    const tm = W.tm, d = Number(tm.decimals), c = W.cluster, kp = Keypair.generate(), mint = kp.publicKey.toBase58();
+    let t;
+    try { t = LM.createToken({ launcher: w, mint, program: tm.program, name: tm.name, symbol: tm.symbol, uri: tm.uri.trim(), decimals: d, supply: parse(tm.supply, d), lock: tm.lock }); }
+    catch (e) { toast("The token", e.message, "bad"); return; }
+    if (!(await x.confirmTx("Create the token", [["Cluster", clusterName(c)], ["Program", tm.program === "2022" ? "Token-2022" : "SPL Token"], ["Mint", short(mint)], ["Name", `${tm.name.trim()} (${tm.symbol.trim()})`],
+      ["Supply", `${fmt(parse(tm.supply, d), d, 2)} tokens, ${d} decimals, to your account ${short(t.ata)}`], ["Freeze authority", "none"], ["Mint authority", "you, until Announce revokes it"], ["Name and symbol", tm.lock ? "locked for ever" : "changeable by you"],
+      ["Rent", `about ${fmt(t.lamports, 9, 4)} SOL${tm.program === "spl" ? ", plus Metaplex's fee" : ""}`]], "Nothing is launched yet: Announce, at the end of this form, does that."))) return;
+    await send("Create the token", t.ixs, [kp], c, true);
+    W.mint = mint; tm.made = mint; W.tok = null;
+    await readMint();
   }
   function pcheckHtml() {
     const k = W.pcheck;
@@ -546,11 +577,17 @@ export function launchPage(x) {
     for (const b of document.querySelectorAll("[data-quote]")) b.onclick = () => { W.quote = Number(b.dataset.quote); rerender(); };
     for (const b of document.querySelectorAll("[data-venue]")) b.onclick = () => { W.venue = Number(b.dataset.venue); if (W.venue === LV.DAMM) W.lpMode = 0; rerender(); };
     if ($("wGo")) $("wGo").onclick = (e) => runButton(e.target, announce);
+    for (const b of document.querySelectorAll("[data-tmode]")) b.onclick = () => { W.tm.mode = b.dataset.tmode; W.tm.made = null; rerender(); };
+    for (const b of document.querySelectorAll("[data-tprog]")) b.onclick = () => { W.tm.program = b.dataset.tprog; rerender(); };
+    const tsoft = (id, k) => { const el = $(id); if (!el) return; el.oninput = () => { W.tm[k] = el.value; clearTimeout(W.t); W.t = setTimeout(() => { const pos = el.selectionStart; rerender(); const n = $(id); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch {} } }, 300); }; };
+    tsoft("tName", "name"); tsoft("tSym", "symbol"); tsoft("tUri", "uri"); tsoft("tDec", "decimals"); tsoft("tSup", "supply");
+    if ($("tLock")) $("tLock").onchange = () => { W.tm.lock = $("tLock").checked; rerender(); };
+    if ($("tGo")) $("tGo").onclick = (e) => runButton(e.target, createTok);
   }
   async function readMint() {
     const seq = (W.seq = (W.seq || 0) + 1);
     if (!M.isKey(W.mint)) { W.tok = W.mint ? { problems: ["not an address"] } : null; return renderNew(W.cluster); }
-    try { const t = await LV.readToken({ read: read(W.cluster), mint: W.mint, launcher: me(), mintMode: W.mintMode }); if (seq === W.seq) { W.tok = t; W.tokFor = me(); } }
+    try { const t = await LV.readToken({ read: read(W.cluster), mint: W.mint, launcher: me(), mintMode: W.mintMode }); if (!t.name && t.mint?.program === "spl") t.name = LM.metaplexName((await read(W.cluster)([LM.metaplexAddress(W.mint)]).catch(() => []))[0], W.mint); if (seq === W.seq) { W.tok = t; W.tokFor = me(); } }
     catch (e) { if (seq === W.seq) W.tok = { problems: [e.message] }; }
     if (seq === W.seq && x.route()[0] === "launch") renderNew(W.cluster);
   }
