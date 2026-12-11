@@ -24,9 +24,12 @@ const ammConfig = ({ index, fee, closed = 0 }) => { const d = Buffer.alloc(236);
 setAccount(w, L.NETS.devnet.cpmmConfig, { owner: L.NETS.devnet.cpmm, lamports: 1, data: ammConfig({ index: 0, fee: 2500 }) });
 setAccount(w, addr('tier-1'), { owner: L.NETS.devnet.cpmm, lamports: 1, data: ammConfig({ index: 1, fee: 10000 }) });
 setAccount(w, addr('tier-closed'), { owner: L.NETS.devnet.cpmm, lamports: 1, data: ammConfig({ index: 9, fee: 5000, closed: 1 }) });
+// the Rent sysvar as mainnet and devnet have it since their 2026 rent cut: 2,575 lamports a byte-year, threshold 1.0
+setAccount(w, 'SysvarRent111111111111111111111111111111111', { owner: 'Sysvar1111111111111111111111111111111111111', lamports: 1, data: Buffer.from('DwoAAAAAAAAAAAAAAADwPzI=', 'base64') });
 const read = async (keys) => keys.map((k) => { const a = w.accounts.get(k); return a ? { owner: a.owner, lamports: a.lamports, data: Uint8Array.from(a.data), executable: !!a.executable } : null; });
 const pin = LV.pinnedLaunches({ devnet: { amm: { program: P.amm }, cpmm: { program: P.cpmm }, damm: { program: P.damm } } }, 'devnet');
 const table = (s, team = 0n, proto = 0n, bps = 9500) => { const t = LV.solveTable(s, team, proto, bps); return [{ kind: 1, amount: t.presale }, { kind: 2, amount: t.pool }, ...(t.team ? [{ kind: 3, amount: t.team }] : []), ...(t.protocol ? [{ kind: 4, amount: t.protocol }] : [])]; };
+check('Finalize funds its wSOL account with the Rent sysvar\'s minimum (754,475 for 165 bytes since the 2026 cut), so it holds no balance', (await LV.rentOf(read, 165)) === 754475n);
 const S = 1_000_000_000_000n, base = { announced: T - 90000, start: T - 3600, end: T + 3600, deadline: T + 4200, soft: 10n * SOLU, hard: 100n * SOLU, poolBps: 9500 };
 const open = addLaunch(w, { program: P.cpmm, name: 'open', token: { name: 'Orbit', symbol: 'ORB', decimals: 6 }, receipts: [{ contributor: me, amount: 3n * SOLU }, { contributor: other, amount: 7n * SOLU }],
   l: { ...base, venue: 2, raised: 150n * SOLU, table: table(S, S / 20n), team: addr('team') } });

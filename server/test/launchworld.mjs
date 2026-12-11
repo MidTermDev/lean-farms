@@ -43,6 +43,8 @@ export function usualTerms(l, launcher, net = L.NETS.devnet) {
   return { ...t, ...(l.terms || {}) };
 }
 export function addLaunch(w, { program, name, token, l, receipts = [], usdc = null, launcher = addr(`launcher:${name}`), net = L.NETS.devnet }) {
+  // the Rent sysvar as mainnet and devnet have it since their 2026 rent cut (Finalize funds its wSOL account from it)
+  setAccount(w, "SysvarRent111111111111111111111111111111111", { owner: "Sysvar1111111111111111111111111111111111111", lamports: 1, data: Buffer.from("DwoAAAAAAAAAAAAAAADwPzI=", "base64") });
   const launch = addr(`launch:${name}`), mint = addr(`launch:${name}:mint`), [auth, bump] = LV.authority(launch, program), tp = token.spl ? M.TOKEN : M.TOKEN_2022;
   const supply = l.table.reduce((s, e) => s + BigInt(e.amount), 0n), by = (k) => l.table.filter((e) => e.kind === k).reduce((s, e) => s + BigInt(e.amount), 0n);
   const vault = M.ataAddress(auth, mint, tp), qv = usdc ? M.ataAddress(auth, usdc, M.TOKEN) : null;

@@ -19,7 +19,7 @@ export function resolve(host, pathname) {
     if (m && (r.has || []).every((h) => h.type === "host" && h.value === host)) return { redirect: r.destination.replace(/\$(\d)/g, (_, i) => m[i] ?? ""), status: r.permanent ? 308 : 307 };
   }
   let f = path.join(dist, pathname === "/" ? "index.html" : path.normalize(pathname));
-  if (!f.startsWith(dist + path.sep) || !existsSync(f)) { const w = (vercel.rewrites || []).find((x) => re(x.source).test(pathname)); f = w ? path.join(dist, w.destination) : null; }
+  if (!f.startsWith(dist + path.sep) || !existsSync(f)) { const w = (vercel.rewrites || []).find((x) => re(x.source).test(pathname) && (x.has || []).every((h) => h.type === "host" && h.value === host)); f = w ? path.join(dist, w.destination) : null; }
   return f && existsSync(f) ? { file: f, type: types[path.extname(f)] || "application/octet-stream" } : null;
 }
 /** An http handler for web/dist under `host`. */

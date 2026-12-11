@@ -294,6 +294,15 @@ export async function ammPrepared({ read, pin, r, prep }) {
  * protocol, its token and USDC accounts are made first by the sender, who pays their rent. The sender lends the
  * authority launch.js LEND lamports on CPMM and DAMM v2 (what is not spent comes back in the same instruction).
  * → { ixs, signers (keypairs), read, size }. */
+/** The rent-exempt minimum of `len` bytes from the cluster's Rent sysvar (lamports per byte-year × the exemption
+ * threshold, over 128 + len bytes), not a constant: mainnet and devnet lowered it in 2026 (165 bytes: 754,475, not
+ * 2,039,280). A wSOL account funded above it holds the excess as a balance, which Finalize refuses (error 5). */
+export async function rentOf(read, len) {
+  const [a] = await read(['SysvarRent111111111111111111111111111111111']);
+  if (!a || a.data.length < 16) fail('The Rent sysvar could not be read.');
+  const v = new DataView(Uint8Array.from(a.data).buffer);
+  return BigInt(Math.floor((128 + len) * Number(v.getBigUint64(0, true)) * v.getFloat64(8, true)));
+}
 export async function finalizeTx({ read, pin, address, wallet, alt, prep = null, shown = null }) {
   const r = await readLaunch({ read, pin, address, wallet });
   await gate({ read, pin, program: r.program });
@@ -301,7 +310,7 @@ export async function finalizeTx({ read, pin, address, wallet, alt, prep = null,
   const l = r.l, raw = l.raw, net = netKey(pin), tp = r.mint.tokenProgram;
   if (phase(l, r.now) !== 'finalize') fail('On chain this launch cannot be finalized now.');
   if (!alt) fail('Finalize is sent with the cluster\'s lookup table, which this page has not read.');
-  const lend = l.venue === AMM ? 0n : L.LEND;
+  const lend = l.venue === AMM ? 0n : BigInt(net.lend ?? L.LEND);
   if (r.wallet.lamports < lend + 60_000_000n) fail(`Finalize lends the venue ${Number(lend) / 1e9} SOL for its rent and pool fee (what is not spent comes back in the same instruction): this wallet needs about ${Number(lend + 60_000_000n) / 1e9} SOL.`);
   const quoteMint = l.quote ? r.usdc : M.NATIVE_MINT, signers = [], spare = () => Keypair.generate().publicKey.toBase58();
   let venue;
@@ -324,7 +333,7 @@ export async function finalizeTx({ read, pin, address, wallet, alt, prep = null,
     void lpMint;
     protocol = { programData: chk.programData || spare(), token: M.ataAddress(dest, l.mint, tp), quote: l.quote ? M.ataAddress(dest, r.usdc, M.TOKEN) : spare() };
   }
-  const ixs = [...pre, ...L.finalizePrelude({ program: r.program, L: raw, finalizer: wallet, wsol: wsol.publicKey, rent165: M.rent(165) }),
+  const ixs = [...pre, ...L.finalizePrelude({ program: r.program, L: raw, finalizer: wallet, wsol: wsol.publicKey, rent165: await rentOf(read, 165), lend: lend || L.LEND }),
     L.finalize({ program: r.program, net, L: raw, finalizer: wallet, tokenProgram: tp, quoteSource: wsol.publicKey, venue, protocol })];
   // CPMM: LockLp in the same transaction, or (too large: with a protocol) in a second one right after
   let later = null;

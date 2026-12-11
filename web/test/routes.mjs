@@ -38,6 +38,8 @@ for (const host of ["proofs.leanclient.app", "lean-proof-market.vercel.app"])
   check(`${host}: every page's path is the one page, the build's files are themselves, another path is not found, nothing redirects`,
     PATHS.every((p) => resolve(host, p)?.file === index) && ["app.js", "theme.js", "config.js", "logo.svg"].every((f) => resolve(host, `/${f}`)?.file === path.join(dist, f))
     && resolve(host, "/nothing") === null && resolve(host, "/farm") === null && resolve(host, "/p") === null);
+check("launch.leanclient.app: every path is the launch app's one page, and the build's files are themselves",
+  ["/", "/new", "/mine", "/check", "/7Xf3aBcDeFgHiJkLmNoPqRsTuVwXyZ123456789ab", "/launch/x/devnet"].every((p) => resolve("launch.leanclient.app", p)?.file === index) && resolve("launch.leanclient.app", "/app.js")?.file === path.join(dist, "app.js"));
 check("farms.leanclient.app: every path goes to the same path of proofs.leanclient.app; the front page (whose hash no server sees) is served with its files, and its first script sends the visitor on",
   PATHS.slice(1).concat(["/anything/else", "/x.js", "/p/theme.js"]).every((p) => { const r = resolve("farms.leanclient.app", p); return r?.redirect === `https://proofs.leanclient.app${p}` && r.status === 307; })
   && resolve("farms.leanclient.app", "/")?.file === index && ["app.js", "theme.js", "config.js", "logo.svg"].every((f) => resolve("farms.leanclient.app", `/${f}`)?.file === path.join(dist, f)));
