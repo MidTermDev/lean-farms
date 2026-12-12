@@ -258,12 +258,12 @@ export function launchPage(x) {
     if (x.route()[0] !== "launch" || parseRoute(x.route()[1]).view !== "mine" || me() !== w) return;
     const all = (list?.groups || []).flatMap((g) => g.items.map((r) => ({ r, c: g.cluster })));
     const NEXT = { notice: "Opens soon: nothing to do yet.", open: "Open: you can add more until it closes.", finalize: "Minimum reached. Anyone can press Finalize to open the pool; then you claim your tokens.", claim: "Launched: claim your tokens.", refund: "Refunds are open: take your money back.", reclaimed: "Cancelled: take your money back." };
-    const line = ({ r, c }, extra) => { const l = r.l, p = LV.phase(l, nowOn(c)); return `<a class="lmine card" href="${B}/${esc(r.address)}${clusters().length > 1 ? `/${esc(c)}` : ""}">${avatar(r.name, l.mint)}<div class="lc-name">${plainName(r)}<small>${esc(extra)}</small></div>${phasePill(p)}<span class="lmine-next ${p === "claim" || p === "refund" || p === "reclaimed" ? "act" : ""}">${esc(NEXT[p] || "")}</span></a>`; };
+    const line = ({ r, c }, extra) => { const l = r.l, p = LV.phase(l, nowOn(c)); return `<a class="lmyrow card" href="${B}/${esc(r.address)}${clusters().length > 1 ? `/${esc(c)}` : ""}">${avatar(r.name, l.mint)}<div class="lc-name">${plainName(r)}<small>${esc(extra)}</small></div>${phasePill(p)}<span class="lmyrow-next ${p === "claim" || p === "refund" || p === "reclaimed" ? "act" : ""}">${esc(NEXT[p] || "")}</span></a>`; };
     const bought = all.filter((e) => mine.has(e.r.address)).map((e) => line(e, `You put in ${fmt(mine.get(e.r.address).amount, e.r.l.quoteDecimals)} ${qsym(e.r.l)}`));
     const made = all.filter((e) => String(e.r.l.launcher) === w).map((e) => line(e, `You launched it · ${fmt(e.r.l.raised, e.r.l.quoteDecimals, 2)} ${qsym(e.r.l)} raised`));
     $("launch").innerHTML = `${head}
-      <div class="sec"><h2>Bought into <small>${bought.length}</small></h2>${bought.length ? `<div class="lmines">${bought.join("")}</div>` : `<div class="empty-state">No open contribution from this wallet. A contribution you claimed or refunded is settled and no longer listed. <a href="${HOME}#lbrowse">Browse presales →</a></div>`}</div>
-      <div class="sec"><h2>Launched <small>${made.length}</small></h2>${made.length ? `<div class="lmines">${made.join("")}</div>` : `<div class="empty-state">You have not launched a token from this wallet. <a href="${B}/new">Launch one →</a></div>`}</div>`;
+      <div class="sec"><h2>Bought into <small>${bought.length}</small></h2>${bought.length ? `<div class="lmyrows">${bought.join("")}</div>` : `<div class="empty-state">No open contribution from this wallet. A contribution you claimed or refunded is settled and no longer listed. <a href="${HOME}#lbrowse">Browse presales →</a></div>`}</div>
+      <div class="sec"><h2>Launched <small>${made.length}</small></h2>${made.length ? `<div class="lmyrows">${made.join("")}</div>` : `<div class="empty-state">You have not launched a token from this wallet. <a href="${B}/new">Launch one →</a></div>`}</div>`;
   }
 
   // ------------------------------------------------------------------ one launch
